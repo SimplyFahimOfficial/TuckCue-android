@@ -63,14 +63,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Minimum SDK, and the target SDK on a 16 KB page-size image.
+          # Minimum SDK, and a recent release on a 16 KB page-size image. There is no API 37 job:
+          # that emulator image aborts system_server in its graphics mapper (see docs/M0_FEASIBILITY.md).
           - api: "28"
             target: default
             emulator-flags: ""
-          # The guest graphics mapper in this image aborts surfaceflinger unless the host feature is off.
-          - api: "37.0"
-            target: google_apis_ps16k
-            emulator-flags: -feature -ReadColorBufferDma
           - api: "36"
             target: google_apis_ps16k
             emulator-flags: -feature -ReadColorBufferDma

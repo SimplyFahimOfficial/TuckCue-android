@@ -3,22 +3,10 @@
 # containing only synthetic benchmark and verification lines.
 set -uo pipefail
 
-# The API 37 emulator image aborts system_server in its graphics mapper while saving task snapshots.
-if [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -ge 37 ]; then
-    adb root >/dev/null
-    adb wait-for-device
-    adb shell setprop persist.enable_task_snapshots false
-    adb shell stop
-    adb shell start
-fi
-
 # Fresh images can report boot complete and then restart system_server. Wait until the framework
 # has answered for 30 seconds in a row before installing anything.
 steady=0
 for _ in $(seq 200); do
-    # The gesture handle makes SurfaceFlinger sample screen luminance, which aborts in the API 37
-    # emulator image's graphics mapper. Three-button navigation avoids the sampling.
-    adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton >/dev/null 2>&1 || true
     # An installed app has no data directory until the user is unlocked.
     if adb shell pm path android >/dev/null 2>&1 && adb shell settings put global window_animation_scale 0 >/dev/null 2>&1 &&
         adb shell am get-started-user-state 0 2>/dev/null | grep -q RUNNING_UNLOCKED; then
