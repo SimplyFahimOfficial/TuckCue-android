@@ -4,17 +4,17 @@
 
 **Verdict: M0 is not complete.** The prototype builds, and its unit tests, lint and emulator checks on API 28 and API 36 pass. The roadmap's exit test also needs real shares on the owner's phone, live Cloudflare and Groq calls with the account's retention settings, and reminder delivery after a reboot of that phone. None of those has happened.
 
-Numbers below come from three places, always named: **unit** (JVM tests), **emulator** (GitHub Actions x86_64 emulators, KVM, software graphics) and **docs** (official documentation read on 29 December 2026). No number comes from a physical phone.
+Numbers below come from three places, always named: **unit** (JVM tests), **emulator** (GitHub Actions x86_64 emulators, KVM, software graphics) and **docs** (official documentation read on 29 December 2026). No number comes from a physical phone. Unless a row says otherwise, emulator results are from [run 52563055756](https://github.com/SimplyFahimOfficial/TuckCue-android/actions/runs/52563055756) (commit `dac104a`).
 
 | Check | Result |
 |---|---|
-| Unit tests | 40 passed, 2 live-provider tests skipped |
-| Android lint | No errors. Warnings are the deliberate version pins and style suggestions |
-| Instrumentation, API 28 | 29 of 29 passed, plus the release-build smoke test and the reboot check |
-| Instrumentation, API 36, 16 KB pages | 29 of 29 passed, plus the same two checks |
-| Instrumentation, API 37.0, 16 KB pages | Last full run 28 of 29; the reboot check passed. Removed from CI (below) |
+| Unit tests | 44 passed, 2 live-provider tests skipped |
+| Android lint | No errors. Eight warnings: three deliberate version pins, three KTX style hints, no 32-bit x86 for ChromeOS, and a free-space API suggestion |
+| Instrumentation, API 28 | 40 of 40 passed (one of them only acts when the reboot script runs it), plus the release-build smoke test and the reboot check |
+| Instrumentation, API 36, 16 KB pages | 40 of 40 passed, plus the same two checks |
+| Instrumentation, API 37.0, 16 KB pages | Not rerun since commit `56fa583`. That run passed 28 of 29 app tests and the reboot check; the UI test, the OCR benchmark and the release smoke test failed |
 
-The API 37.0 emulator image aborts `system_server` or `surfaceflinger` with `Assertion failed: !rcEnc->featureInfo()->hasReadColorBufferDma` in its graphics mapper. Which test is running when that happens varies, and the one failure in that run was the UI test losing the system process. Test the target release on the phone.
+The API 37.0 emulator image aborts `system_server` or `surfaceflinger` with `Assertion failed: !rcEnc->featureInfo()->hasReadColorBufferDma` in its graphics mapper. Which step is running when that happens varies, so API 37 is not in CI. Test the target release on the phone.
 
 ## Status by requirement
 
@@ -22,14 +22,14 @@ The API 37.0 emulator image aborts `system_server` or `surfaceflinger` with `Ass
 |---|---|---|
 | Project setup, debug and R8 release build | Verified | CI build job; release build installed and driven on emulator |
 | Behaviour on Android 17 (targetSdk 37) | Partially verified | Emulator image is unstable |
-| Share receiver: intent handling, durable copy, failure states | Verified | Emulator tests with a synthetic provider app |
+| Share receiver: intent handling, durable copy, failure states | Verified | Emulator tests with a synthetic provider app, including one real temporary URI grant |
 | Share payloads from the listed real apps | Device testing pending | Only synthetic payloads |
-| Temporary URI grant loss and process death during import | Partially verified | Denied, missing and interrupted-row cases tested; a real revoked grant and a killed process mid-copy were not |
+| Temporary URI grant loss and process death during import | Partially verified | A temporary grant, denied, missing and interrupted-row cases tested; a revoked grant and a killed process mid-copy were not |
 | Encrypted database, key handling, index rebuild | Verified | Emulator. Keystore behaviour on the owner's phone is pending |
 | Encrypted schema migration | Partially verified | A test schema migrates on SQLCipher; the app schema is still version 1 |
 | Encrypted attachments and portable backup | Verified | Emulator, including restore into a library with different keys |
 | OCR in English, Hindi, Bengali | Partially verified | Rendered synthetic text only; no photos or real screenshots |
-| PDF text and scanned-page OCR | Partially verified | Generated PDFs only; no scanned or password-protected sample |
+| PDF text and scanned-page OCR | Partially verified | Generated PDFs, including a picture-only page; no real scan or password-protected sample |
 | Web page extraction | Partially verified | Parser tested on synthetic HTML in unit tests; the app fetches nothing |
 | AI request, validation, retry, 429, auth, usage, consent, queue | Mock-tested | Unit and emulator tests with fake providers. Queued work is retried at the next app start only |
 | Live Cloudflare and Groq inference, account retention settings | Credentials pending | Not run |
@@ -38,10 +38,10 @@ The API 37.0 emulator image aborts `system_server` or `surfaceflinger` with `Ass
 | Search latency at 10,000 records | Partially verified | Emulator, not a phone |
 | Semantic search | Deferred | No measured need yet; see [search](#9-search-benchmarks) |
 | Reminders: confirm, fire, snooze, cancel, reconcile | Verified | Emulator |
-| Reboot recovery and Doze delivery | Partially verified | Emulator reboot and forced Doze on API 28, 36 and 37; phone pending |
+| Reboot recovery and Doze delivery | Partially verified | Emulator reboot with confirmed deep Doze on API 28 and 36; phone pending |
 | Manufacturer battery restrictions | Device testing pending | |
-| Screens: save, search, inspect, confirm reminder | Verified | One Compose UI test |
-| Screens: photo and file pickers, date and time dialogs, backup dialogs | Device testing pending | Not driven by any test |
+| Screens: save, search, inspect, confirm reminder | Verified | One Compose UI test that confirms a suggestion through the date and time dialogs |
+| Screens: photo and file pickers, backup dialogs | Device testing pending | Not driven by any test |
 | Biometric app lock | Deferred | M1 |
 
 ## 1. Decisions and rationale
@@ -108,6 +108,8 @@ Titles come from the shared subject, first line or file name. Summaries, tags, c
 
 ## 4. Share payload support
 
+Debug builds add one line to the share receipt with the action, type, whether a subject arrived, and the text and file counts. Nothing is logged.
+
 What TuckCue does is verified with synthetic intents. The "typical payload" column is an expectation from common behaviour, **not captured from these apps**, and app updates change it.
 
 | Source | Typical payload | What is saved | Original media? |
@@ -122,20 +124,21 @@ What TuckCue does is verified with synthetic intents. The "typical payload" colu
 | Spotify | `text/plain` URL | Link | No audio |
 | Browsers | `text/plain` URL, page title as subject | Link, title | No page content |
 | Gallery | `image/*` or `video/*` content URI, single or multiple | Encrypted copy | Yes |
-| File managers | Content URI with a MIME type, or `*/*` | Encrypted copy | Yes |
+| File managers | Content URI with any MIME type | Encrypted copy | Yes |
 
 | Case | Behaviour (emulator-tested) |
 |---|---|
-| Several files | Each has its own saved or failed state |
+| Several files | Every file gets a row before the first copy starts, then its own saved or failed state |
 | Denied or missing URI | Row marked "not saved" with the reason |
 | `file://` URI or TuckCue's own provider | Refused |
 | Wrong extra types, empty intent | "Nothing to save", no crash |
 | More than 50 files | Capped, refused count shown |
 | Text over 100,000 characters | Start kept, and the receipt says so |
 | Link shared with a preview thumbnail | Saved as a link, thumbnail ignored |
-| File over 256 MB | Refused |
+| File over 256 MB | Refused (tested with a lowered limit) |
+| Item edited, hidden or deleted while copying | The change is kept; a deleted item leaves no file |
 | Same file or link again | Not copied twice; a new caption is kept |
-| Process killed mid-copy | On next start the row says to share again |
+| Process killed mid-copy | On next start each unfinished row says to share again. A kill while files are still being opened, before rows exist, leaves no trace |
 
 All streams are opened first, because an open descriptor survives the end of the URI grant; until then the share sheet cannot be closed with Back or a tap outside. Leaving with Home or a system kill can still end the grant. The copy runs in the application scope, so closing the sheet does not cancel it. A process kill still loses it: grants from a share cannot be persisted.
 
@@ -148,11 +151,11 @@ All streams are opened first, because an open descriptor survives the end of the
 | Both keys | Wrapped by a non-exportable Android Keystore AES-GCM key |
 | Backup | Same streaming AEAD, key from a passphrase via PBKDF2-HMAC-SHA256, 600,000 iterations |
 
-Emulator tests confirmed: no plaintext marker or SQLite header in database files; reopen works; wrong key fails without deleting; a key file is useless under another Keystore entry; tampered attachments fail; an encrypted database migrates; a failed OCR leaves the original readable; PDF parsing reads through a decrypting file descriptor, so no plaintext copy is written.
+Emulator tests confirmed: no plaintext marker or SQLite header in database files; reopen works; wrong key fails without deleting; a key file is useless under another Keystore entry; tampered attachments fail; an encrypted database migrates; a file that cannot be decoded stays readable; PDF parsing reads through a decrypting file descriptor, so no plaintext copy is written.
 
 **FTS4 and FTS5** are both compiled into the packaged SQLite, and FTS5 has the trigram tokenizer. With default unicode61 settings both split Hindi and Bengali words at vowel signs: searching the single consonant `क` matches `किताब`. FTS5 with `categories 'L* M* N* Co'` keeps words whole. Indexed text and queries are NFKC-normalised, zero-width joiners removed, and Indian digits converted to ASCII.
 
-**Backup** holds items, extracted text, reminders and original files, streamed one item at a time so size is not bounded by memory. It omits keys, facts and the index, which are rebuilt. The archive is built in app cache (already encrypted) and copied out only when complete. A file that cannot be read is exported as a failed item and counted in the result. Restore runs in one transaction that commits after the whole archive authenticates, never overwrites an existing item, and does not ring past one-off reminders. Wrong passphrase, truncation and tampering leave the library unchanged. Export asks for the passphrase twice.
+**Backup** holds items (including failed captures, with their notes), extracted text, reminders and original files, streamed one item at a time so size is not bounded by memory. It omits keys, facts and the index, which are rebuilt. The archive is built in app cache (already encrypted) and copied out only when complete. A file that cannot be read is exported as a failed item and counted in the result. Restore runs in one transaction that commits after the whole archive authenticates, never overwrites an existing item, and does not ring past one-off reminders. Wrong passphrase, truncation and tampering leave the library unchanged. Export asks for the passphrase twice.
 
 **Recovery limits**
 
@@ -162,19 +165,20 @@ Emulator tests confirmed: no plaintext marker or SQLite header in database files
 - There is no automatic backup, and no readable JSON/CSV export yet.
 - Keys do not require user authentication, so alarms can read the database. Anyone who can run code as the app on an unlocked phone can too.
 - WorkManager keeps an unencrypted database holding item row IDs only.
+- Files left by a killed import or restore are deleted at the next start.
 
 ## 6. OCR comparison
 
-Emulator, API 28 and API 36. 13 rendered samples per set: ten contents (dates, currency, deadlines, tasks, timetable, receipt, education, mixed scripts) plus small, large and low-contrast variants. CER is character error rate, lower is better.
+Emulator, API 28 and API 36, run 52563055756. 13 rendered samples per set: ten contents (dates, currency, deadlines, tasks, timetable, receipt, education, mixed scripts) plus small, large and low-contrast variants. CER is character error rate, lower is better.
 
 | Engine | English CER | Hindi CER | Bengali CER | Mixed CER | Median ms per image | Peak PSS |
 |---|---|---|---|---|---|---|
-| Tesseract, matching language only | 0.3% | 1.0% | 3.5% | – | 27–44 | 78–140 MB |
-| Tesseract `eng+hin+ben` (shipped) | 0.3% | 0.6–1.0% | 0.0–1.0% | 0.9% | 44–103 | 94–102 MB |
-| ML Kit Latin | 0.3% | – | – | – | 44–177 | 111–121 MB |
-| ML Kit Devanagari | 0.2% | 0.8–1.3% | 2.9–3.3% | 2.4–2.7% | 26–283 | 130–156 MB |
+| Tesseract, matching language only | 0.3% | 1.0% | 3.5% | – | 26–49 | 79–141 MB |
+| Tesseract `eng+hin+ben` (shipped) | 0.3% | 0.6–1.0% | 0.0–1.0% | 0.9% | 48–126 | 89–103 MB |
+| ML Kit Latin | 0.3% | – | – | – | 62–242 | 112–113 MB |
+| ML Kit Devanagari | 0.2% | 0.8–1.3% | 2.9–3.3% | 2.4–2.7% | 46–365 | 128–153 MB |
 
-PSS is for the whole test process and ML Kit ran after Tesseract, so its figure is inflated. ML Kit timings swung widely between runs (one took about 4.4 s per image), so this data does not rank speed. CPU time was about two to ten times higher for ML Kit.
+PSS is for the whole test process and ML Kit ran after Tesseract, so its figure is inflated. Timings swing widely between runs (one earlier ML Kit run took about 4.4 s per image), so this data does not rank speed. ML Kit used about 1.5 to 16 times the CPU time of the shipped Tesseract configuration.
 
 | | Tesseract + tessdata_fast | ML Kit bundled |
 |---|---|---|
@@ -190,7 +194,7 @@ The ML Kit Devanagari package contains a `Beng_ctc` model and read Bengali in th
 
 **Limit:** rendered text is far cleaner than a photo. Tesseract commonly does worse than ML Kit on photos, curved pages and coloured UI. Run at least ten real, permitted screenshots per script before relying on either.
 
-EXIF rotation is applied before OCR (tested). Cropping is a plain bitmap crop (tested); there is no crop screen.
+EXIF rotation and 16-bit images are handled (tested). Cropping is not built; a test only shows that OCR reads a cropped bitmap.
 
 **Web extraction experiment:** Jsoup reads Open Graph, `description`, JSON-LD (including `@graph`, recipe ingredients) and picks article text with a small heuristic. It lives in test sources. M5 needs HTTPS-only fetching with redirect, private-address, size and time limits before it can ship.
 
@@ -246,22 +250,22 @@ Expected recurring cost is ₹0 while billing stays off. Free quotas can change 
 
 ## 9. Search benchmarks
 
-Emulator, 10,000 synthetic notes of about 65 words in English, Hindi and Bengali, 25% with a date and amount. 40 warm runs per query through the app's repository on the encrypted database.
+Emulator, run 52563055756, 10,000 synthetic notes of about 65 words in English, Hindi and Bengali, 25% with a date and amount. 40 warm runs per query through the app's repository on the encrypted database. The test fails if a query that should match returns nothing.
 
 | Measure | API 28 | API 36, 16 KB |
 |---|---|---|
-| Insert and index 10,000 records | 3.1 s | 5.8 s |
+| Insert and index 10,000 records | 9.9 s | 6.4 s |
 | Database size | 18.9 MB | 18.9 MB |
-| Index rebuild | 2.1 s | 2.6 s |
-| Common word, prefix, two words (p95) | 76–93 ms | 91–102 ms |
-| Hindi, Bengali (p95) | 76–79 ms | 88–119 ms |
-| Rare term (p95) | 3 ms | 3 ms |
-| Amount filter, date range (p95) | 49–67 ms | 50–75 ms |
-| Typo (p95) | 115 ms | 130 ms |
+| Index rebuild | 4.0 s | 3.0 s |
+| Common word, prefix, two words (p95) | 120–121 ms | 117–141 ms |
+| Hindi, Bengali (p95) | 118–119 ms | 93–122 ms |
+| Rare term (p95) | 4 ms | 3 ms |
+| Amount filter, date range (p95) | 78–109 ms | 64–105 ms |
+| Typo (p95) | 178 ms | **265 ms** |
 
-All are under the 250 ms target on these emulators. Earlier runs that shared the emulator with the OCR benchmark reached 247 ms, and the typo query was 303 ms before numeric terms were excluded from candidates. Measure on the phone.
+The typo query missed the 250 ms target on API 36 in this run. Across runs of the same search code it ranged from about 100 to 265 ms, and the other queries from 65 to 193 ms. Emulator timings are too noisy to settle the target; measure on the phone.
 
-Typo tolerance runs only when the exact prefix search finds nothing: it compares query words with index terms (edit distance 1, or 2 for long words). Filters: `type:`, `amount<`, `amount>` (INR unless suffixed, such as `amount<20usd`), `date:`, `before:`, `after:`.
+Typo tolerance runs only when the exact prefix search finds nothing: it compares query words with index terms (edit distance 1, or 2 for long words). Filters: `type:`, `amount<`, `amount>` (INR unless suffixed, such as `amount<20usd`), `date:`, `before:`, `after:`. Amounts written with lakh, crore, cr, L or k are multiplied out; a decimal comma (`12,50`) records nothing.
 
 **Semantic search:** not built. A multilingual embedding model under 100 MB would need an inference runtime, a vector index and a judged query set to show it helps. Collect queries that keyword search misses during real use, then evaluate in M9.
 
@@ -281,6 +285,7 @@ Typo tolerance runs only when the exact prefix search finds nothing: it compares
 | Recurrence | Daily, weekly, monthly; month end anchored on the first date; daylight-saving gaps move forward |
 | Time zones | Reminders keep their wall time in the phone's current zone. Fixed-instant events need an editor option later |
 | Lock screen | No reminder text |
+| Doze check | Until commit `75b7ede` the API 28 check reported forced Doze although that image had it disabled. The script now enables it and fails unless the device confirms deep idle |
 | Doze | Android limits `allow-while-idle` alarms to roughly one per nine minutes per app |
 | Manufacturers | Some vendors (for example Xiaomi, Oppo, Vivo, Samsung) restrict background apps further; see [dontkillmyapp.com](https://dontkillmyapp.com). Untested |
 
@@ -314,7 +319,9 @@ Both are under the 150 MB target. All native libraries have 16 KB ELF alignment 
 - No link fetching, previews, transcripts, camera or voice capture.
 - Analysis of a large PDF or many images runs one at a time and can take minutes.
 - Debug APKs are signed with a CI debug key that differs between runs. Installing a newer build may require uninstalling, which **erases the library**; export a backup first. M1 needs a stable signing key kept outside Git.
-- The release APK is unsigned.
+- The release APK is unsigned, and its smoke test does not exercise backup, PDF reading or reminders.
+- Not tested: reopening after a process killed mid-write, the notification's own Done and Snooze buttons, reminders with notification or exact-alarm permission denied, and real clock or zone-change broadcasts.
+- `rebuildIndex` has no caller in the app; a later tokenizer or normalisation change needs one.
 - The SQLCipher attribution notice is not yet shown in the app.
 
 ## 14. Physical-device testing checklist
@@ -323,7 +330,7 @@ Install `app-debug.apk` from the latest CI run (artifact `tuckcue-debug-apk`). U
 
 1. Note the phone model, Android version and whether it is 64-bit.
 2. Save a note, restart the phone, find it in airplane mode.
-3. Share into TuckCue from each app in [section 4](#4-share-payload-support). Record what arrived (type, subject, text, files).
+3. Share into TuckCue from each app in [section 4](#4-share-payload-support). Record the "Received" line on each receipt and what was saved.
 4. Share ten photos at once and one large video; close the sheet immediately. Check each row's status.
 5. Share a large video and swipe TuckCue away mid-copy. The row should ask you to share again.
 6. Import ten real screenshots per script. Record wrong or missed dates and amounts.
