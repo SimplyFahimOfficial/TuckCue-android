@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
-"""Waits for and taps screen elements through uiautomator, so scripts can drive a release build.
+"""Drives a release build through uiautomator. Patterns are case-insensitive regexes that must match
+a node's whole text or description.
 
-ui.py wait|tap PATTERN [SECONDS]   PATTERN is a case-insensitive regex for a whole text or description.
+ui.py wait PATTERN [SECONDS]             until a node matches
+ui.py gone PATTERN [SECONDS]             until the screen can be read and no node matches
+ui.py tap PATTERN [SECONDS]              wait, scrolling if needed, then tap it
+ui.py form VALUE SUBMIT LABEL...         type VALUE into each labelled field, then tap SUBMIT
 """
 import re
 import subprocess
@@ -9,43 +13,85 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 
+last_error = ""
+
 
 def shell(*args):
-    return subprocess.run(["adb", "shell", *args], capture_output=True, text=True, timeout=120).stdout
+    global last_error
+    try:
+        result = subprocess.run(["adb", "shell", *args], capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        last_error = f"timed out: {args}"
+        return ""
+    last_error = result.stderr.strip() or last_error
+    return result.stdout
 
 
 def nodes():
+    shell("rm", "-f", "/sdcard/ui.xml")
+    shell("uiautomator", "dump", "/sdcard/ui.xml")
     try:
-        shell("rm", "-f", "/sdcard/ui.xml")
-        shell("uiautomator", "dump", "/sdcard/ui.xml")
         return list(ET.fromstring(shell("cat", "/sdcard/ui.xml")).iter("node"))
-    except (ET.ParseError, subprocess.TimeoutExpired):
-        # A dump can fail or hang while the screen is still changing; the caller retries.
+    except ET.ParseError:
         return []
 
 
-def main(command, pattern, seconds=60):
+def find(seen, pattern):
     wanted = re.compile(pattern, re.IGNORECASE | re.DOTALL)
-    end = time.time() + float(seconds)
+    for node in seen:
+        if any(wanted.fullmatch(node.get(key) or "") for key in ("text", "content-desc")):
+            return node
+    return None
+
+
+def press(node):
+    left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
+    shell("input", "tap", str((left + right) // 2), str((top + bottom) // 2))
+    time.sleep(2)
+
+
+def await_screen(done, description, seconds, scroll=False):
+    end = time.time() + seconds
     scrolls = 0
     while True:
         seen = nodes()
-        for node in seen:
-            if any(wanted.fullmatch(node.get(key) or "") for key in ("text", "content-desc")):
-                if command == "tap":
-                    left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
-                    shell("input", "tap", str((left + right) // 2), str((top + bottom) // 2))
-                    time.sleep(2)
-                return
+        result = done(seen) if seen else None
+        if result is not None:
+            return result
         if time.time() > end:
             texts = [node.get("text") for node in seen if node.get("text")]
-            sys.exit(f"UI never showed {pattern!r}. On screen: {texts} {shell('uiautomator', 'dump', '/sdcard/ui.xml')}")
-        if command == "tap" and scrolls < 6:
+            sys.exit(f"UI never {description}. On screen: {texts}. Last error: {last_error}")
+        if scroll and seen and scrolls < 6:
             # The element may be below the fold.
             scrolls += 1
             width, height = map(int, re.findall(r"\d+", shell("wm", "size"))[-2:])
             shell("input", "swipe", str(width // 2), str(height * 2 // 3), str(width // 2), str(height // 3), "400")
         time.sleep(2)
+
+
+def main(command, *args):
+    if command == "form":
+        value, submit, *labels = args
+        # One dump before anything is focused: a blinking Compose cursor stops uiautomator dumping.
+        targets = await_screen(
+            lambda seen: (found := [find(seen, p) for p in [*labels, submit]]) and all(n is not None for n in found) and found or None,
+            f"showed the form {labels}", 60,
+        )
+        for field in targets[:-1]:
+            press(field)
+            shell("input", "text", value)
+            time.sleep(1)
+        press(targets[-1])
+        return
+    pattern, seconds = args[0], float(args[1]) if len(args) > 1 else 60
+    if command == "wait":
+        await_screen(lambda seen: find(seen, pattern), f"showed {pattern!r}", seconds)
+    elif command == "gone":
+        await_screen(lambda seen: True if find(seen, pattern) is None else None, f"dropped {pattern!r}", seconds)
+    elif command == "tap":
+        press(await_screen(lambda seen: find(seen, pattern), f"showed {pattern!r}", seconds, scroll=True))
+    else:
+        sys.exit(f"unknown command {command}")
 
 
 main(*sys.argv[1:])

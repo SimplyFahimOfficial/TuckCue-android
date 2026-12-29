@@ -62,6 +62,8 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
                         var item = Json.decodeFromString(Item.serializer(), records.record())
                         // Checked first: a read failing halfway through an entry would spoil the archive.
                         if (item.attachment != null && !readable(item.attachment!!)) {
+                            // Deleted since the snapshot: leave it out rather than restore it broken.
+                            if (repository.items.get(item.id) == null) return@repeat
                             unreadable++
                             item = item.copy(
                                 attachment = null,

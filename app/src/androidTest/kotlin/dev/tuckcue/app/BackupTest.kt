@@ -113,6 +113,18 @@ class BackupTest {
     }
 
     @Test
+    fun aFileDeletedDuringTheExportIsNotRestoredAsABrokenItem(): Unit = runBlocking {
+        note("stays")
+        val stored = repository.attachments.write("deleted bytes".byteInputStream())
+        val doomed = repository.insert(
+            Item(kind = Kind.FILE, title = "doomed", body = "doomed", attachment = stored.name, sha256 = stored.sha256, createdAt = 1),
+        )
+        val out = Interfering { repository.delete(doomed.id) }
+        assertEquals(0, backup().export(out, passphrase).unreadableFiles)
+        assertEquals(listOf("stays") to emptyList<String>(), restoredContents(out.bytes.toByteArray()))
+    }
+
+    @Test
     fun aFailedCaptureKeepsItsNoteAndReminder(): Unit = runBlocking {
         val failed = repository.insert(
             Item(kind = Kind.VIDEO, title = "lost", body = "its caption", captureStatus = CaptureStatus.FAILED, createdAt = 1),

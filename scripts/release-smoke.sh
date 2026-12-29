@@ -52,13 +52,16 @@ share_file() { # uri mime
     ui wait 'Done' 90
     ui tap 'Done'
 }
-search_finds() { # word title
+# The second title must drop out, so the check cannot pass on the unfiltered list.
+search_finds() { # word expected-title excluded-title
     open_app
+    ui wait "$3"
     ui tap 'Search'
     adb shell input text "$1"
-    # A focused field blinks its cursor, which keeps uiautomator from seeing an idle screen.
-    adb shell input keyevent KEYCODE_ESCAPE
-    ui wait "$2" 60
+    # A focused Compose field blinks its cursor, which keeps uiautomator from dumping the screen.
+    adb shell input keyevent KEYCODE_TAB
+    ui gone "$3"
+    ui wait "$2"
 }
 
 ./gradlew -q :app:assembleRelease -PreleaseAbi=x86_64
@@ -110,9 +113,9 @@ open(sys.argv[1], "wb").write(pdf)
 PY
 share_file "$(publish "$work/smoke.pdf" smoke.pdf)" application/pdf
 
-search_finds SMOKETEXT 'smoke\.png'
+search_finds SMOKETEXT 'smoke\.png' 'smoke\.pdf'
 say "the screenshot was found by a word read from it"
-search_finds QUARTZLANTERN 'smoke\.pdf'
+search_finds QUARTZLANTERN 'smoke\.pdf' 'smoke\.png'
 say "the PDF was found by a word read from it"
 
 # A reminder for tomorrow 09:00, the pickers' default.
@@ -127,11 +130,7 @@ say "reminder confirmed"
 open_app
 ui tap 'Backup'
 ui tap 'Export encrypted backup'
-ui tap 'Passphrase'
-adb shell input text smokepass123
-ui tap 'Repeat passphrase'
-adb shell input text smokepass123
-ui tap 'Export'
+ui form smokepass123 'Export' 'Passphrase' 'Repeat passphrase'
 ui tap 'Save'
 ui wait 'Encrypted backup written\..*' 180
 say "encrypted backup written"
@@ -144,12 +143,10 @@ ui wait 'Nothing saved yet\.'
 ui tap 'Backup'
 ui tap 'Restore backup'
 ui tap 'tuckcue-.*\.tcbk.*' 90
-ui tap 'Passphrase'
-adb shell input text smokepass123
-ui tap 'Restore'
+ui form smokepass123 'Restore' 'Passphrase'
 ui wait 'Restored 3\. 0 already present\.' 180
 say "restored 3 items into a wiped app"
-search_finds QUARTZLANTERN 'smoke\.pdf'
+search_finds QUARTZLANTERN 'smoke\.pdf' 'smoke\.png'
 
 # Move the clock to just before the restored reminder. Needs a rootable emulator image.
 adb root >/dev/null
@@ -189,7 +186,11 @@ wait_posted
 say "restored reminder delivered"
 press 'Snooze 10 min'
 for _ in $(seq 15); do posted || break; sleep 2; done
-! posted
+# `set -e` ignores a negated command, so the failure is explicit.
+if posted; then
+    echo "Snooze left the alert showing" >&2
+    exit 1
+fi
 say "Snooze dismissed the alert"
 set_clock "now + d.timedelta(minutes=11)"
 wait_posted
@@ -202,4 +203,6 @@ say "Done completed the reminder"
 
 fatal=$(adb logcat -d -b crash | grep -c "$APP" || true)
 say "crash lines=$fatal"
-[ "$fatal" -eq 0 ]
+if [ "$fatal" -ne 0 ]; then
+    exit 1
+fi
