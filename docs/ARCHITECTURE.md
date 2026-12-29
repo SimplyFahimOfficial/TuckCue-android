@@ -1,0 +1,62 @@
+# Android implementation
+
+Use `dev.tuckcue.app` for the application ID and namespace. Start with a small native project, one app module and clear Kotlin packages. Split Gradle modules only where isolation or build time warrants it. Use Compose and Material 3, ViewModels with StateFlow, coroutines, Room migrations, WorkManager, AlarmManager, OkHttp, Jsoup, Coil, Media3 and Android media APIs. Evaluate SQLCipher for Android with Room, Tesseract language packs and MapLibre. Pin verified compatible versions and record licences. Choose the minimum SDK against the owner's phone and actual dependencies at project setup.
+
+| Boundary | Responsibility |
+|---|---|
+| capture | Share intents, picker grants, drafts, durable copies, duplicates |
+| storage | Encrypted records and files, migrations, backup, retention |
+| extract | Text, OCR, media, HTML, structured fields, language and timestamps |
+| policy | Privacy inheritance, permission decisions, outbound request preview and cancellation |
+| network | Separate source retrieval, catalog lookup and AI clients. No implicit analytics |
+| analysis | Revision-aware queue, provider adapters, schema validation, quota accounting |
+| search | FTS, structured filters, aliases, relationships, optional embeddings |
+| tasks | Suggestions, confirmed tasks, recurrence, scheduling and notification actions |
+| planning | Meals, maps, lists, study and other views over the same records |
+| ui | Navigation, editor, details, settings, accessibility and error recovery |
+
+### Data model
+
+| Records | Important fields and constraints |
+|---|---|
+| Item, Revision | UUID, kind, original title, edited title, body, privacy, saved time, source time, zone, revision, archive and trash state |
+| Source, Attachment | Original locator, comparison key, MIME, file reference, size, digest, acquisition status. Never put credentials in logs |
+| Segment | Item revision, block/page/start/end/region, text, language, extraction status |
+| Entity, Field, Relationship | Type, structured value, unit, currency, evidence segment, confidence band, user override, link type |
+| Collection, Folder, Membership, Tag | Unique relationships, ordering, custom fields and privacy inheritance |
+| Suggestion, Task, Reminder, Occurrence | Source evidence, acceptance status, recurrence, next trigger, completion and deduplication key |
+| Plan, PlanEntry | Type, date, order, item link, serving count or other typed fields |
+| AnalysisJob, UsageLedger | Revision, stage, policy version, provider, model, attempt, next run, token/audio counts, status. No raw requests |
+| SearchSegment, SavedQuery | Indexed projection, source reference, filters and rebuild version |
+| Preferences, Consent | Network scopes, notification settings, language packs, budget, local retention. Keep API secrets outside Room |
+
+Use a durable job table with unique keys for item, revision, stage and extractor version. WorkManager wakes the queue using IDs only. Use one heavy media task at a time. Persist results and next-stage work atomically. Reclaim abandoned jobs after process death. Bound retries, cancel on deletion and never resubmit an uncertain request indefinitely.
+
+### Model response contract
+
+Require a compact versioned object containing title, language, summary, tags, entities, suggested actions, unresolved fields and evidence references. Each entity or task refers to a real input segment. Dates include original wording and uncertainty. Unknown values are null. Validate locally. A response is data only. It cannot execute code, open links, set reminders or change privacy.
+
+Example of a candidate before user confirmation
+
+```json
+{
+  "version": 1,
+  "title": "College registration",
+  "tags": ["education"],
+  "entities": [{"type": "amount", "currency": "INR", "value": 2500, "evidence": "b2"}],
+  "actions": [{"text": "Pay registration fee", "dateText": "Friday", "time": null, "evidence": "b2"}],
+  "unresolved": ["notification time"]
+}
+```
+
+## Failure cases to preserve
+
+| Situation | Expected outcome |
+| --- | --- |
+| A shared post contains a recipe | Store the post and recipe separately. Search by ingredient and retain a link to the original |
+| A summary mentions a city without a precise destination | Index the city as text. Ask before placing a map pin |
+| A video link has no transcript | Keep the bookmark and clearly indicate what is missing |
+| Website preview works but analysis fails | Preserve all retrieved fields and retry only the failed stage |
+| A screenshot suggests two films | Show candidates, retain the source and respect corrections |
+
+See [privacy](PRIVACY.md) for storage boundaries and [AI providers](AI_PROVIDERS.md) for dispatch rules.

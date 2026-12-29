@@ -1,0 +1,61 @@
+# TuckCue
+
+**Save anything. Remember what matters.**
+
+TuckCue is a personal Android organizer for links, notes, screenshots, files and tasks. The goal is to find something again using words from its contents and turn dates or commitments into reminders you control.
+
+**Status** · Planning and feasibility testing. This repository has no buildable Android app or APK yet.
+
+## How it should work
+
+Imagine saving a screenshot of an exam timetable. TuckCue reads the visible text, makes the subjects searchable and suggests dates to review. Tap a result to see the original screenshot. Confirm a time to schedule a reminder.
+
+The same workflow applies to notes, articles, recipes, videos and documents. When a shared link provides only a URL, TuckCue keeps the bookmark and shows what information is missing.
+
+## Planned features
+
+- Save from the Android Share menu, camera, file picker or a quick note.
+- Search notes, tasks, screenshot text, document pages and available transcripts in one place.
+- Organize saves with folders, collections, tags and filters.
+- Review suggested deadlines, create recurring tasks and snooze reminders.
+- Build meal plans, shopping lists, itineraries, watchlists and study queues from saved material.
+- Ask questions about selected saves and follow the answer back to its sources.
+- Export and restore an encrypted personal archive.
+
+## Privacy and offline use
+
+The design keeps the library on the device. Saving, local search and confirmed reminders should work without an AI account or a network connection. Public link previews and catalog lookups need network access.
+
+Cloud analysis is optional. Cloudflare Workers AI and GroqCloud are candidates for approved requests. A provider can process the content it receives. Private items stay local by default. If a quota runs out, the original save remains available and pending analysis can wait.
+
+TuckCue is designed for one person, with no social feed, collaboration, advertising or subscription.
+
+## Android development
+
+| Setting | Planned value |
+| --- | --- |
+| Application ID and Kotlin namespace | `dev.tuckcue.app` |
+| Initial version target | `0.1.0` |
+| Interface | Kotlin and Jetpack Compose |
+| Storage and search | Room and SQLite full-text search |
+| Background work | WorkManager and AlarmManager |
+
+The first milestone will test real Android share payloads, English, Hindi and Bengali OCR, encrypted search, reminder delivery after reboot and backup recovery.
+
+## Project documentation
+
+- [Master plan](docs/MASTER_PLAN.md) covers the product and workflows.
+- [Roadmap](docs/ROADMAP.md) lists M0–M10 and release checks.
+- [Android architecture](docs/ARCHITECTURE.md) defines the data model and processing queue.
+- [AI providers](docs/AI_PROVIDERS.md) compares routing, quotas and costs.
+- [Privacy](docs/PRIVACY.md) describes consent, encryption and recovery.
+- [Branding](docs/BRANDING.md) specifies the Forest Ribbon identity.
+- [Development instructions](AGENTS.md) cover scope and verification.
+
+## Repository hygiene
+
+Use synthetic fixtures. Keep personal media, database exports, credentials, signing files and private logs out of commits, issues and CI artifacts. Provider keys belong in device settings. Never embed them in an APK.
+
+## Copyright
+
+Copyright © 2026 SimplyFahimOfficial. All rights reserved. See [LICENSE](LICENSE).

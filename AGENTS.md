@@ -1,0 +1,19 @@
+# Working on TuckCue
+
+Read [the roadmap](docs/ROADMAP.md) and the relevant sections of [the product plan](docs/MASTER_PLAN.md) before changing a feature. The current repository is documentation only. Start with the requested milestone and preserve unrelated work.
+
+## Product decisions
+
+- Use Kotlin and Jetpack Compose. Keep application ID and namespace at `dev.tuckcue.app`.
+- Design for one person. No accounts for local use, community features, ads or artificial limits.
+- Save the original before analysis. Search and confirmed reminders must work offline.
+- Respect user edits, item revisions and deletion. Confirm suggested actions before scheduling.
+- Follow [privacy](docs/PRIVACY.md) and [provider](docs/AI_PROVIDERS.md) policies. Never silently switch providers or enable paid usage.
+
+## Public repository
+
+Use synthetic fixtures. Never commit personal captures, API tokens, signing keys, raw prompts, logs or exports. Inspect staged files and CI artifacts. Keep provider integrations mocked in automated tests. Use only original or appropriately licensed assets.
+
+## Verification
+
+Check documentation links for docs-only changes. Once Gradle exists, inspect the wrapper, modules and actual task names before running relevant tests, lint and a debug build. Add migration coverage for schema changes and regression tests for failed saves, consent and retries. Distinguish automated checks from real device testing. Report anything untested and update milestone status only with evidence.
