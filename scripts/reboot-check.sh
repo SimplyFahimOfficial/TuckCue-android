@@ -6,8 +6,8 @@ set -euo pipefail
 APP=dev.tuckcue.app
 DELAY=${DELAY:-420}
 
-# Only pending alarms are listed as "RTC_WAKEUP #n: Alarm{...}"; newer releases also keep a history.
-alarms() { adb shell dumpsys alarm | grep -cE "_WAKEUP #[0-9]+: Alarm\{.* $APP\}" || true; }
+# Counts pending reminder alarms only: not the history newer releases keep, and not WorkManager's alarms.
+alarms() { adb shell dumpsys alarm | grep -A1 -E "_WAKEUP #[0-9]+: Alarm\{.* $APP\}" | grep -c "$APP.FIRE" || true; }
 wait_for_boot() {
     adb wait-for-device
     until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 3; done
