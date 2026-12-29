@@ -1,0 +1,124 @@
+package dev.tuckcue.app
+
+import android.content.Intent
+import android.net.Uri
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.tuckcue.app.capture.Importer
+import dev.tuckcue.app.capture.SharePayload
+import dev.tuckcue.app.capture.ShareActivity
+import dev.tuckcue.app.storage.CaptureStatus
+import dev.tuckcue.app.storage.Item
+import dev.tuckcue.app.storage.Kind
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.util.UUID
+
+@RunWith(AndroidJUnit4::class)
+class ShareImportTest {
+    private fun uri(path: String) = Uri.parse("content://dev.tuckcue.testshare/$path")
+
+    private fun send(mime: String) = Intent(Intent.ACTION_SEND).setType(mime).setClass(targetContext, ShareActivity::class.java)
+
+    private fun importer(library: TestLibrary, analyzed: MutableList<Long> = mutableListOf()) =
+        Importer(targetContext, library.repository, { analyzed += it })
+
+    @Test
+    fun sendingTextThroughTheShareActivitySavesIt(): Unit = runBlocking {
+        app.ready.await()
+        val marker = "shared-${UUID.randomUUID()}"
+        val text = "Synthetic reel https://www.instagram.com/reel/$marker/?igsh=x"
+        ActivityScenario.launch<ShareActivity>(send("text/plain").putExtra(Intent.EXTRA_TEXT, text)).use {
+            eventually { app.repository.items.all().any { item -> marker in item.body } }
+        }
+        val saved = app.repository.items.all().single { marker in it.body }
+        assertEquals(Kind.URL, saved.kind)
+        assertEquals(text, saved.body)
+        assertEquals("https://www.instagram.com/reel/$marker/?igsh=x", saved.sourceUrl)
+        app.repository.delete(saved.id)
+    }
+
+    @Test
+    fun sendMultipleSavesWhatItCanAndReportsTheRest(): Unit = runBlocking {
+        app.ready.await()
+        val run = UUID.randomUUID().toString().take(8)
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*").setClass(targetContext, ShareActivity::class.java)
+            .putParcelableArrayListExtra(
+                Intent.EXTRA_STREAM,
+                arrayListOf(uri("ok/a-$run.png"), uri("ok/b-$run.pdf"), uri("denied/c-$run.png"), uri("missing/d-$run.mp4")),
+            )
+        ActivityScenario.launch<ShareActivity>(intent).use {
+            eventually(30_000) {
+                val mine = app.repository.items.all().filter { item -> run in item.title }
+                mine.size == 4 && mine.none { item -> item.captureStatus == CaptureStatus.COPYING }
+            }
+        }
+        val items = app.repository.items.all().filter { run in it.title }.sortedBy { it.title }
+        assertEquals(listOf(CaptureStatus.SAVED, CaptureStatus.SAVED, CaptureStatus.FAILED, CaptureStatus.FAILED), items.map { it.captureStatus })
+        assertTrue(items[2].analysisNote, "denied" in items[2].analysisNote)
+        assertTrue(items[3].analysisNote, "no longer available" in items[3].analysisNote)
+        items.forEach { app.repository.delete(it.id) }
+    }
+
+    @Test
+    fun originalsAreDurableBeforeAnalysisAndDuplicatesAreNotCopied(): Unit = runBlocking {
+        TestLibrary().use { library ->
+            val atAnalysis = mutableListOf<Item>()
+            val importer = Importer(targetContext, library.repository, { id -> runBlocking { atAnalysis += library.repository.items.get(id)!! } })
+            val kinds = listOf("x.png" to Kind.IMAGE, "x.pdf" to Kind.PDF, "x.m4a" to Kind.AUDIO, "x.mp4" to Kind.VIDEO, "x.bin" to Kind.FILE)
+            for ((name, kind) in kinds) {
+                val saved = importer.saveFile(importer.open(listOf(uri("ok/$name"))).single(), "caption")
+                assertEquals(kind, saved.item.kind)
+                assertEquals(CaptureStatus.SAVED, saved.item.captureStatus)
+                assertNotNull(saved.item.attachment)
+            }
+            assertEquals(5, atAnalysis.count { it.captureStatus == CaptureStatus.SAVED && it.attachment != null })
+
+            val again = importer.saveFile(importer.open(listOf(uri("ok/x.png"))).single())
+            assertTrue(again.duplicate)
+            assertEquals(5, library.repository.items.all().size)
+            assertEquals(5, library.attachmentDir.listFiles()!!.size)
+
+            val first = importer.saveText("https://youtu.be/dup?si=one")
+            assertTrue(importer.saveText("https://youtu.be/dup?si=two").duplicate)
+            assertEquals("https://youtu.be/dup?si=one", first.item.body)
+        }
+    }
+
+    @Test
+    fun hostileAndMalformedIntentsAreRefusedWithoutCrashing() {
+        fun parse(intent: Intent) = SharePayload.from(targetContext, intent)
+        val own = Uri.parse("content://${targetContext.packageName}.androidx-startup/keys")
+        val file = Uri.parse("file://${targetContext.noBackupFilesDir}/keys/database.key")
+        val refused = parse(
+            Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(own, file)),
+        )
+        assertTrue(refused.isEmpty)
+        assertEquals(2, refused.rejected)
+
+        assertTrue(parse(Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, "not a uri")).isEmpty)
+        assertTrue(parse(Intent(Intent.ACTION_SEND).setType("text/plain")).isEmpty)
+        assertTrue(parse(Intent(Intent.ACTION_VIEW, uri("ok/a.png"))).isEmpty)
+        val styled = android.text.SpannableString("styled text")
+        assertEquals("styled text", parse(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, styled)).text)
+        val many = ArrayList((0 until 80).map { uri("ok/$it.png") })
+        val capped = parse(Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, many))
+        assertEquals(50 to 30, capped.uris.size to capped.rejected)
+    }
+
+    @Test
+    fun copiesInterruptedByProcessDeathAreMarkedFailed(): Unit = runBlocking {
+        TestLibrary().use { library ->
+            library.repository.insert(Item(kind = Kind.VIDEO, title = "half", captureStatus = CaptureStatus.COPYING, createdAt = 10))
+            library.reopen()
+            importer(library).failInterrupted(processStart = 100)
+            val item = library.repository.items.all().single()
+            assertEquals(CaptureStatus.FAILED, item.captureStatus)
+            assertTrue("interrupted" in item.analysisNote)
+        }
+    }
+}

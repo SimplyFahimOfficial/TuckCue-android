@@ -1,0 +1,47 @@
+package dev.tuckcue.app
+
+import dev.tuckcue.app.search.SearchQuery
+import dev.tuckcue.app.storage.Kind
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import java.time.LocalDate
+
+class SearchQueryTest {
+    @Test
+    fun filtersAreSeparatedFromWords() {
+        val query = SearchQuery.parse("fees type:note amount<1,000 after:2027-01-01 before:2027-01-31")
+        assertEquals(listOf("fees"), query.terms)
+        assertEquals(Kind.NOTE, query.kind)
+        assertEquals(100_000L, query.maxAmount)
+        assertEquals(LocalDate.of(2027, 1, 1).toEpochDay(), query.fromDay)
+        assertEquals(LocalDate.of(2027, 1, 31).toEpochDay(), query.toDay)
+        assertEquals("type note · amount ≤ 1000 · date from 2027-01-01 · date to 2027-01-31", query.describe())
+    }
+
+    @Test
+    fun malformedFiltersBecomeWords() {
+        val query = SearchQuery.parse("type:nothing amount<abc date:soon")
+        assertEquals(listOf("nothing", "abc", "soon"), query.terms)
+        assertEquals(null, query.kind)
+    }
+
+    @Test
+    fun syntaxCharactersCannotEscapeIntoTheMatchExpression() {
+        val terms = SearchQuery.parse("\"NEAR( e-mail OR* youtu.be").terms
+        assertEquals(listOf("NEAR", "e", "mail", "OR", "youtu", "be"), terms)
+        assertEquals("(\"a\"\"b\"*)", SearchQuery.matchExpression(listOf(listOf("a\"b"))))
+    }
+
+    @Test
+    fun indicWordsAreNotSplit() {
+        assertEquals(listOf("किताब", "বই"), SearchQuery.parse("किताब বই").terms)
+    }
+
+    @Test
+    fun editDistanceCountsSwapsAsOne() {
+        assertEquals(1, SearchQuery.editDistance("recipe", "recpie", 2))
+        assertEquals(1, SearchQuery.editDistance("potato", "potatoe", 2))
+        assertEquals(3, SearchQuery.editDistance("potato", "banana", 2))
+        assertEquals(1, SearchQuery.editDistance("किताब", "कितब", 1))
+    }
+}

@@ -1,0 +1,134 @@
+package dev.tuckcue.app.analysis
+
+import dev.tuckcue.app.extract.ContentExtractor
+import dev.tuckcue.app.extract.LocalAnalyzer
+import dev.tuckcue.app.policy.Consent
+import dev.tuckcue.app.policy.Dispatch
+import dev.tuckcue.app.policy.Policy
+import dev.tuckcue.app.storage.AnalysisStatus
+import dev.tuckcue.app.storage.CaptureStatus
+import dev.tuckcue.app.storage.Fact
+import dev.tuckcue.app.storage.FactType
+import dev.tuckcue.app.storage.Item
+import dev.tuckcue.app.storage.Kind
+import dev.tuckcue.app.storage.Repository
+import kotlinx.coroutines.CancellationException
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+/**
+ * Saved item → local extraction → facts and index → optional approved AI → validated metadata.
+ * Each stage writes only if the item still has the revision it read. M0 wires no AI provider.
+ */
+class AnalysisPipeline(
+    private val repository: Repository,
+    private val extractor: ContentExtractor,
+    private val provider: AiProvider? = null,
+    private val consent: () -> Consent? = { null },
+    private val online: () -> Boolean = { false },
+) {
+    suspend fun analyze(itemId: Long) {
+        val item = repository.items.get(itemId) ?: return
+        if (item.captureStatus != CaptureStatus.SAVED) return
+        if (item.analyzedRevision < item.revision) local(item)
+        provider?.let { remote(it, itemId) }
+    }
+
+    private suspend fun local(item: Item) {
+        repository.modify(item.id) { it.copy(analysisStatus = AnalysisStatus.RUNNING) }
+        try {
+            val result = extractor.extract(item)
+            val facts = facts(item.id, item.body + "\n" + result.text, referenceDate(item))
+            repository.applyAnalysis(item.id, item.revision, facts) { current ->
+                val firstLine = result.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(80)
+                current.copy(
+                    title = if (!current.titleEdited && current.title == placeholderTitle(current.kind)) firstLine ?: current.title else current.title,
+                    extractedText = result.text,
+                    meta = result.meta.ifEmpty { current.meta },
+                    analysisStatus = result.status,
+                    analysisNote = result.note,
+                    analyzedRevision = current.revision,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // Includes OutOfMemoryError from large images. The original stays saved; the UI offers retry.
+            repository.applyAnalysis(item.id, item.revision, null) {
+                it.copy(
+                    analysisStatus = AnalysisStatus.FAILED,
+                    analysisNote = "Reading failed (${e.javaClass.simpleName}). The original is saved.",
+                    analyzedRevision = it.revision,
+                )
+            }
+        }
+    }
+
+    private suspend fun remote(provider: AiProvider, itemId: Long) {
+        val item = repository.items.get(itemId) ?: return
+        if (item.aiRevision >= item.revision || item.analysisStatus == AnalysisStatus.FAILED) return
+        // Source text only: earlier AI summaries are never fed back in.
+        val source = listOf("body" to item.body, "extracted" to item.extractedText)
+            .filter { it.second.isNotBlank() }
+            .map { Segment(it.first, it.second.take(MAX_SEGMENT)) }
+        if (source.isEmpty()) return
+
+        suspend fun status(status: AnalysisStatus, note: String) {
+            repository.applyAnalysis(item.id, item.revision, null) { it.copy(analysisStatus = status, analysisNote = note) }
+        }
+
+        when (Policy.decide(item, provider.id, consent(), online(), provider.paused, withinBudget = true)) {
+            Dispatch.BLOCKED_PRIVATE -> return
+            Dispatch.NEEDS_CONSENT -> return status(AnalysisStatus.AWAITING_CONSENT, "Waiting for your approval.")
+            Dispatch.WAIT_OFFLINE -> return status(AnalysisStatus.QUEUED, "Waiting for a connection.")
+            Dispatch.WAIT_QUOTA -> return status(AnalysisStatus.QUEUED, "Daily allowance used. Waiting.")
+            Dispatch.PAUSED -> return status(AnalysisStatus.QUEUED, "Provider paused. Check the key.")
+            Dispatch.SEND -> Unit
+        }
+        when (val outcome = provider.extract(source)) {
+            is AiOutcome.Success -> repository.applyAnalysis(item.id, item.revision, null) { current ->
+                // Privacy may have changed while the request was in flight.
+                if (current.privacy != item.privacy) {
+                    current
+                } else {
+                    current.copy(
+                        title = outcome.extraction.title?.takeUnless { current.titleEdited } ?: current.title,
+                        summary = outcome.extraction.summary.orEmpty(),
+                        tags = outcome.extraction.tags.joinToString(", "),
+                        aiRevision = current.revision,
+                        analysisStatus = AnalysisStatus.AI_COMPLETE,
+                        analysisNote = "",
+                    )
+                }
+            }
+            is AiOutcome.RateLimited -> status(AnalysisStatus.QUEUED, "Rate limited. Will wait.")
+            AiOutcome.AuthFailed -> status(AnalysisStatus.QUEUED, "Provider rejected the key.")
+            is AiOutcome.Retryable -> status(AnalysisStatus.QUEUED, outcome.reason)
+            is AiOutcome.Rejected -> status(AnalysisStatus.PARTIAL, "AI result discarded. Local results are kept.")
+        }
+    }
+
+    private fun referenceDate(item: Item): LocalDate? =
+        // Only the owner's own writing is safely dated by its creation time.
+        if (item.kind == Kind.NOTE || item.kind == Kind.TASK) {
+            Instant.ofEpochMilli(item.createdAt).atZone(ZoneId.systemDefault()).toLocalDate()
+        } else {
+            null
+        }
+
+    private fun facts(itemId: Long, text: String, reference: LocalDate?): List<Fact> {
+        val analysis = LocalAnalyzer.analyze(text, reference)
+        return analysis.dates.mapNotNull { hit ->
+            hit.date?.let { Fact(itemId = itemId, type = FactType.DATE, value = it.toEpochDay(), quote = hit.dateText) }
+        } + analysis.amounts.map {
+            Fact(itemId = itemId, type = FactType.AMOUNT, value = it.minor, currency = it.currency, quote = it.quote)
+        }
+    }
+
+    companion object {
+        private const val MAX_SEGMENT = 12_000
+
+        fun placeholderTitle(kind: Kind) = kind.name.lowercase().replaceFirstChar { it.uppercase() }
+    }
+}

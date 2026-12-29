@@ -1,0 +1,90 @@
+package dev.tuckcue.app
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.pdf.PdfDocument
+import android.media.ExifInterface
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.tuckcue.app.extract.ContentExtractor
+import dev.tuckcue.app.extract.Ocr
+import dev.tuckcue.app.storage.Item
+import dev.tuckcue.app.storage.Kind
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
+import java.io.File
+
+/** The shipped OCR and PDF path, end to end through encrypted storage, on generated samples. */
+@RunWith(AndroidJUnit4::class)
+class ExtractionTest {
+    private val ocr = Ocr(targetContext)
+
+    private fun page(vararg lines: String, width: Int = 1080, height: Int = 600): Bitmap {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 48f; color = Color.BLACK }
+        Canvas(bitmap).apply {
+            drawColor(Color.WHITE)
+            lines.forEachIndexed { i, line -> drawText(line, 40f, 100f + i * 120f, paint) }
+        }
+        return bitmap
+    }
+
+    @Test
+    fun recognisesThreeScriptsAndHonoursACrop(): Unit = runBlocking {
+        val bitmap = page("Registration closes Friday", "किताब खरीदनी है", "বই কিনতে হবে")
+        val text = ocr.recognize(bitmap)
+        assertTrue(text, text.contains("Registration", ignoreCase = true))
+        assertTrue(text, text.contains("किताब"))
+        assertTrue(text, text.contains("বই"))
+        val top = ocr.recognize(bitmap, crop = Rect(0, 0, 1080, 150))
+        assertTrue(top, top.contains("Registration", ignoreCase = true))
+        assertFalse(top, top.contains("किताब"))
+    }
+
+    private suspend fun extract(library: TestLibrary, bytes: ByteArray, kind: Kind, mime: String): String {
+        val stored = library.repository.attachments.write(bytes.inputStream())
+        val item = Item(kind = kind, title = "t", attachment = stored.name, sizeBytes = stored.size, mime = mime, createdAt = 0)
+        return ContentExtractor(library.repository.attachments, ocr).extract(item).text
+    }
+
+    @Test
+    fun exifRotationIsAppliedBeforeReading(): Unit = runBlocking {
+        val upright = page("Receipt total 450", height = 300)
+        val sideways = Bitmap.createBitmap(upright, 0, 0, upright.width, upright.height, Matrix().apply { postRotate(-90f) }, true)
+        val file = File(targetContext.cacheDir, "rotated.jpg")
+        file.outputStream().use { sideways.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        ExifInterface(file.path).apply {
+            setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_ROTATE_90.toString())
+            saveAttributes()
+        }
+        TestLibrary().use {
+            val text = extract(it, file.readBytes(), Kind.IMAGE, "image/jpeg")
+            assertTrue(text, text.contains("Receipt", ignoreCase = true) && text.contains("450"))
+        }
+        file.delete()
+    }
+
+    @Test
+    fun readsPdfThroughAnEncryptedSeekableDescriptor(): Unit = runBlocking {
+        val pdf = PdfDocument()
+        repeat(2) { index ->
+            val page = pdf.startPage(PdfDocument.PageInfo.Builder(595, 842, index + 1).create())
+            val paint = Paint().apply { textSize = 24f }
+            page.canvas.drawText(if (index == 0) "Physics syllabus" else "Chemistry appendix", 60f, 100f, paint)
+            pdf.finishPage(page)
+        }
+        val bytes = ByteArrayOutputStream().also { pdf.writeTo(it) }.toByteArray()
+        pdf.close()
+        TestLibrary().use {
+            val text = extract(it, bytes, Kind.PDF, "application/pdf")
+            assertTrue(text, text.contains("Physics", ignoreCase = true) && text.contains("Chemistry", ignoreCase = true))
+        }
+    }
+}

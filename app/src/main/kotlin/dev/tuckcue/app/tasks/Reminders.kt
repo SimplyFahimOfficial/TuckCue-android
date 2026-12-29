@@ -1,0 +1,265 @@
+package dev.tuckcue.app.tasks
+
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.util.Log
+import dev.tuckcue.app.App
+import dev.tuckcue.app.MainActivity
+import dev.tuckcue.app.R
+import dev.tuckcue.app.storage.Recurrence
+import dev.tuckcue.app.storage.Reminder
+import dev.tuckcue.app.storage.ReminderDao
+import dev.tuckcue.app.storage.ReminderState
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.time.LocalDateTime
+import java.time.ZoneId
+
+object Schedule {
+    /** Counted from the first occurrence, so 31 January monthly gives 28 February then 31 March. */
+    fun occurrence(start: LocalDateTime, recurrence: Recurrence, n: Int): LocalDateTime = when (recurrence) {
+        Recurrence.NONE -> start
+        Recurrence.DAILY -> start.plusDays(n.toLong())
+        Recurrence.WEEKLY -> start.plusWeeks(n.toLong())
+        Recurrence.MONTHLY -> start.plusMonths(n.toLong())
+    }
+
+    /** A wall time skipped by daylight saving moves forward; a repeated one uses the earlier instant. */
+    fun instant(reminder: Reminder, n: Int, currentZone: ZoneId): Long =
+        occurrence(LocalDateTime.parse(reminder.startLocal), reminder.recurrence, n)
+            .atZone(reminder.zone?.let(ZoneId::of) ?: currentZone)
+            .toInstant().toEpochMilli()
+
+    /** First occurrence index after [n] that is later than [after]. */
+    fun nextIndex(reminder: Reminder, n: Int, after: Long, zone: ZoneId): Int {
+        var index = n + 1
+        while (instant(reminder, index, zone) <= after) index++
+        return index
+    }
+}
+
+/** Confirmed reminders only. Uses AlarmManager and never depends on a network or AI provider. */
+class ReminderScheduler(
+    private val context: Context,
+    private val dao: ReminderDao,
+    private val now: () -> Long = System::currentTimeMillis,
+    private val zone: () -> ZoneId = ZoneId::systemDefault,
+) {
+    private val alarms = context.getSystemService(AlarmManager::class.java)
+    private val notifications = context.getSystemService(NotificationManager::class.java)
+    private val mutex = Mutex()
+
+    fun canUseExactAlarms() = Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()
+
+    fun notificationsEnabled(): Boolean {
+        createChannel()
+        return notifications.areNotificationsEnabled() &&
+            notifications.getNotificationChannel(CHANNEL).importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    /** Returns the stored reminder, or null when the time is already past. */
+    suspend fun create(itemId: Long, text: String, start: LocalDateTime, recurrence: Recurrence): Reminder? = mutex.withLock {
+        val draft = Reminder(itemId = itemId, text = text.take(200), startLocal = start.toString(), recurrence = recurrence, nextAt = 0)
+        val at = Schedule.instant(draft, 0, zone())
+        if (at <= now()) return null
+        val reminder = draft.copy(nextAt = at)
+        val stored = reminder.copy(id = dao.insert(reminder))
+        arm(stored)
+        stored
+    }
+
+    suspend fun cancel(id: Long) = finish(id, ReminderState.CANCELLED)
+
+    /** Done on a recurring reminder dismisses this alert and keeps the series. */
+    suspend fun done(id: Long) = mutex.withLock {
+        val reminder = dao.get(id) ?: return@withLock
+        notifications.cancel(id.toInt())
+        if (reminder.recurrence == Recurrence.NONE) {
+            disarm(id)
+            dao.update(reminder.copy(state = ReminderState.DONE, snoozedUntil = null))
+        } else if (reminder.snoozedUntil != null) {
+            val resumed = reminder.copy(snoozedUntil = null)
+            dao.update(resumed)
+            arm(resumed)
+        }
+    }
+
+    private suspend fun finish(id: Long, state: ReminderState) = mutex.withLock {
+        val reminder = dao.get(id) ?: return@withLock
+        disarm(id)
+        notifications.cancel(id.toInt())
+        dao.update(reminder.copy(state = state, snoozedUntil = null))
+    }
+
+    /** Removes alarms and visible alerts; the caller deletes the rows with their item. */
+    suspend fun cancelForItem(itemId: Long) {
+        dao.forItem(itemId).forEach {
+            disarm(it.id)
+            notifications.cancel(it.id.toInt())
+        }
+    }
+
+    suspend fun snooze(id: Long, minutes: Long = 10) = mutex.withLock {
+        val reminder = dao.get(id) ?: return@withLock
+        // A stale notification action must not revive a cancelled or completed reminder.
+        if (reminder.state == ReminderState.CANCELLED || reminder.state == ReminderState.DONE) return@withLock
+        notifications.cancel(id.toInt())
+        val snoozed = reminder.copy(state = ReminderState.SCHEDULED, snoozedUntil = now() + minutes * 60_000)
+        dao.update(snoozed)
+        arm(snoozed)
+    }
+
+    suspend fun onAlarm(id: Long, expectedAt: Long) = mutex.withLock {
+        val reminder = dao.get(id) ?: return@withLock
+        // Duplicate or superseded alarms carry a time that no longer matches.
+        if (reminder.state != ReminderState.SCHEDULED || due(reminder) != expectedAt) return@withLock
+        deliver(reminder)
+    }
+
+    /** Run after boot, app update, clock or zone change, permission change, restore and app start. */
+    suspend fun reconcile() = mutex.withLock {
+        for (stored in dao.scheduled()) {
+            var reminder = stored
+            if (reminder.snoozedUntil == null && !isConsumedOnce(reminder)) {
+                reminder = reminder.copy(nextAt = Schedule.instant(reminder, reminder.occurrence, zone()))
+                if (reminder != stored) dao.update(reminder)
+            }
+            // Missed while the phone was off or the app was force-stopped: deliver late, once.
+            if (due(reminder) <= now()) deliver(reminder) else arm(reminder)
+        }
+    }
+
+    private fun isConsumedOnce(reminder: Reminder) =
+        reminder.recurrence == Recurrence.NONE && reminder.state != ReminderState.SCHEDULED
+
+    private fun due(reminder: Reminder) = reminder.snoozedUntil ?: reminder.nextAt
+
+    private suspend fun deliver(reminder: Reminder) {
+        notify(reminder)
+        val updated = when {
+            // A snoozed alert of a recurring series: the series already points at the next time.
+            reminder.snoozedUntil != null && reminder.recurrence != Recurrence.NONE && reminder.nextAt > now() ->
+                reminder.copy(snoozedUntil = null)
+            reminder.recurrence == Recurrence.NONE -> reminder.copy(state = ReminderState.FIRED, snoozedUntil = null)
+            else -> {
+                val index = Schedule.nextIndex(reminder, reminder.occurrence, now(), zone())
+                reminder.copy(occurrence = index, nextAt = Schedule.instant(reminder, index, zone()), snoozedUntil = null)
+            }
+        }
+        dao.update(updated)
+        if (updated.state == ReminderState.SCHEDULED) arm(updated)
+    }
+
+    private fun arm(reminder: Reminder) {
+        val operation = alarmIntent(reminder.id, due(reminder))
+        if (canUseExactAlarms()) {
+            try {
+                alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due(reminder), operation)
+                return
+            } catch (_: SecurityException) {
+                // Permission revoked between the check and the call.
+            }
+        }
+        alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due(reminder), operation)
+    }
+
+    private fun disarm(id: Long) {
+        alarms.cancel(alarmIntent(id, 0))
+    }
+
+    private fun alarmIntent(id: Long, at: Long): PendingIntent = broadcast(ACTION_FIRE, id, at)
+
+    private fun broadcast(action: String, id: Long, at: Long = 0): PendingIntent = PendingIntent.getBroadcast(
+        context,
+        0,
+        // The data URI makes each reminder's PendingIntent distinct; extras alone would not.
+        Intent(context, ReminderReceiver::class.java).setAction(action).setData(Uri.parse("tuckcue://reminder/$id"))
+            .putExtra(EXTRA_ID, id).putExtra(EXTRA_AT, at),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    private fun createChannel() {
+        notifications.createNotificationChannel(
+            NotificationChannel(CHANNEL, context.getString(R.string.channel_reminders), NotificationManager.IMPORTANCE_HIGH),
+        )
+    }
+
+    private fun notify(reminder: Reminder) {
+        createChannel()
+        val open = PendingIntent.getActivity(
+            context,
+            0,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        fun base() = Notification.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(context.getString(R.string.reminder_title))
+            .setContentIntent(open)
+
+        fun action(label: Int, name: String) =
+            Notification.Action.Builder(null, context.getString(label), broadcast(name, reminder.id)).build()
+
+        val notification = base()
+            .setContentText(reminder.text)
+            .setStyle(Notification.BigTextStyle().bigText(reminder.text))
+            .setCategory(Notification.CATEGORY_REMINDER)
+            .setAutoCancel(true)
+            // The lock screen shows no reminder text.
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(base().build())
+            .addAction(action(R.string.action_done, ACTION_DONE))
+            .addAction(action(R.string.action_snooze, ACTION_SNOOZE))
+            .build()
+        // Without the permission this is a no-op; the in-app list still shows the reminder.
+        notifications.notify(reminder.id.toInt(), notification)
+    }
+
+    companion object {
+        const val CHANNEL = "reminders"
+        const val ACTION_FIRE = "dev.tuckcue.app.FIRE"
+        const val ACTION_DONE = "dev.tuckcue.app.DONE"
+        const val ACTION_SNOOZE = "dev.tuckcue.app.SNOOZE"
+        const val EXTRA_ID = "id"
+        const val EXTRA_AT = "at"
+    }
+}
+
+/** Not exported: only our PendingIntents and protected system broadcasts reach it. */
+class ReminderReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val app = context.applicationContext as App
+        val pending = goAsync()
+        app.scope.launch {
+            try {
+                app.ready.await()
+                val id = intent.getLongExtra(ReminderScheduler.EXTRA_ID, -1)
+                when (intent.action) {
+                    ReminderScheduler.ACTION_FIRE -> app.reminders.onAlarm(id, intent.getLongExtra(ReminderScheduler.EXTRA_AT, 0))
+                    ReminderScheduler.ACTION_DONE -> app.reminders.done(id)
+                    ReminderScheduler.ACTION_SNOOZE -> app.reminders.snooze(id)
+                    Intent.ACTION_BOOT_COMPLETED,
+                    Intent.ACTION_MY_PACKAGE_REPLACED,
+                    Intent.ACTION_TIME_CHANGED,
+                    Intent.ACTION_TIMEZONE_CHANGED,
+                    AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
+                    -> app.reminders.reconcile()
+                }
+            } catch (e: Exception) {
+                // A broadcast must not crash the process; the next launch reconciles.
+                Log.e("TuckCue", "Reminder event failed: ${e.javaClass.simpleName}")
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+}

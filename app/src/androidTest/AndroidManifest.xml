@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Stands in for another app's gallery or file manager. -->
+        <provider
+            android:name="dev.tuckcue.app.FakeShareProvider"
+            android:authorities="dev.tuckcue.testshare"
+            android:exported="true"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>

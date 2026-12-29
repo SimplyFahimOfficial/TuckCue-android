@@ -1,0 +1,39 @@
+package dev.tuckcue.app.capture
+
+import java.net.URI
+
+/** Pure helpers for shared text. A URL is only ever a bookmark here; nothing is fetched. */
+object SharedText {
+    private val URL = Regex("(?i)\\bhttps?://[^\\s<>\"']+")
+    private val TRACKING = Regex("(?i)utm_.*|igsh|igshid|fbclid|gclid|si|mc_cid|mc_eid|ref_src")
+
+    fun urls(text: String): List<String> = URL.findAll(text)
+        .map { match ->
+            var url = match.value.trimEnd('.', ',', ';', ':', '!', '?', '।')
+            // Drop a closing bracket that belongs to the sentence, not the URL.
+            while (url.endsWith(')') && url.count { it == ')' } > url.count { it == '(' }) url = url.dropLast(1)
+            url
+        }
+        .filter { runCatching { URI(it).host != null || URI(it).rawAuthority != null }.getOrDefault(false) }
+        .distinct()
+        .toList()
+
+    /** For duplicate detection only. The original URL is stored and never rewritten. */
+    fun comparisonUrl(url: String): String = runCatching {
+        val uri = URI(url)
+        val query = uri.rawQuery?.split('&')?.filterNot { TRACKING.matches(it.substringBefore('=')) }?.joinToString("&")
+        buildString {
+            append(uri.scheme.lowercase()).append("://").append(uri.rawAuthority.lowercase())
+            append(uri.rawPath.orEmpty().trimEnd('/'))
+            if (!query.isNullOrEmpty()) append('?').append(query)
+            uri.rawFragment?.let { append('#').append(it) }
+        }
+    }.getOrDefault(url)
+
+    fun title(text: String, subject: String?): String {
+        subject?.trim()?.takeIf { it.isNotEmpty() }?.let { return it.take(120) }
+        val line = text.lineSequence().map { URL.replace(it, "").trim() }.firstOrNull { it.isNotEmpty() }
+        if (line != null) return line.take(120)
+        return urls(text).firstOrNull()?.let { runCatching { URI(it).host }.getOrNull() } ?: "Text"
+    }
+}

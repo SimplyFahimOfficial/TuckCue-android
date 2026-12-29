@@ -1,0 +1,68 @@
+package dev.tuckcue.app
+
+import android.app.Application
+import android.util.Log
+import dev.tuckcue.app.analysis.AnalysisPipeline
+import dev.tuckcue.app.analysis.AnalysisWorker
+import dev.tuckcue.app.capture.Importer
+import dev.tuckcue.app.extract.ContentExtractor
+import dev.tuckcue.app.extract.Ocr
+import dev.tuckcue.app.storage.AttachmentStore
+import dev.tuckcue.app.storage.Backup
+import dev.tuckcue.app.storage.EncryptedDatabase
+import dev.tuckcue.app.storage.Repository
+import dev.tuckcue.app.storage.Vault
+import dev.tuckcue.app.tasks.ReminderScheduler
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.io.File
+
+/** Manual dependency wiring. Fields after [ready] exist only when storage opened successfully. */
+class App : Application() {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** Completes once storage is open, or fails with the reason it cannot be. */
+    val ready = CompletableDeferred<Unit>()
+
+    lateinit var repository: Repository
+        private set
+    lateinit var importer: Importer
+        private set
+    lateinit var reminders: ReminderScheduler
+        private set
+    lateinit var pipeline: AnalysisPipeline
+        private set
+    lateinit var backup: Backup
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        val processStart = System.currentTimeMillis()
+        scope.launch(Dispatchers.IO) {
+            try {
+                val vault = Vault(File(noBackupFilesDir, "keys"))
+                val db = EncryptedDatabase.open(this@App, vault)
+                // Force the open now so a wrong or lost key surfaces here, not in a later screen.
+                db.items().needingAnalysis()
+                repository = Repository(db, AttachmentStore(this@App, vault))
+                importer = Importer(this@App, repository, { AnalysisWorker.enqueue(this@App, it) })
+                reminders = ReminderScheduler(this@App, repository.reminders)
+                pipeline = AnalysisPipeline(repository, ContentExtractor(repository.attachments, Ocr(this@App)))
+                backup = Backup(repository)
+                ready.complete(Unit)
+            } catch (e: Throwable) {
+                // Type only: messages may contain paths or content.
+                Log.e("TuckCue", "Storage unavailable: ${e.javaClass.simpleName}")
+                ready.completeExceptionally(e)
+                return@launch
+            }
+            importer.failInterrupted(processStart)
+            repository.attachments.deletePartialFiles(processStart)
+            repository.items.needingAnalysis().forEach { AnalysisWorker.enqueue(this@App, it) }
+            reminders.reconcile()
+        }
+    }
+}

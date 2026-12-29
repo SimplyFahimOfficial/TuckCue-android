@@ -1,0 +1,173 @@
+package dev.tuckcue.app.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import dev.tuckcue.app.App
+import dev.tuckcue.app.analysis.AnalysisWorker
+import dev.tuckcue.app.extract.ActionHit
+import dev.tuckcue.app.extract.LocalAnalyzer
+import dev.tuckcue.app.storage.Item
+import dev.tuckcue.app.storage.Kind
+import dev.tuckcue.app.storage.Privacy
+import dev.tuckcue.app.storage.Recurrence
+import dev.tuckcue.app.storage.Reminder
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+
+data class ListState(val items: List<Item> = emptyList(), val filters: String = "", val searching: Boolean = false)
+
+data class DetailState(val item: Item, val reminders: List<Reminder>, val suggestions: List<ActionHit>)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as App
+
+    val query = MutableStateFlow("")
+    val selected = MutableStateFlow<Long?>(null)
+    val message = MutableStateFlow<String?>(null)
+    val storageError = MutableStateFlow<String?>(null)
+
+    private val ready = flow {
+        try {
+            app.ready.await()
+            emit(true)
+        } catch (e: Exception) {
+            storageError.value = "Your library could not be unlocked, so nothing was changed or deleted. " +
+                "Restart the phone and try again. If it still fails, reinstall and restore a backup."
+        }
+    }
+
+    val list: StateFlow<ListState> = ready.flatMapLatest {
+        combine(query, app.repository.items.observeRecent()) { text, recent -> text to recent }
+            .mapLatest { (text, recent) ->
+                if (text.isBlank()) {
+                    ListState(recent)
+                } else {
+                    val (parsed, results) = app.repository.search(text)
+                    ListState(results, parsed.describe(), searching = true)
+                }
+            }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ListState())
+
+    val detail: StateFlow<DetailState?> = ready.flatMapLatest { selected }.flatMapLatest { id ->
+        if (id == null) {
+            flowOf(null)
+        } else {
+            combine(app.repository.items.observe(id), app.repository.reminders.observeFor(id)) { item, reminders ->
+                item?.let { DetailState(it, reminders, suggestions(it)) }
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private fun suggestions(item: Item): List<ActionHit> {
+        // Relative words are dated only against the owner's own notes and tasks.
+        val reference = if (item.kind == Kind.NOTE || item.kind == Kind.TASK) {
+            Instant.ofEpochMilli(item.createdAt).atZone(ZoneId.systemDefault()).toLocalDate()
+        } else {
+            null
+        }
+        return LocalAnalyzer.analyze(item.body + "\n" + item.extractedText, reference).actions.take(10)
+    }
+
+    private fun run(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                app.ready.await()
+                block()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = (e as? dev.tuckcue.app.storage.BackupException)?.message
+                    ?: "That did not work (${e.javaClass.simpleName})."
+            }
+        }
+    }
+
+    fun save(text: String, kind: Kind, onSaved: () -> Unit) = run {
+        val url = dev.tuckcue.app.capture.SharedText.urls(text).firstOrNull()
+        // A lone link saved from the composer is a bookmark.
+        val actual = if (kind == Kind.NOTE && url == text.trim()) Kind.URL else kind
+        val saved = app.importer.saveText(text, kind = actual)
+        message.value = if (saved.duplicate) "Already saved." else "Saved."
+        onSaved()
+    }
+
+    fun import(uris: List<Uri>) = run {
+        val results = app.importer.open(uris.take(50)).map { app.importer.saveFile(it) }
+        val failed = results.count { it.item.captureStatus == dev.tuckcue.app.storage.CaptureStatus.FAILED }
+        message.value = if (failed == 0) "Saved ${results.size} item(s)." else "$failed of ${results.size} could not be saved."
+    }
+
+    fun edit(id: Long, title: String, body: String) = run {
+        val now = System.currentTimeMillis()
+        app.repository.edit(id, now) {
+            it.copy(title = title, titleEdited = it.titleEdited || title != it.title, body = body)
+        }
+        AnalysisWorker.enqueue(app, id)
+        message.value = "Saved."
+    }
+
+    fun setPrivacy(id: Long, privacy: Privacy) = run {
+        app.repository.modify(id) { it.copy(privacy = privacy) }
+    }
+
+    fun retryAnalysis(id: Long) = run {
+        app.repository.modify(id) { it.copy(analyzedRevision = 0) }
+        AnalysisWorker.enqueue(app, id)
+    }
+
+    fun delete(id: Long) = run {
+        app.reminders.cancelForItem(id)
+        app.repository.delete(id)
+        selected.update { if (it == id) null else it }
+    }
+
+    fun remind(itemId: Long, text: String, at: LocalDateTime, recurrence: Recurrence) = run {
+        val reminder = app.reminders.create(itemId, text, at, recurrence)
+        message.value = when {
+            reminder == null -> "That time has passed. Pick a later one."
+            !app.reminders.notificationsEnabled() -> "Saved, but notifications are off, so it cannot alert you."
+            !app.reminders.canUseExactAlarms() -> "Reminder set. It may arrive late until exact alarms are allowed."
+            else -> "Reminder set."
+        }
+    }
+
+    fun cancelReminder(id: Long) = run { app.reminders.cancel(id) }
+
+    fun export(uri: Uri, passphrase: CharArray) = run {
+        try {
+            val output = app.contentResolver.openOutputStream(uri, "wt") ?: error("No output")
+            output.use { app.backup.export(it, passphrase) }
+            message.value = "Encrypted backup written."
+        } finally {
+            passphrase.fill('\u0000')
+        }
+    }
+
+    fun restore(uri: Uri, passphrase: CharArray) = run {
+        try {
+            val input = app.contentResolver.openInputStream(uri) ?: error("No input")
+            val report = input.use { app.backup.restore(it, passphrase) }
+            app.repository.items.needingAnalysis().forEach { AnalysisWorker.enqueue(app, it) }
+            app.reminders.reconcile()
+            message.value = "Restored ${report.added}. ${report.alreadyPresent} already present."
+        } finally {
+            passphrase.fill('\u0000')
+        }
+    }
+}
