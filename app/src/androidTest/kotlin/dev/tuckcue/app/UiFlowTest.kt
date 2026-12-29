@@ -1,0 +1,60 @@
+package dev.tuckcue.app
+
+import android.os.Build
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.util.UUID
+
+/** The prototype's main path through the real screens: save, search, inspect, confirm a reminder. */
+@RunWith(AndroidJUnit4::class)
+class UiFlowTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Before
+    fun allowNotifications() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            InstrumentationRegistry.getInstrumentation().uiAutomation
+                .grantRuntimePermission(targetContext.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun waitFor(text: String) = compose.waitUntil(30_000) {
+        compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    @Test
+    fun saveSearchInspectAndConfirmAReminder() {
+        val marker = "ui${UUID.randomUUID().toString().take(6)}"
+        compose.onNodeWithText("Write a note or paste a link").performTextInput("Pay $marker fee tomorrow")
+        compose.onNodeWithText("Save note").performClick()
+        compose.onNodeWithText("Search").performTextInput(marker)
+        // The search box also holds the marker, so wait for the card's status line.
+        waitFor("Note · local complete")
+
+        compose.onNode(hasText("Pay $marker fee tomorrow") and hasText("Note · local complete")).performClick()
+        waitFor("Suggested: Pay $marker fee tomorrow")
+        compose.onNodeWithText("Choose time and confirm").performScrollTo()
+        compose.onNodeWithText("Test: in 1 minute").performScrollTo().performClick()
+        waitFor("scheduled")
+        compose.onNodeWithText("Cancel reminder").performScrollTo().performClick()
+        waitFor("cancelled")
+
+        compose.onNodeWithText("Delete").performScrollTo().performClick()
+        compose.onAllNodesWithText("Delete").apply { get(fetchSemanticsNodes().size - 1).performClick() }
+        compose.waitUntil(30_000) {
+            runBlocking { app.repository.items.all().none { marker in it.body } }
+        }
+    }
+}

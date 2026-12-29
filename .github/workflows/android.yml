@@ -66,8 +66,13 @@ jobs:
           # Minimum SDK, and the target SDK on a 16 KB page-size image.
           - api: "28"
             target: default
+            gpu: swiftshader_indirect
           - api: "37.0"
             target: google_apis_ps16k
+            gpu: swangle_indirect
+          - api: "37.2"
+            target: google_apis_ps16k
+            gpu: swiftshader_indirect
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,7 +99,7 @@ jobs:
           cores: 4
           ram-size: 4096M
           disk-size: 6G
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu ${{ matrix.gpu }} -no-snapshot
           # The script does this itself once the settings service answers.
           disable-animations: false
           script: ./scripts/device-checks.sh

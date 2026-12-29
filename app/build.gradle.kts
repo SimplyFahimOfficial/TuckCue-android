@@ -83,6 +83,8 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.jsoup)
 
+    androidTestImplementation(platform(libs.compose.bom))
+    androidTestImplementation(libs.compose.ui.test)
     androidTestImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.core)
