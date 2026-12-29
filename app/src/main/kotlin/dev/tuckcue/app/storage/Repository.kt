@@ -57,12 +57,14 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
         }
 
     suspend fun delete(id: Long) {
-        val item = items.get(id) ?: return
-        db.withWriteTransaction {
-            items.unindex(id)
-            items.delete(id)
+        // Read inside the transaction so a file attached a moment ago is not left behind.
+        val item = db.withWriteTransaction {
+            items.get(id)?.also {
+                items.unindex(id)
+                items.delete(id)
+            }
         }
-        item.attachment?.let(attachments::delete)
+        item?.attachment?.let(attachments::delete)
     }
 
     suspend fun search(text: String, limit: Int = 50): Pair<SearchQuery, List<Item>> = Search(db).run(text, limit)

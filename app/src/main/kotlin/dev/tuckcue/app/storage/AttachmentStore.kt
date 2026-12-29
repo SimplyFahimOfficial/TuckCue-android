@@ -86,9 +86,12 @@ class AttachmentStore(private val context: Context, private val vault: Vault) {
         File(dir, name).delete()
     }
 
-    /** Leftovers from a killed process. Newer partial files belong to copies running now. */
-    fun deletePartialFiles(olderThan: Long) {
-        dir.listFiles { file -> file.name.endsWith(".part") && file.lastModified() < olderThan }?.forEach { it.delete() }
+    /**
+     * Removes partial copies and files no row points to, both left by a killed process. Newer files
+     * belong to work running now. Call only with names read from a successfully opened database.
+     */
+    fun deleteLeftovers(referenced: Set<String>, olderThan: Long) {
+        dir.listFiles { file -> file.name !in referenced && file.lastModified() < olderThan }?.forEach { it.delete() }
     }
 
     companion object {

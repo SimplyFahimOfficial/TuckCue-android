@@ -10,9 +10,8 @@ import dev.tuckcue.app.analysis.OutputMode
 import dev.tuckcue.app.analysis.ResponseValidator
 import dev.tuckcue.app.analysis.Segment
 import dev.tuckcue.app.analysis.UrlConnectionTransport
-import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -22,9 +21,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /** All provider behaviour here is mocked. None of it is evidence of live API behaviour. */
 class AiProviderTest {
@@ -140,29 +144,55 @@ class AiProviderTest {
     }
 
     @Test
-    fun realHttpClientSendsAuthAndRefusesRedirects() = withServer({ exchange ->
-        val authorised = exchange.requestHeaders.getFirst("Authorization") == "Bearer synthetic-key"
-        exchange.responseHeaders.add("Location", "https://example.invalid/steal")
-        exchange.responseHeaders.add("Retry-After", "9")
-        exchange.sendResponseHeaders(if (authorised) 302 else 500, -1)
-        exchange.close()
-    }) { url ->
-        val reply = UrlConnectionTransport.post(url, "synthetic-key", "{}")
-        assertEquals(302, reply.status)
-        assertEquals(9L, reply.retryAfterSeconds)
+    fun realHttpClientSendsAuthAndRefusesRedirects() {
+        var followed = 0
+        withServer({ exchange ->
+            if (exchange.requestURI.path == "/steal") {
+                followed++
+                exchange.sendResponseHeaders(200, -1)
+            } else {
+                val authorised = exchange.requestHeaders.getFirst("Authorization") == "Bearer synthetic-key"
+                // Same scheme on purpose: a client that follows redirects would reach /steal.
+                exchange.responseHeaders.add("Location", "/steal")
+                exchange.responseHeaders.add("Retry-After", "9")
+                exchange.sendResponseHeaders(if (authorised) 302 else 500, -1)
+            }
+            exchange.close()
+        }) { url ->
+            val reply = UrlConnectionTransport.post(url, "synthetic-key", "{}")
+            assertEquals(302, reply.status)
+            assertEquals(9L, reply.retryAfterSeconds)
+        }
+        assertEquals(0, followed)
     }
 
     @Test
-    fun cancellingAbandonsAHangingRequest() {
-        val release = CountDownLatch(1)
-        withServer({ release.await(10, TimeUnit.SECONDS); it.close() }) { url ->
-            kotlinx.coroutines.coroutineScope {
-                val job = launch(start = CoroutineStart.UNDISPATCHED) { UrlConnectionTransport.post(url, "k", "{}") }
-                delay(200)
+    fun cancellingClosesTheConnection() {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val requested = CountDownLatch(1)
+            val closed = CountDownLatch(1)
+            thread {
+                server.accept().use { socket ->
+                    socket.soTimeout = 8_000
+                    val input = socket.getInputStream()
+                    val buffer = ByteArray(4096)
+                    try {
+                        while (input.read(buffer) != -1) requested.countDown()
+                        closed.countDown()
+                    } catch (_: SocketTimeoutException) {
+                        // Still open after the deadline: the latch stays up and the test fails.
+                    } catch (_: SocketException) {
+                        closed.countDown()
+                    }
+                }
+            }
+            runBlocking {
+                val job = launch(Dispatchers.IO) { UrlConnectionTransport.post("http://127.0.0.1:${server.localPort}/", "k", "{}") }
+                assertTrue(requested.await(5, TimeUnit.SECONDS))
                 withTimeout(2_000) { job.cancelAndJoin() }
             }
+            assertTrue("the socket was left open", closed.await(5, TimeUnit.SECONDS))
         }
-        release.countDown()
     }
 
     @Test(expected = IllegalArgumentException::class)

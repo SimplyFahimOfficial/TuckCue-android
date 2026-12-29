@@ -4,18 +4,22 @@ import android.content.Intent
 import android.net.Uri
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import dev.tuckcue.app.capture.Importer
+import dev.tuckcue.app.capture.OpenedSource
 import dev.tuckcue.app.capture.SharePayload
 import dev.tuckcue.app.capture.ShareActivity
 import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
+import dev.tuckcue.app.storage.Privacy
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.InputStream
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
@@ -88,6 +92,101 @@ class ShareImportTest {
             assertTrue(importer.saveText("https://youtu.be/dup?si=two").duplicate)
             assertEquals("https://youtu.be/dup?si=one", first.item.body)
         }
+    }
+
+    /** A synthetic file whose copy runs [duringCopy] before any byte is read. */
+    private fun source(name: String, duringCopy: suspend () -> Unit = {}) = OpenedSource(
+        name, "video/mp4", null,
+        object : InputStream() {
+            private val data = "synthetic $name".byteInputStream()
+            private var ran = false
+            override fun read() = data.read()
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (!ran) {
+                    ran = true
+                    runBlocking { duringCopy() }
+                }
+                return data.read(buffer, offset, length)
+            }
+        },
+        null,
+    )
+
+    @Test
+    fun everyFileOfABatchHasARowAndChangesMadeDuringTheCopySurvive(): Unit = runBlocking {
+        TestLibrary().use { library ->
+            val repository = library.repository
+            var rowsAtFirstByte = emptyList<CaptureStatus>()
+            val first = source("first.mp4") {
+                val rows = repository.items.all()
+                rowsAtFirstByte = rows.map { it.captureStatus }
+                repository.edit(rows.single { it.title == "first.mp4" }.id, 5) { it.copy(body = "typed meanwhile") }
+                repository.modify(rows.single { it.title == "first.mp4" }.id) { it.copy(privacy = Privacy.PRIVATE) }
+            }
+            val saved = importer(library).saveFiles(listOf(first, source("second.mp4")))
+
+            assertEquals(listOf(CaptureStatus.COPYING, CaptureStatus.COPYING), rowsAtFirstByte)
+            assertEquals(listOf(CaptureStatus.SAVED, CaptureStatus.SAVED), saved.map { it.item.captureStatus })
+            val kept = repository.items.get(saved[0].item.id)!!
+            assertEquals("typed meanwhile", kept.body)
+            assertEquals(Privacy.PRIVATE, kept.privacy)
+            assertTrue(kept.revision > 1)
+        }
+    }
+
+    @Test
+    fun deletingARowMidCopyLeavesNoFileOrIndexEntry(): Unit = runBlocking {
+        TestLibrary().use { library ->
+            val repository = library.repository
+            val doomed = source("doomed.mp4") { repository.delete(repository.items.all().single().id) }
+            val saved = importer(library).saveFiles(listOf(doomed)).single()
+            assertEquals(CaptureStatus.FAILED, saved.item.captureStatus)
+            assertEquals(0, repository.items.all().size)
+            assertTrue(library.attachmentDir.listFiles().orEmpty().isEmpty())
+            assertEquals(0, indexRows(library))
+        }
+    }
+
+    @Test
+    fun typedInputIsNeverDeduplicated(): Unit = runBlocking {
+        TestLibrary().use { library ->
+            val importer = importer(library)
+            repeat(2) { assertTrue(!importer.saveText("Pay rent", kind = Kind.TASK).duplicate) }
+            assertEquals(2, library.repository.items.all().size)
+        }
+    }
+
+    @Test
+    fun theShareSheetIsOfferedForAnySingleOrMultipleType() {
+        for (action in listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) {
+            for (mime in listOf("text/plain", "image/jpeg", "application/pdf", "application/zip", "application/octet-stream")) {
+                val matches = targetContext.packageManager.queryIntentActivities(
+                    Intent(action).setType(mime).addCategory(Intent.CATEGORY_DEFAULT).setPackage(targetContext.packageName), 0,
+                )
+                assertEquals("$action $mime", listOf(ShareActivity::class.java.name), matches.map { it.activityInfo.name })
+            }
+        }
+    }
+
+    @Test
+    fun aFileSharedWithATemporaryGrantIsCopied(): Unit = runBlocking {
+        app.ready.await()
+        val name = "granted-${UUID.randomUUID().toString().take(8)}.png"
+        val protected = Uri.parse("content://dev.tuckcue.testshare.protected/ok/$name")
+        // Without a grant the provider cannot be read at all.
+        assertTrue(runCatching { targetContext.contentResolver.openInputStream(protected)!!.close() }.isFailure)
+        val testPackage = InstrumentationRegistry.getInstrumentation().context.packageName
+        targetContext.startActivity(
+            Intent().setClassName(testPackage, "dev.tuckcue.app.GrantingSenderActivity").setData(protected)
+                .putExtra("package", targetContext.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        eventually(30_000) { app.repository.items.all().any { it.title == name && it.captureStatus == CaptureStatus.SAVED } }
+        val saved = app.repository.items.all().single { it.title == name }
+        assertEquals(
+            "synthetic bytes of $name",
+            app.repository.attachments.read(saved.attachment!!).use { it.readBytes() }.decodeToString(),
+        )
+        app.repository.delete(saved.id)
     }
 
     @Test

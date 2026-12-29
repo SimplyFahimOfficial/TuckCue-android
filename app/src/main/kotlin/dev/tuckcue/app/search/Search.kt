@@ -134,7 +134,9 @@ class Search(private val db: TuckCueDatabase) {
         return query to db.items().search(query.toSql(limit, corrected))
     }
 
-    private suspend fun corrections(term: String): List<String> {
+    private suspend fun corrections(typed: String): List<String> {
+        // Terms in the index are lower case.
+        val term = typed.lowercase()
         val length = term.codePointCount(0, term.length)
         if (length < 3 || term.all { it.isDigit() }) return listOf(term)
         val max = if (length > 5) 2 else 1

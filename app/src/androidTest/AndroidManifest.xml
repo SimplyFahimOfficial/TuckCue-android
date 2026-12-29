@@ -7,5 +7,13 @@
             android:authorities="dev.tuckcue.testshare"
             android:exported="true"
             android:grantUriPermissions="true" />
+        <provider
+            android:name="dev.tuckcue.app.GrantOnlyShareProvider"
+            android:authorities="dev.tuckcue.testshare.protected"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <activity
+            android:name="dev.tuckcue.app.GrantingSenderActivity"
+            android:exported="true" />
     </application>
 </manifest>

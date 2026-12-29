@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tuckcue.app.App
+import dev.tuckcue.app.BuildConfig
 import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.ui.TuckCueTheme
@@ -69,7 +70,7 @@ class ShareViewModel(application: Application) : AndroidViewModel(application) {
                     // Open every stream before the first copy, while the grant is certainly alive.
                     val sources = app.importer.open(payload.uris, payload.mime)
                     state.update { it.copy(opened = true) }
-                    for (source in sources) add(app.importer.saveFile(source, payload.text ?: payload.subject))
+                    app.importer.saveFiles(sources, payload.text ?: payload.subject, ::add)
                 }
                 val problems = listOfNotNull(
                     payload.rejected.takeIf { it > 0 }?.let { "$it item(s) were refused." },
@@ -115,7 +116,12 @@ class ShareActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        viewModel.start(SharePayload.from(this, intent))
+        val payload = SharePayload.from(this, intent)
+        viewModel.start(payload)
+        // Which fields another app supplied, for checking real shares on a device. Never logged.
+        val received = "Received: ${intent.action?.substringAfterLast('.')} · ${intent.type} · " +
+            "subject ${if (payload.subject == null) "no" else "yes"} · " +
+            "${payload.text?.length ?: 0} characters · ${payload.uris.size} file(s)"
         // Closing the activity ends the URI grant, so it stays until every file is open.
         setFinishOnTouchOutside(false)
         setContent {
@@ -139,6 +145,7 @@ class ShareActivity : ComponentActivity() {
                             style = MaterialTheme.typography.titleLarge,
                         )
                         state.problem?.let { Text(it) }
+                        if (BuildConfig.DEBUG) Text(received, style = MaterialTheme.typography.labelSmall)
                         state.results.forEach {
                             Text(it.item.title, maxLines = 1)
                             Text(statusLine(it.item), style = MaterialTheme.typography.bodySmall)

@@ -8,9 +8,14 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.matcher.RootMatchers.isDialog
+import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -39,15 +44,21 @@ class UiFlowTest {
         val marker = "ui${UUID.randomUUID().toString().take(6)}"
         compose.onNodeWithText("Write a note or paste a link").performTextInput("Pay $marker fee tomorrow")
         compose.onNodeWithText("Save note").performClick()
+        // The message must stay up long enough to be seen.
+        waitFor("Saved.")
         compose.onNodeWithText("Search").performTextInput(marker)
         // The search box also holds the marker, so wait for the card's status line.
         waitFor("Note · local complete")
 
         compose.onNode(hasText("Pay $marker fee tomorrow") and hasText("Note · local complete")).performClick()
         waitFor("Suggested: Pay $marker fee tomorrow")
-        compose.onNodeWithText("Choose time and confirm").performScrollTo()
-        compose.onNodeWithText("Test: in 1 minute").performScrollTo().performClick()
+        compose.onNodeWithText("Choose time and confirm").performScrollTo().performClick()
+        // Nothing exists until both the date and the time are confirmed.
+        onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())
+        assertTrue(runBlocking { app.repository.reminders.all().none { marker in it.text } })
+        onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())
         waitFor("scheduled")
+        assertTrue(runBlocking { app.repository.reminders.all().single { marker in it.text }.text.startsWith("Pay") })
         compose.onNodeWithText("Cancel reminder").performScrollTo().performClick()
         waitFor("cancelled")
 

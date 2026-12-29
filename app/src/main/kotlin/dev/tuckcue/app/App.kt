@@ -61,7 +61,7 @@ class App : Application() {
             }
             try {
                 importer.failInterrupted(processStart)
-                repository.attachments.deletePartialFiles(processStart)
+                repository.attachments.deleteLeftovers(repository.items.attachmentNames().toSet(), processStart)
                 repository.items.needingAnalysis().forEach { AnalysisWorker.enqueue(this@App, it) }
                 reminders.reconcile()
             } catch (e: Exception) {

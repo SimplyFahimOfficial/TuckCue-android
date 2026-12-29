@@ -9,6 +9,7 @@ import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.FileTooLargeException
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
+import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.storage.Repository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -38,7 +39,8 @@ class Importer(
         val url = SharedText.urls(text).firstOrNull()
         val actualKind = kind ?: if (url != null) Kind.URL else Kind.TEXT
         val body = text.trim()
-        duplicateText(actualKind, body, url)?.let { return@withContext Saved(it, duplicate = true) }
+        // Only shares are deduplicated: something typed twice was meant twice.
+        if (kind == null) duplicateText(actualKind, body, url)?.let { return@withContext Saved(it, duplicate = true) }
         val item = repository.insert(
             Item(
                 kind = actualKind,
@@ -85,9 +87,24 @@ class Importer(
         }
     }
 
-    suspend fun saveFile(source: OpenedSource, caption: String? = null): Saved = withContext(Dispatchers.IO) {
+    /**
+     * Records every file before copying the first, so a process kill leaves a visible row for each
+     * one instead of silently dropping those not started yet.
+     */
+    suspend fun saveFiles(
+        sources: List<OpenedSource>,
+        caption: String? = null,
+        onSaved: (Saved) -> Unit = {},
+    ): List<Saved> = withContext(Dispatchers.IO) {
+        val rows = sources.map { source -> source to placeholder(source, caption) }
+        rows.map { (source, row) -> copy(source, row).also(onSaved) }
+    }
+
+    suspend fun saveFile(source: OpenedSource, caption: String? = null): Saved = saveFiles(listOf(source), caption).single()
+
+    private suspend fun placeholder(source: OpenedSource, caption: String?): Item {
         val kind = kindFor(source.mime, source.name)
-        var item = repository.insert(
+        return repository.insert(
             Item(
                 kind = kind,
                 title = source.name.takeIf { it != "Shared file" } ?: AnalysisPipeline.placeholderTitle(kind),
@@ -98,50 +115,72 @@ class Importer(
                 createdAt = now(),
             ),
         )
+    }
+
+    /**
+     * The owner can edit, hide or delete a row while its file copies, so the result is applied to
+     * the current row and only to the columns the copy owns.
+     */
+    private suspend fun copy(source: OpenedSource, row: Item): Saved {
         suspend fun fail(reason: String): Saved {
-            item = item.copy(captureStatus = CaptureStatus.FAILED, analysisStatus = AnalysisStatus.UNSUPPORTED, analysisNote = reason)
-            repository.update(item)
-            return Saved(item)
+            val failed = repository.modify(row.id) {
+                it.copy(captureStatus = CaptureStatus.FAILED, analysisStatus = AnalysisStatus.UNSUPPORTED, analysisNote = reason)
+            }
+            return Saved(failed ?: row.copy(captureStatus = CaptureStatus.FAILED, analysisNote = reason))
         }
-        val stream = source.stream ?: return@withContext fail(source.error ?: "Could not open the file.")
-        try {
+        val stream = source.stream ?: return fail(source.error ?: "Could not open the file.")
+        val saved = try {
             stream.use { input ->
                 val declared = source.declaredSize
                 if (declared != null && declared > context.filesDir.usableSpace - SPARE_BYTES) {
-                    return@withContext fail("Not enough free storage.")
+                    return fail("Not enough free storage.")
                 }
+                if (repository.items.get(row.id) == null) return deleted(row)
                 val stored = repository.attachments.write(input)
-                val existing = repository.items.bySha(stored.sha256, item.id)
+                val existing = repository.items.bySha(stored.sha256, row.id)
                 if (existing != null) {
                     repository.attachments.delete(stored.name)
-                    repository.delete(item.id)
-                    // The file is already here, but a new note that came with it is not thrown away.
-                    val note = item.body
-                    val kept = if (note.isEmpty() || note in existing.body) {
-                        existing
-                    } else {
-                        repository.edit(existing.id, now()) {
-                            it.copy(body = listOf(it.body, note).filter(String::isNotEmpty).joinToString("\n\n"))
-                        }?.also { analyze(it.id) } ?: existing
-                    }
-                    return@withContext Saved(kept, duplicate = true)
+                    return merge(row, existing)
                 }
-                item = item.copy(
-                    attachment = stored.name,
-                    sizeBytes = stored.size,
-                    sha256 = stored.sha256,
-                    captureStatus = CaptureStatus.SAVED,
-                )
-                repository.update(item)
+                repository.modify(row.id) {
+                    it.copy(
+                        attachment = stored.name,
+                        sizeBytes = stored.size,
+                        sha256 = stored.sha256,
+                        captureStatus = CaptureStatus.SAVED,
+                    )
+                } ?: run {
+                    repository.attachments.delete(stored.name)
+                    return deleted(row)
+                }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             withContext(NonCancellable) { fail("Copy was interrupted. Share it again.") }
             throw e
         } catch (e: Exception) {
-            return@withContext fail(reason(e))
+            return fail(reason(e))
         }
-        analyze(item.id)
-        Saved(item)
+        analyze(saved.id)
+        return Saved(saved)
+    }
+
+    private fun deleted(row: Item) =
+        Saved(row.copy(captureStatus = CaptureStatus.FAILED, analysisNote = "Deleted while it was being copied."))
+
+    /** The file is already here. A new note or a Private choice made on this copy is not thrown away. */
+    private suspend fun merge(row: Item, existing: Item): Saved {
+        val placeholder = repository.items.get(row.id) ?: return deleted(row)
+        repository.delete(row.id)
+        if (placeholder.privacy == Privacy.PRIVATE) repository.modify(existing.id) { it.copy(privacy = Privacy.PRIVATE) }
+        val note = placeholder.body
+        val kept = if (note.isEmpty() || note in existing.body) {
+            existing
+        } else {
+            repository.edit(existing.id, now()) {
+                it.copy(body = listOf(it.body, note).filter(String::isNotEmpty).joinToString("\n\n"))
+            }?.also { analyze(it.id) } ?: existing
+        }
+        return Saved(kept, duplicate = true)
     }
 
     /** Rows still COPYING from an earlier process can never finish: their grants and streams are gone. */

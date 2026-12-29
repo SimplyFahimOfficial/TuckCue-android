@@ -52,12 +52,18 @@ class ContentExtractor(private val attachments: AttachmentStore, private val ocr
         val bytes = attachments.read(name).use { it.readBytes() }
         var dimensions = ""
         // ImageDecoder applies EXIF orientation.
-        val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+        val decoded = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
             dimensions = "${info.size.width}×${info.size.height} px"
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             var sample = 1
             while (maxOf(info.size.width, info.size.height) / sample > MAX_SIDE) sample *= 2
             decoder.setTargetSampleSize(sample)
+        }
+        // 16-bit and 10-bit sources decode to other formats, which Tesseract rejects.
+        val bitmap = if (decoded.config == Bitmap.Config.ARGB_8888) {
+            decoded
+        } else {
+            decoded.copy(Bitmap.Config.ARGB_8888, false).also { decoded.recycle() }
         }
         val text = try { ocr.recognize(bitmap) } finally { bitmap.recycle() }
         return Extraction(text, dimensions, note = if (text.isEmpty()) "No text found in the image." else "")

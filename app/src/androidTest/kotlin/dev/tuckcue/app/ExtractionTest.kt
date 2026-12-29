@@ -8,11 +8,13 @@ import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import android.media.ExifInterface
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.tuckcue.app.analysis.AnalysisPipeline
 import dev.tuckcue.app.extract.ContentExtractor
 import dev.tuckcue.app.extract.Ocr
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -52,6 +54,49 @@ class ExtractionTest {
         val stored = library.repository.attachments.write(bytes.inputStream())
         val item = Item(kind = kind, title = "t", attachment = stored.name, sizeBytes = stored.size, mime = mime, createdAt = 0)
         return ContentExtractor(library.repository.attachments, ocr).extract(item).text
+    }
+
+    private fun pdfOf(draw: (android.graphics.Canvas) -> Unit): ByteArray {
+        val pdf = PdfDocument()
+        val page = pdf.startPage(PdfDocument.PageInfo.Builder(595, 842, 1).create())
+        draw(page.canvas)
+        pdf.finishPage(page)
+        return ByteArrayOutputStream().also { pdf.writeTo(it) }.toByteArray().also { pdf.close() }
+    }
+
+    @Test
+    fun aScannedPdfPageWithoutATextLayerIsRead(): Unit = runBlocking {
+        // A picture of text, as a scanner produces: there are no characters to extract.
+        val scan = page("Scanned invoice 450", width = 560, height = 200)
+        val bytes = pdfOf { it.drawBitmap(scan, 10f, 40f, null) }
+        TestLibrary().use {
+            val text = extract(it, bytes, Kind.PDF, "application/pdf")
+            assertTrue(text, text.contains("invoice", ignoreCase = true))
+        }
+    }
+
+    @Test
+    fun aHighBitDepthImageIsRead(): Unit = runBlocking {
+        val deep = page("Sixteen bit sample", height = 300).copy(Bitmap.Config.RGBA_F16, false)
+        val bytes = ByteArrayOutputStream().also { deep.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        TestLibrary().use {
+            val text = extract(it, bytes, Kind.IMAGE, "image/png")
+            assertTrue(text, text.contains("sample", ignoreCase = true))
+        }
+    }
+
+    @Test
+    fun wordsReadFromAnImageAreSearchable(): Unit = runBlocking {
+        val bytes = ByteArrayOutputStream()
+            .also { page("Chemistry timetable", height = 300).compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        TestLibrary().use { library ->
+            val stored = library.repository.attachments.write(bytes.inputStream())
+            val saved = library.repository.insert(
+                Item(kind = Kind.IMAGE, title = "Image", attachment = stored.name, sizeBytes = stored.size, mime = "image/png", createdAt = 0),
+            )
+            AnalysisPipeline(library.repository, ContentExtractor(library.repository.attachments, ocr)).analyze(saved.id)
+            assertEquals(listOf(saved.id), library.repository.search("timetable").second.map { it.id })
+        }
     }
 
     @Test

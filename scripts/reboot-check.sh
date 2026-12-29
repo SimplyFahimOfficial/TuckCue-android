@@ -28,7 +28,9 @@ grep -q "OK (1 test)" seed.txt
 # A force-stop removes the app's alarms; opening it again must restore them.
 adb shell am force-stop "$APP"
 sleep 3
-echo "EVIDENCE alarms after force-stop: $(alarms)"
+armed=$(alarms)
+echo "EVIDENCE alarms after force-stop: $armed"
+[ "$armed" -eq 0 ]
 adb shell am start -W -n "$APP/.MainActivity" >/dev/null
 sleep 10
 armed=$(alarms)
@@ -48,12 +50,28 @@ done
 echo "EVIDENCE alarms after reboot, before opening the app: $armed (after $(($(date +%s) - booted))s more)"
 [ "$armed" -gt 0 ]
 
+# Output is captured before searching: `grep -q` in a pipe would fail it under pipefail.
+posted() {
+    local out
+    out=$(adb shell dumpsys notification --noredact)
+    grep -q REBOOTCHECK <<<"$out"
+}
+
+# Deep Doze is disabled on some emulator images, and force-idle then only prints a complaint.
+adb shell dumpsys deviceidle enable >/dev/null
 adb shell dumpsys battery unplug
 adb shell input keyevent KEYCODE_SLEEP
-adb shell dumpsys deviceidle force-idle | tr -d '\r'
+if posted; then
+    echo "EVIDENCE reminder fired before Doze was forced, so the Doze check is void" >&2
+    exit 1
+fi
+idle=$(adb shell dumpsys deviceidle force-idle | tr -d '\r')
+echo "$idle"
+grep -q "forced in to deep idle" <<<"$idle"
 remaining=$((start + DELAY + 60 - $(date +%s)))
 [ "$remaining" -gt 0 ] && sleep "$remaining"
-if adb shell dumpsys notification --noredact | grep -q REBOOTCHECK; then
+# The fallback alarm is ten minutes later, so an alert now came from the primary one.
+if posted; then
     echo "EVIDENCE reminder delivered after reboot in forced Doze"
 else
     echo "EVIDENCE reminder NOT delivered" >&2

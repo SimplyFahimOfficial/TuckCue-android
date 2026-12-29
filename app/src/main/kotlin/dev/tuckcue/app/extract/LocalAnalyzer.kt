@@ -32,7 +32,8 @@ object LocalAnalyzer {
                 else -> out.append(c)
             }
         }
-        return out.replace(Regex("(?<=\\d),(?=\\d{2})"), "")
+        // Only digit-grouping commas, western or Indian: "5,2027" and "12,50" are left alone.
+        return out.replace(Regex("(?<=\\d),(?=(?:\\d{2},)*\\d{3}(?!\\d))"), "")
     }
 
     fun analyze(text: String, reference: LocalDate?): LocalAnalysis {
@@ -51,8 +52,11 @@ object LocalAnalyzer {
         return LocalAnalysis(dates, amounts, actions)
     }
 
+    // A period after these does not end a sentence: "Jan. 5", "Rs. 500".
+    private const val ABBREVIATIONS = "rs|no|dr|mr|mrs|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec"
+
     private fun sentences(text: String) =
-        text.split(Regex("(?<!\\bRs\\.)(?<!\\bNo\\.)(?<!\\bDr\\.)(?<=[.!?।॥])\\s+|\\n+")).filter { it.isNotBlank() }
+        text.split(Regex("(?i)(?<!\\b(?:$ABBREVIATIONS)\\.)(?<=[.!?।॥])\\s+|\\n+")).filter { it.isNotBlank() }
 
     private val ACTION = Regex(
         "(?i)\\b(buy|pay|submit|register|call|email|send|book|renew|finish|complete|attend|return|collect|bring|apply|order|due|deadline)\\b" +
@@ -63,8 +67,9 @@ object LocalAnalyzer {
     private const val MONTHS = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
     private val ISO = Regex("\\b(\\d{4})-(\\d{2})-(\\d{2})\\b")
     private val NUMERIC = Regex("\\b(\\d{1,2})[/.-](\\d{1,2})[/.-](\\d{4}|\\d{2})\\b")
-    private val DAY_MONTH = Regex("(?i)\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+($MONTHS)\\b\\.?(?:,?\\s+(\\d{4}))?")
-    private val MONTH_DAY = Regex("(?i)\\b($MONTHS)\\b\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?:,?\\s+(\\d{4}))?")
+    private const val YEAR = "(?:(?:,\\s*|\\s+|-)(\\d{4})(?!\\d))?"
+    private val DAY_MONTH = Regex("(?i)\\b(\\d{1,2})(?:st|nd|rd|th)?(?:\\s+of\\s+|\\s+|-)($MONTHS)\\b\\.?$YEAR")
+    private val MONTH_DAY = Regex("(?i)\\b($MONTHS)\\b\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b$YEAR")
 
     private fun dates(sentence: String, reference: LocalDate?): List<DateHit> {
         val hits = mutableListOf<DateHit>()
@@ -129,6 +134,8 @@ object LocalAnalyzer {
         word("আগামীকাল") to { it.plusDays(1) },
         word("(?:আজ|आज)") to { it },
         word("(?:कल|परसों|পরশু|কাল)") to null,
+        // Listed before the plain weekdays so "last Friday" is never read as the coming one.
+        Regex("(?i)\\b(?:last|previous)\\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\b") to null,
     ) + DayOfWeek.entries.map { day ->
         Regex("(?i)\\b${day.name}\\b") to { from: LocalDate -> from.with(TemporalAdjusters.next(day)) }
     }
@@ -148,14 +155,28 @@ object LocalAnalyzer {
         return LocalTime.of(hour % 12 + if (half.lowercase() == "p") 12 else 0, minute)
     }
 
+    private val SCALES = mapOf(
+        "k" to 1_000L, "thousand" to 1_000L, "lakh" to 100_000L, "lakhs" to 100_000L, "lac" to 100_000L,
+        "lacs" to 100_000L, "million" to 1_000_000L, "crore" to 10_000_000L, "crores" to 10_000_000L,
+        "हज़ार" to 1_000L, "हजार" to 1_000L, "लाख" to 100_000L, "करोड़" to 10_000_000L,
+        "হাজার" to 1_000L, "লাখ" to 100_000L, "লক্ষ" to 100_000L, "কোটি" to 10_000_000L,
+    )
+
+    // "₹1.5 lakh" is 150000, not 1.50. The lookahead keeps the k of "km" from counting.
+    private val SCALE = "(?:\\s?(${SCALES.keys.joinToString("|") { normalize(it) }})(?![\\p{L}\\p{M}]))?"
+
+    // "12,50" is a decimal comma this parser does not read, so it records nothing rather than 12.
+    private const val NUMBER = "(\\d+(?:\\.\\d{1,2})?)(?![\\d]|,\\d)"
+
     private val AMOUNT = Regex(
-        "(?i)(?:(₹|\\brs\\.?|\\binr|\\$|\\busd|€|\\beur|£|\\bgbp|৳|\\bbdt)\\s?(\\d+(?:\\.\\d{1,2})?))" +
-            "|(?:\\b(\\d+(?:\\.\\d{1,2})?)\\s?(rupees?|रुपये|रुपए|টাকা))",
+        "(?i)(?:(₹|\\brs\\.?|\\binr|\\$|\\busd|€|\\beur|£|\\bgbp|৳|\\bbdt)\\s?$NUMBER$SCALE)" +
+            "|(?:\\b$NUMBER$SCALE\\s?(rupees?|inr\\b|रुपये|रुपए|টাকা))",
     )
 
     private fun amounts(sentence: String, original: String): List<AmountHit> = AMOUNT.findAll(sentence).mapNotNull { m ->
-        val symbol = m.groupValues[1].ifEmpty { m.groupValues[4] }.lowercase().trimEnd('.')
-        val number = m.groupValues[2].ifEmpty { m.groupValues[3] }
+        val symbol = m.groupValues[1].ifEmpty { m.groupValues[6] }.lowercase().trimEnd('.')
+        val number = m.groupValues[2].ifEmpty { m.groupValues[4] }
+        val scale = SCALES[m.groupValues[3].ifEmpty { m.groupValues[5] }.lowercase()] ?: 1L
         val currency = when (symbol) {
             "$", "usd" -> "USD"
             "€", "eur" -> "EUR"
@@ -163,7 +184,7 @@ object LocalAnalyzer {
             "৳", "bdt", "টাকা" -> "BDT"
             else -> "INR"
         }
-        val minor = BigDecimal(number).movePointRight(2)
+        val minor = BigDecimal(number).multiply(BigDecimal.valueOf(scale)).movePointRight(2)
         if (minor > BigDecimal.valueOf(Long.MAX_VALUE)) null else AmountHit(minor.toLong(), currency, original.trim().take(200))
     }.toList()
 }

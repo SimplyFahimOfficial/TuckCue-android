@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs the R8-shrunk release build (signed with a throwaway key) and exercises storage, sharing,
-# WorkManager and OCR, so missing keep rules fail CI instead of the owner's phone.
+# WorkManager, OCR and search. It does not exercise backup, PDF reading or reminders.
 set -euo pipefail
 
 APP=dev.tuckcue.app
@@ -48,3 +48,15 @@ grep -o 'text="[^"]*\(SMOKETEXT\|Image\|Text ·\)[^"]*"' <<<"$ui" | sed 's/^/EVI
 [ "$fatal" -eq 0 ]
 grep -q 'SMOKETEXT' <<<"$ui"
 grep -q 'Image · local complete' <<<"$ui"
+
+# The image is named smoke.png and has no caption, so only OCR can make it match this search.
+read -r x1 y1 x2 y2 <<<"$(grep -o 'text="Search"[^>]*' <<<"$ui" | head -1 |
+    sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p')"
+adb shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2))
+adb shell input text SMOKETEXT
+adb shell input keyevent KEYCODE_ESCAPE
+sleep 5
+adb shell uiautomator dump /sdcard/ui.xml >/dev/null
+found=$(adb shell cat /sdcard/ui.xml)
+grep -q 'text="smoke.png"' <<<"$found"
+echo "EVIDENCE release smoke: the screenshot was found by a word read from it"

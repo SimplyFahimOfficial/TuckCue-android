@@ -133,8 +133,12 @@ interface ItemDao {
     @Query("SELECT * FROM items ORDER BY createdAt DESC, id DESC LIMIT 200")
     fun observeRecent(): Flow<List<Item>>
 
-    @Query("SELECT id FROM items WHERE captureStatus = 'SAVED' ORDER BY id")
-    suspend fun savedIds(): List<Long>
+    /** Everything worth keeping, including failed captures: their notes and reminders are real. */
+    @Query("SELECT id FROM items WHERE captureStatus != 'COPYING' ORDER BY id")
+    suspend fun backupIds(): List<Long>
+
+    @Query("SELECT attachment FROM items WHERE attachment IS NOT NULL")
+    suspend fun attachmentNames(): List<String>
 
     /** Links saved without any note; used to spot the same link with new tracking parameters. */
     @Query("SELECT * FROM items WHERE kind = 'URL' AND captureStatus = 'SAVED' AND body = sourceUrl")

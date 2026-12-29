@@ -1,6 +1,9 @@
 package dev.tuckcue.app
 
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -8,6 +11,7 @@ import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Recurrence
 import dev.tuckcue.app.storage.ReminderState
+import dev.tuckcue.app.tasks.ReminderReceiver
 import dev.tuckcue.app.tasks.ReminderScheduler
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -42,6 +46,23 @@ class ReminderTest {
 
     private fun soon(seconds: Long) = LocalDateTime.now().plusSeconds(seconds)
 
+    /** Posting is asynchronous, so "nothing shown" is only meaningful after giving it time to appear. */
+    private fun staysHidden(id: Long) {
+        Thread.sleep(2_000)
+        assertTrue(!shown(id))
+    }
+
+    /** Whether either alarm slot of a reminder still has a PendingIntent. */
+    private fun armed(id: Long) = listOf("", "/fallback").any { slot ->
+        PendingIntent.getBroadcast(
+            targetContext,
+            0,
+            Intent(targetContext, ReminderReceiver::class.java).setAction(ReminderScheduler.ACTION_FIRE)
+                .setData(Uri.parse("tuckcue://reminder/$id$slot")),
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+        ) != null
+    }
+
     @Test
     fun confirmedReminderFiresOnceAndCanBeSnoozedAndCompleted(): Unit = runBlocking {
         val item = newItem()
@@ -49,7 +70,8 @@ class ReminderTest {
         val reminder = app.reminders.create(item.id, "Pay synthetic fee", soon(5), Recurrence.NONE)!!
         assertTrue(app.reminders.canUseExactAlarms())
         eventually(60_000) { shown(reminder.id) }
-        assertEquals(ReminderState.FIRED, app.repository.reminders.get(reminder.id)!!.state)
+        // The alert is posted just before the row is updated.
+        eventually { app.repository.reminders.get(reminder.id)!!.state == ReminderState.FIRED }
         val notification = notifications.activeNotifications.single { it.id == reminder.id.toInt() }.notification
         assertNull(notification.publicVersion.extras.getCharSequence(android.app.Notification.EXTRA_TEXT))
 
@@ -57,7 +79,7 @@ class ReminderTest {
         notifications.cancel(reminder.id.toInt())
         eventually { !shown(reminder.id) }
         app.reminders.onAlarm(reminder.id, reminder.nextAt)
-        assertTrue(!shown(reminder.id))
+        staysHidden(reminder.id)
 
         app.reminders.snooze(reminder.id, minutes = 10)
         app.repository.reminders.get(reminder.id)!!.let {
@@ -78,11 +100,13 @@ class ReminderTest {
     fun cancellingRemovesTheAlarm(): Unit = runBlocking {
         val item = newItem()
         val reminder = app.reminders.create(item.id, "cancelled", soon(3), Recurrence.DAILY)!!
+        assertTrue(armed(reminder.id))
         app.reminders.cancel(reminder.id)
+        assertTrue("the alarms are removed, not merely ignored", !armed(reminder.id))
         Thread.sleep(8_000)
         assertTrue(!shown(reminder.id))
         app.reminders.onAlarm(reminder.id, reminder.nextAt)
-        assertTrue(!shown(reminder.id))
+        staysHidden(reminder.id)
         app.repository.delete(item.id)
     }
 

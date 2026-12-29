@@ -1,6 +1,7 @@
 package dev.tuckcue.app
 
 import android.content.Context
+import androidx.room3.useReaderConnection
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.tuckcue.app.storage.AttachmentStore
 import dev.tuckcue.app.storage.EncryptedDatabase
@@ -44,6 +45,11 @@ class TestLibrary : AutoCloseable {
         targetContext.deleteDatabase(databaseName)
         root.deleteRecursively()
     }
+}
+
+/** Rows in the search index itself; a search would hide an orphan because it joins the items. */
+suspend fun indexRows(library: TestLibrary): Int = library.db.useReaderConnection { connection ->
+    connection.usePrepared("SELECT count(*) FROM search_doc") { it.step(); it.getInt(0) }
 }
 
 suspend fun eventually(timeoutMillis: Long = 15_000, condition: suspend () -> Boolean) = withTimeout(timeoutMillis) {

@@ -100,21 +100,20 @@ fun TuckCueScreen(viewModel: MainViewModel) {
     val message by viewModel.message.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var menu by remember { mutableStateOf(false) }
+    // Held here so opening an item does not discard a half-written note.
+    var draft by rememberSaveable { mutableStateOf("") }
     // Export asks for the passphrase before creating a file; restore asks after picking one.
     var exporting by remember { mutableStateOf(false) }
-    var exportPassphrase by remember { mutableStateOf<CharArray?>(null) }
     var restoreFrom by remember { mutableStateOf<Uri?>(null) }
     val createBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
-        val passphrase = exportPassphrase
-        exportPassphrase = null
-        if (it != null && passphrase != null) viewModel.export(it, passphrase)
+        viewModel.finishExport(it)
     }
     val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { restoreFrom = it }
 
     LaunchedEffect(message) {
         message?.let {
-            viewModel.message.value = null
             snackbar.showSnackbar(it)
+            viewModel.message.value = null
         }
     }
     BackHandler(enabled = detail != null) { viewModel.selected.value = null }
@@ -150,14 +149,14 @@ fun TuckCueScreen(viewModel: MainViewModel) {
         when {
             error != null -> Text(error!!, modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
             current != null -> Detail(viewModel, current, modifier)
-            else -> Library(viewModel, modifier)
+            else -> Library(viewModel, draft, { draft = it }, modifier)
         }
     }
 
     if (exporting) {
         PassphraseDialog(exporting = true, onDismiss = { exporting = false }) { passphrase ->
             exporting = false
-            exportPassphrase = passphrase
+            viewModel.prepareExport(passphrase)
             createBackup.launch("tuckcue-${LocalDate.now()}.tcbk")
         }
     }
@@ -206,10 +205,9 @@ private fun PassphraseDialog(exporting: Boolean, onDismiss: () -> Unit, onConfir
 }
 
 @Composable
-private fun Library(viewModel: MainViewModel, modifier: Modifier) {
+private fun Library(viewModel: MainViewModel, draft: String, onDraft: (String) -> Unit, modifier: Modifier) {
     val state by viewModel.list.collectAsStateWithLifecycle()
     val query by viewModel.query.collectAsStateWithLifecycle()
-    var draft by rememberSaveable { mutableStateOf("") }
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) {
         if (it.isNotEmpty()) viewModel.import(it)
     }
@@ -221,16 +219,16 @@ private fun Library(viewModel: MainViewModel, modifier: Modifier) {
         item {
             OutlinedTextField(
                 draft,
-                { draft = it },
+                onDraft,
                 label = { Text("Write a note or paste a link") },
                 modifier = Modifier.fillMaxWidth(),
                 maxLines = 6,
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = draft.isNotBlank(), onClick = { viewModel.save(draft, Kind.NOTE) { draft = "" } }) {
+                Button(enabled = draft.isNotBlank(), onClick = { viewModel.save(draft, Kind.NOTE) { onDraft("") } }) {
                     Text("Save note")
                 }
-                OutlinedButton(enabled = draft.isNotBlank(), onClick = { viewModel.save(draft, Kind.TASK) { draft = "" } }) {
+                OutlinedButton(enabled = draft.isNotBlank(), onClick = { viewModel.save(draft, Kind.TASK) { onDraft("") } }) {
                     Text("Save task")
                 }
                 OutlinedButton(
@@ -315,25 +313,32 @@ private fun Detail(viewModel: MainViewModel, state: DetailState, modifier: Modif
     }
 }
 
+private data class PendingReminder(
+    val itemId: Long,
+    val text: String,
+    val at: LocalDateTime,
+    val recurrence: Recurrence,
+) : java.io.Serializable
+
 @Composable
 private fun Reminders(viewModel: MainViewModel, state: DetailState) {
     val context = LocalContext.current
-    var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pending by rememberSaveable { mutableStateOf<PendingReminder?>(null) }
     var recurrence by remember { mutableStateOf(Recurrence.NONE) }
     // Asked only when the first reminder is confirmed. A denial still keeps the reminder listed.
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        pending?.invoke()
+        pending?.let { viewModel.remind(it.itemId, it.text, it.at, it.recurrence) }
         pending = null
     }
 
-    fun withPermission(action: () -> Unit) {
+    fun confirm(text: String, at: LocalDateTime) {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            pending = action
+            pending = PendingReminder(state.item.id, text, at, recurrence)
             permission.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            action()
+            viewModel.remind(state.item.id, text, at, recurrence)
         }
     }
 
@@ -366,9 +371,7 @@ private fun Reminders(viewModel: MainViewModel, state: DetailState) {
                 Text(describeDue(suggestion), style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(
                     onClick = {
-                        pickDateTime(context, suggestion.due?.date, suggestion.time) { at ->
-                            withPermission { viewModel.remind(state.item.id, suggestion.text, at, recurrence) }
-                        }
+                        pickDateTime(context, suggestion.due?.date, suggestion.time) { confirm(suggestion.text, it) }
                     },
                 ) { Text("Choose time and confirm") }
             }
@@ -377,18 +380,14 @@ private fun Reminders(viewModel: MainViewModel, state: DetailState) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(
             onClick = {
-                pickDateTime(context, null, null) { at ->
-                    withPermission { viewModel.remind(state.item.id, state.item.title, at, recurrence) }
-                }
+                pickDateTime(context, null, null) { confirm(state.item.title, it) }
             },
         ) { Text("Add reminder") }
         // Diagnostic shortcut for device testing; compiled out of release builds.
         if (BuildConfig.DEBUG) {
             TextButton(
                 onClick = {
-                    withPermission {
-                        viewModel.remind(state.item.id, state.item.title, LocalDateTime.now().plusMinutes(1), Recurrence.NONE)
-                    }
+                    confirm(state.item.title, LocalDateTime.now().plusMinutes(1))
                 },
             ) { Text("Test: in 1 minute") }
         }

@@ -174,8 +174,11 @@ class ReminderScheduler(
     }
 
     private fun disarm(id: Long) {
-        alarms.cancel(broadcast(ACTION_FIRE, id))
-        alarms.cancel(broadcast(ACTION_FIRE, id, slot = FALLBACK))
+        for (slot in listOf("", FALLBACK)) {
+            val pending = broadcast(ACTION_FIRE, id, slot = slot)
+            alarms.cancel(pending)
+            pending.cancel()
+        }
     }
 
     private fun broadcast(action: String, id: Long, at: Long = 0, slot: String = ""): PendingIntent = PendingIntent.getBroadcast(
@@ -198,7 +201,7 @@ class ReminderScheduler(
         val open = PendingIntent.getActivity(
             context,
             0,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
         fun base() = Notification.Builder(context, CHANNEL)

@@ -53,7 +53,8 @@ class LocalAnalyzerTest {
 
     @Test
     fun impossibleDatesDoNotCrash() {
-        assertTrue(LocalAnalyzer.analyze("Pay by 31/02/2027 or 45 Jan", tuesday).dates.all { it.date == null })
+        val dates = LocalAnalyzer.analyze("Pay by 31/02/2027 or 45 Jan", tuesday).dates
+        assertTrue(dates.isNotEmpty() && dates.all { it.date == null })
     }
 
     @Test
@@ -66,6 +67,42 @@ class LocalAnalyzerTest {
         assertEquals(50_000L to "BDT", bengali.amounts.single().let { it.minor to it.currency })
         // "कल" is both yesterday and tomorrow.
         assertNull(LocalAnalyzer.analyze("कल फीस जमा करें", tuesday).actions.single().due!!.date)
+    }
+
+    private fun dates(text: String) = LocalAnalyzer.analyze(text, tuesday).dates.map { it.date?.toString() }
+
+    private fun amounts(text: String) = LocalAnalyzer.analyze(text, tuesday).amounts.map { it.minor to it.currency }
+
+    @Test
+    fun abbreviationPeriodsDoNotSplitDatesOrAmounts() {
+        assertEquals(listOf("2027-01-05"), dates("Submit the form by Jan. 5, 2027."))
+        assertEquals(listOf("2027-09-30"), dates("Fee due Sept. 30, 2027"))
+        assertEquals(listOf(50_000L to "INR"), amounts("Pay rs. 500 by Friday"))
+    }
+
+    @Test
+    fun commonDateSpellingsAndLastWeekday() {
+        listOf("05-Jan-2027", "5th of January 2027", "January 5,2027", "5 January, 2027").forEach {
+            assertEquals(it, listOf("2027-01-05"), dates(it))
+        }
+        assertEquals(listOf<String?>(null), dates("Met him last Friday"))
+    }
+
+    @Test
+    fun scaleWordsMultiplyAndLookalikesDoNot() {
+        assertEquals(listOf(15_000_000L to "INR"), amounts("Loan ₹1.5 lakh"))
+        assertEquals(listOf(2_000_000_000L to "INR"), amounts("Budget Rs 2 crore"))
+        assertEquals(listOf(500_000L to "INR"), amounts("Salary ₹5k"))
+        assertEquals(listOf(15_000_000L to "INR"), amounts("1.5 लाख रुपये"))
+        assertEquals(listOf(500L to "INR"), amounts("Auto ₹5 km"))
+        assertEquals(listOf(50_000L to "INR"), amounts("Total 500 INR"))
+        assertEquals("a decimal comma is not guessed", emptyList<Pair<Long, String>>(), amounts("Coffee €12,50"))
+    }
+
+    @Test
+    fun onlyGroupingCommasAreRemoved() {
+        assertEquals("5,2027 1001,2500,75 12,50", LocalAnalyzer.normalize("5,2027 1001,2500,75 12,50"))
+        assertEquals("5000 100000 123456.50", LocalAnalyzer.normalize("5,000 1,00,000 1,23,456.50"))
     }
 
     @Test

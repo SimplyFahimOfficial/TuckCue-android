@@ -26,6 +26,8 @@ import dev.tuckcue.app.policy.UsageLedger
 import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.storage.Backup
 import dev.tuckcue.app.storage.BackupException
+import dev.tuckcue.app.storage.CaptureStatus
+import dev.tuckcue.app.storage.FileTooLargeException
 import dev.tuckcue.app.storage.EncryptedDatabase
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
@@ -173,8 +175,10 @@ class StorageTest {
         // FTS operators typed by the user are ordinary words.
         assertEquals(emptyList<String>(), titles("\"NEAR( OR *"))
 
+        val before = indexRows(library)
         repository.delete(note.id)
         assertEquals(emptyList<String>(), titles("potato"))
+        assertEquals(before - 1, indexRows(library))
     }
 
     private suspend fun pipelineFacts(item: Item) {
@@ -240,7 +244,8 @@ class StorageTest {
         val consent = { Consent("fake", standingForPublic = true) }
         val provider = FakeProvider()
         val private = repository.insert(item("secret note"))
-        pipeline(provider, consent).analyze(private.id)
+        // Even an explicit approval of this revision does not release a private item.
+        pipeline(provider, { Consent("fake", true, setOf(private.id to private.revision)) }).analyze(private.id)
         assertEquals(0, provider.calls)
 
         val public = repository.insert(item("public article").copy(privacy = Privacy.PUBLIC, title = "Mine", titleEdited = true))
@@ -319,6 +324,34 @@ class StorageTest {
             assertEquals(null, restored.getValue("lost").attachment)
             assertEquals("good", clean.repository.attachments.read(restored.getValue("fine").attachment!!).use { it.readBytes() }.decodeToString())
         }
+    }
+
+    @Test
+    fun failedCapturesKeepTheirNotesInABackup(): Unit = runBlocking {
+        val failed = repository.insert(item("caption of a lost file", kind = Kind.VIDEO).copy(captureStatus = CaptureStatus.FAILED))
+        repository.reminders.insert(
+            Reminder(itemId = failed.id, text = "still wanted", startLocal = "2099-01-01T09:00", nextAt = Long.MAX_VALUE / 2),
+        )
+        repository.insert(item("half copied", kind = Kind.VIDEO).copy(captureStatus = CaptureStatus.COPYING))
+        val passphrase = "synthetic passphrase".toCharArray()
+        val archive = ByteArrayOutputStream()
+        Backup(repository, iterations = 10_000).export(archive, passphrase)
+        TestLibrary().use { clean ->
+            Backup(clean.repository).restore(archive.toByteArray().inputStream(), passphrase)
+            assertEquals(listOf("caption of a lost file"), clean.repository.items.all().map { it.body })
+            assertEquals("still wanted", clean.repository.reminders.all().single().text)
+        }
+    }
+
+    @Test
+    fun oversizedFilesAreRefusedAndKilledCopiesAreCollected(): Unit = runBlocking {
+        assertThrows(FileTooLargeException::class.java) { repository.attachments.write(ByteArray(100).inputStream(), limit = 10) }
+        assertTrue(library.attachmentDir.listFiles().orEmpty().isEmpty())
+        val kept = repository.attachments.write("kept".byteInputStream())
+        repository.attachments.write("orphan".byteInputStream())
+        File(library.attachmentDir, "killed.part").writeText("x")
+        repository.attachments.deleteLeftovers(setOf(kept.name), olderThan = System.currentTimeMillis() + 1_000)
+        assertEquals(listOf(kept.name), library.attachmentDir.listFiles()!!.map { it.name })
     }
 
     @Test

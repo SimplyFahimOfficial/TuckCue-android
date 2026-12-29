@@ -36,7 +36,7 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
     suspend fun export(output: OutputStream, passphrase: CharArray): Int = withContext(Dispatchers.IO) {
         if (passphrase.size < MIN_PASSPHRASE) throw BackupException("Use at least $MIN_PASSPHRASE characters.")
         val (ids, reminders) = repository.db.withWriteTransaction {
-            repository.items.savedIds() to repository.reminders.all()
+            repository.items.backupIds() to repository.reminders.all()
         }
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val header = header(salt, iterations)

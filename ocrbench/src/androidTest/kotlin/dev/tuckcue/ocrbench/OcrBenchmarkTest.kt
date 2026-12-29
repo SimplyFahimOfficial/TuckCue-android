@@ -127,7 +127,8 @@ class OcrBenchmarkTest {
         return previous[b.length]
     }
 
-    private fun measure(engine: String, script: String, set: List<Sample>, recognize: (Bitmap) -> String) {
+    /** Returns the character error rate. */
+    private fun measure(engine: String, script: String, set: List<Sample>, recognize: (Bitmap) -> String): Float {
         var errors = 0
         var characters = 0
         var peakPssKb = 0
@@ -151,9 +152,10 @@ class OcrBenchmarkTest {
             "OCRBENCH engine=$engine script=$script samples=${set.size} cer=%.3f ".format(errors.toFloat() / characters) +
                 "medianMs=${times[times.size / 2]} maxMs=${times.last()} cpuMs=${Process.getElapsedCpuTime() - cpuStart} peakPssMb=${peakPssKb / 1024}",
         )
+        return errors.toFloat() / characters
     }
 
-    private fun tesseract(languages: String, script: String, set: List<Sample>) {
+    private fun tesseract(languages: String, script: String, set: List<Sample>): Float {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = File(context.filesDir, "bench")
         File(root, "tessdata").mkdirs()
@@ -163,7 +165,7 @@ class OcrBenchmarkTest {
         }
         val api = TessBaseAPI()
         assertTrue(api.init(root.absolutePath, languages))
-        try {
+        return try {
             measure("tesseract[$languages]", script, set) { api.setImage(it); api.utF8Text.orEmpty() }
         } finally {
             api.recycle()
@@ -178,7 +180,11 @@ class OcrBenchmarkTest {
         tesseract("eng", "english", english)
         tesseract("hin", "hindi", hindi)
         tesseract("ben", "bengali", bengali)
-        all.forEach { (script, set) -> tesseract("eng+hin+ben", script, set) }
+        // A loose ceiling for the shipped engine: it catches a broken setup, not small regressions.
+        all.forEach { (script, set) ->
+            val cer = tesseract("eng+hin+ben", script, set)
+            assertTrue("$script CER $cer", cer < 0.10f)
+        }
 
         // Bundled ML Kit has Latin and Devanagari models; there is no Bengali recognizer.
         val latin = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)

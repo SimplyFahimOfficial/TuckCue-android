@@ -90,8 +90,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return LocalAnalyzer.analyze(item.body + "\n" + item.extractedText, reference).actions.take(10)
     }
 
+    /** Held in memory only, so it survives rotation but is never written to saved instance state. */
+    private var exportPassphrase: CharArray? = null
+
+    // The application scope: leaving the screen must not abandon an import, export or restore.
     private fun run(block: suspend () -> Unit) {
-        viewModelScope.launch {
+        app.scope.launch {
             try {
                 app.ready.await()
                 block()
@@ -110,11 +114,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val actual = if (kind == Kind.NOTE && url == text.trim()) Kind.URL else kind
         val saved = app.importer.saveText(text, kind = actual)
         message.value = if (saved.duplicate) "Already saved." else "Saved."
-        onSaved()
+        withContext(Dispatchers.Main) { onSaved() }
     }
 
     fun import(uris: List<Uri>) = run {
-        val results = app.importer.open(uris.take(50)).map { app.importer.saveFile(it) }
+        val results = app.importer.saveFiles(app.importer.open(uris.take(50)))
         val failed = results.count { it.item.captureStatus == dev.tuckcue.app.storage.CaptureStatus.FAILED }
         message.value = if (failed == 0) "Saved ${results.size} item(s)." else "$failed of ${results.size} could not be saved."
     }
@@ -157,17 +161,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelReminder(id: Long) = run { app.reminders.cancel(id) }
 
+    fun prepareExport(passphrase: CharArray) {
+        exportPassphrase = passphrase
+    }
+
+    /** Called with the document the picker created, or null when the picker was cancelled. */
+    fun finishExport(uri: Uri?) {
+        val passphrase = exportPassphrase
+        exportPassphrase = null
+        when {
+            uri == null -> passphrase?.fill('\u0000')
+            // The process died while the picker was open: do not leave an empty file posing as a backup.
+            passphrase == null -> run {
+                discardIfEmpty(uri)
+                message.value = "Export was interrupted. Start it again."
+            }
+            else -> export(uri, passphrase)
+        }
+    }
+
     /**
      * The archive is built in app-private cache first, so a failed export never replaces an older
      * backup with a broken one. The staged file is already encrypted.
      */
-    fun export(uri: Uri, passphrase: CharArray) = run {
-        val staged = File(app.cacheDir, "backup-staged.tcbk")
+    private fun export(uri: Uri, passphrase: CharArray) = run {
+        var staged: File? = null
         try {
             val unreadable = withContext(Dispatchers.IO) {
-                val count = staged.outputStream().use { app.backup.export(it, passphrase) }
+                val file = File.createTempFile("backup", ".tcbk", app.cacheDir).also { staged = it }
+                val count = file.outputStream().use { app.backup.export(it, passphrase) }
                 val output = app.contentResolver.openOutputStream(uri, "wt") ?: error("No output")
-                output.use { out -> staged.inputStream().use { it.copyTo(out) } }
+                output.use { out -> file.inputStream().use { it.copyTo(out) } }
                 count
             }
             message.value = if (unreadable == 0) {
@@ -176,17 +200,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "Backup written, but $unreadable file(s) could not be read and are not in it."
             }
         } catch (e: Exception) {
-            // Remove the document only if it is still empty, never an earlier backup.
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val empty = app.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize == 0L } == true
-                    if (empty) DocumentsContract.deleteDocument(app.contentResolver, uri)
-                }
-            }
+            discardIfEmpty(uri)
             throw e
         } finally {
-            staged.delete()
+            staged?.delete()
             passphrase.fill('\u0000')
+        }
+    }
+
+    /** Removes the document only while it is still empty, never an earlier backup. */
+    private suspend fun discardIfEmpty(uri: Uri) = withContext(Dispatchers.IO) {
+        runCatching {
+            val empty = app.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize == 0L } == true
+            if (empty) DocumentsContract.deleteDocument(app.contentResolver, uri)
         }
     }
 
