@@ -18,4 +18,4 @@ Use **TuckCue** in launcher labels and headings. The selected symbol is **A1 For
 - Test round, square and squircle crops at small sizes. Check both light and dark surfaces.
 - Use lime as an accent on dark surfaces. Verify text contrast separately and never rely on colour alone for states.
 
-This is a specification. Production SVG, launcher layers and splash resources are pending.
+M0 includes draft vector layers for the adaptive launcher icon (foreground, background, monochrome), a notification glyph and the splash colour. Production artwork, an SVG master and the mask checks above are pending.
