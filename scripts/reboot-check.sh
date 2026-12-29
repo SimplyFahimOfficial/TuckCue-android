@@ -25,7 +25,9 @@ adb shell am instrument -w -e class "$APP.ReminderTest#seedReminderForRebootChec
     -e rebootSeedSeconds "$DELAY" "$APP.test/androidx.test.runner.AndroidJUnitRunner" | tee seed.txt
 grep -q "OK (1 test)" seed.txt
 
-# Instrumentation ends with a force-stop, which removes alarms. Opening the app must restore them.
+# A force-stop removes the app's alarms; opening it again must restore them.
+adb shell am force-stop "$APP"
+sleep 3
 echo "EVIDENCE alarms after force-stop: $(alarms)"
 adb shell am start -W -n "$APP/.MainActivity" >/dev/null
 sleep 10

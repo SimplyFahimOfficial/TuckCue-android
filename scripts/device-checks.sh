@@ -16,7 +16,7 @@ for _ in $(seq 200); do
     sleep 3
 done
 {
-    echo "EVIDENCE page size $(adb shell getconf PAGE_SIZE | tr -d '\r')"
+    echo "EVIDENCE page size $(adb shell getconf PAGE_SIZE 2>/dev/null | tr -d '\r')"
     echo "EVIDENCE framework steady checks: $steady"
 } > evidence.txt
 adb shell settings put global transition_animation_scale 0 >/dev/null 2>&1 || true
