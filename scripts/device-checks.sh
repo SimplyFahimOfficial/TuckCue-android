@@ -7,7 +7,9 @@ set -uo pipefail
 # has answered for 30 seconds in a row before installing anything.
 steady=0
 for _ in $(seq 200); do
-    if adb shell pm path android >/dev/null 2>&1 && adb shell settings put global window_animation_scale 0 >/dev/null 2>&1; then
+    # An installed app has no data directory until the user is unlocked.
+    if adb shell pm path android >/dev/null 2>&1 && adb shell settings put global window_animation_scale 0 >/dev/null 2>&1 &&
+        adb shell am get-started-user-state 0 2>/dev/null | grep -q RUNNING_UNLOCKED; then
         steady=$((steady + 1))
     else
         steady=0

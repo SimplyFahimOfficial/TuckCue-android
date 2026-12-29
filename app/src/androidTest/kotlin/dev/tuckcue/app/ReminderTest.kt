@@ -100,7 +100,8 @@ class ReminderTest {
         now = moved.nextAt + 3 * 86_400_000L + 1
         scheduler.reconcile()
         val caughtUp = app.repository.reminders.get(daily.id)!!
-        assertTrue(shown(daily.id))
+        // Posting a notification is asynchronous.
+        eventually { shown(daily.id) }
         assertTrue("missed days are not replayed", caughtUp.nextAt > now && caughtUp.nextAt <= now + 86_400_000L)
         scheduler.cancel(daily.id)
         app.repository.delete(item.id)

@@ -4,10 +4,10 @@
 set -euo pipefail
 
 APP=dev.tuckcue.app
-DELAY=${DELAY:-240}
+DELAY=${DELAY:-420}
 
-# Pending alarms print a "tag=" line; the historical statistics section does not.
-alarms() { adb shell dumpsys alarm | grep -c "tag=\*walarm\*:$APP.FIRE" || true; }
+# Only pending alarms are listed as "RTC_WAKEUP #n: Alarm{...}"; newer releases also keep a history.
+alarms() { adb shell dumpsys alarm | grep -cE "_WAKEUP #[0-9]+: Alarm\{.* $APP\}" || true; }
 wait_for_boot() {
     adb wait-for-device
     until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 3; done
@@ -38,8 +38,14 @@ echo "EVIDENCE alarms after relaunch: $armed"
 adb reboot
 sleep 10
 wait_for_boot
+# Recent releases deliver BOOT_COMPLETED to apps some time after boot.
+booted=$(date +%s)
 armed=$(alarms)
-echo "EVIDENCE alarms after reboot, before opening the app: $armed"
+while [ "$armed" -eq 0 ] && [ $(($(date +%s) - booted)) -lt 240 ]; do
+    sleep 10
+    armed=$(alarms)
+done
+echo "EVIDENCE alarms after reboot, before opening the app: $armed (after $(($(date +%s) - booted))s more)"
 [ "$armed" -gt 0 ]
 
 adb shell dumpsys battery unplug
