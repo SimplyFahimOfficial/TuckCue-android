@@ -13,7 +13,6 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -110,10 +109,10 @@ class ReminderTest {
     /** Driven by scripts/reboot-check.sh, which reboots the emulator and watches for the alert. */
     @Test
     fun seedReminderForRebootCheck(): Unit = runBlocking {
-        val seconds = InstrumentationRegistry.getArguments().getString("rebootSeedSeconds")?.toLong()
-        assumeTrue("only runs from the reboot script", seconds != null)
+        // Does nothing unless the script passes a delay.
+        val seconds = InstrumentationRegistry.getArguments().getString("rebootSeedSeconds")?.toLong() ?: return@runBlocking
         val item = newItem()
-        app.reminders.create(item.id, "REBOOTCHECK", soon(seconds!!), Recurrence.NONE)!!
+        app.reminders.create(item.id, "REBOOTCHECK", soon(seconds), Recurrence.NONE)!!
         Unit
     }
 }

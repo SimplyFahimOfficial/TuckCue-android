@@ -36,7 +36,22 @@ class AnalysisPipeline(
     }
 
     private suspend fun local(item: Item) {
-        repository.modify(item.id) { it.copy(analysisStatus = AnalysisStatus.RUNNING) }
+        // Still RUNNING means an earlier attempt died with the process. Allow one retry, then stop:
+        // a file that crashes a native parser would otherwise restart the app forever.
+        val died = item.analysisStatus == AnalysisStatus.RUNNING
+        if (died && item.analysisNote == RETRYING) {
+            repository.applyAnalysis(item.id, item.revision, null) {
+                it.copy(
+                    analysisStatus = AnalysisStatus.FAILED,
+                    analysisNote = "Reading stopped unexpectedly twice. The original is saved.",
+                    analyzedRevision = it.revision,
+                )
+            }
+            return
+        }
+        repository.modify(item.id) {
+            it.copy(analysisStatus = AnalysisStatus.RUNNING, analysisNote = if (died) RETRYING else "")
+        }
         try {
             val result = extractor.extract(item)
             val facts = facts(item.id, item.body + "\n" + result.text, referenceDate(item))
@@ -128,6 +143,7 @@ class AnalysisPipeline(
 
     companion object {
         private const val MAX_SEGMENT = 12_000
+        const val RETRYING = "Retrying."
 
         fun placeholderTitle(kind: Kind) = kind.name.lowercase().replaceFirstChar { it.uppercase() }
     }

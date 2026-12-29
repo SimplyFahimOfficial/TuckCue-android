@@ -78,8 +78,9 @@ class ShareImportTest {
             }
             assertEquals(5, atAnalysis.count { it.captureStatus == CaptureStatus.SAVED && it.attachment != null })
 
-            val again = importer.saveFile(importer.open(listOf(uri("ok/x.png"))).single())
+            val again = importer.saveFile(importer.open(listOf(uri("ok/x.png"))).single(), "a newer note")
             assertTrue(again.duplicate)
+            assertEquals("caption\n\na newer note", again.item.body)
             assertEquals(5, library.repository.items.all().size)
             assertEquals(5, library.attachmentDir.listFiles()!!.size)
 

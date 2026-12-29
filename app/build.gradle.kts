@@ -17,12 +17,17 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // shortcut: no 32-bit ABIs, add armeabi-v7a if the owner's phone is 32-bit only.
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
     buildTypes {
+        // shortcut: no 32-bit ABIs, add armeabi-v7a if the owner's phone is 32-bit only.
+        debug {
+            // x86_64 is for emulators.
+            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        }
         release {
+            // CI overrides this to smoke-test the shrunk build on an x86_64 emulator.
+            ndk { abiFilters += providers.gradleProperty("releaseAbi").getOrElse("arm64-v8a") }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

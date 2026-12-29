@@ -129,7 +129,7 @@ class ReminderScheduler(
     suspend fun reconcile() = mutex.withLock {
         for (stored in dao.scheduled()) {
             var reminder = stored
-            if (reminder.snoozedUntil == null && !isConsumedOnce(reminder)) {
+            if (reminder.snoozedUntil == null) {
                 reminder = reminder.copy(nextAt = Schedule.instant(reminder, reminder.occurrence, zone()))
                 if (reminder != stored) dao.update(reminder)
             }
@@ -137,9 +137,6 @@ class ReminderScheduler(
             if (due(reminder) <= now()) deliver(reminder) else arm(reminder)
         }
     }
-
-    private fun isConsumedOnce(reminder: Reminder) =
-        reminder.recurrence == Recurrence.NONE && reminder.state != ReminderState.SCHEDULED
 
     private fun due(reminder: Reminder) = reminder.snoozedUntil ?: reminder.nextAt
 

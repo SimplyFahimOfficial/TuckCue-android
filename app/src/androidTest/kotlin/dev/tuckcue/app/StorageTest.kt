@@ -147,6 +147,7 @@ class StorageTest {
         repository.insert(item("বই কিনতে হবে", title = "Bengali"))
         repository.insert(item("Lamp ₹850 due 2027-01-05", title = "Cheap", kind = Kind.TASK))
         repository.insert(item("Desk ₹4,500", title = "Costly"))
+        repository.insert(item("Cable \$9", title = "Dollar"))
         val image = repository.insert(item("", title = "Screenshot", kind = Kind.IMAGE))
         repository.modify(image.id) { it.copy(extractedText = "Exam timetable Physics") }
         repository.insert(item("https://youtu.be/SYNTHETIC1", kind = Kind.URL, title = "Video", url = "https://youtu.be/SYNTHETIC1"))
@@ -158,6 +159,7 @@ class StorageTest {
         assertEquals(listOf("Bengali"), titles("কিনতে"))
         assertEquals(emptyList<String>(), titles("zzzzzz"))
         assertEquals(listOf("Cheap"), titles("amount<1000"))
+        assertEquals(listOf("Dollar"), titles("amount<1000usd"))
         assertEquals(listOf("Costly"), titles("desk amount>1000"))
         assertEquals(listOf("Cheap"), titles("date:2027-01-05"))
         assertEquals(listOf("Screenshot"), titles("physics timet"))
@@ -207,6 +209,15 @@ class StorageTest {
         assertEquals(AnalysisStatus.FAILED, after.analysisStatus)
         assertEquals("caption", after.body)
         assertEquals("not an image", repository.attachments.read(stored.name).use { it.readBytes() }.decodeToString())
+    }
+
+    @Test
+    fun aReadThatKeepsKillingTheProcessStops(): Unit = runBlocking {
+        val saved = repository.insert(item("crashes the parser"))
+        repository.modify(saved.id) { it.copy(analysisStatus = AnalysisStatus.RUNNING, analysisNote = AnalysisPipeline.RETRYING) }
+        pipeline().analyze(saved.id)
+        assertEquals(AnalysisStatus.FAILED, repository.items.get(saved.id)!!.analysisStatus)
+        assertFalse(saved.id in repository.items.needingAnalysis())
     }
 
     private class FakeProvider(val during: suspend () -> Unit = {}) : AiProvider {

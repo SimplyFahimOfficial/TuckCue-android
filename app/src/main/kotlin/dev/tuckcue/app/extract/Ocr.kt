@@ -2,7 +2,6 @@ package dev.tuckcue.app.extract
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Rect
 import com.googlecode.tesseract.android.TessBaseAPI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -14,14 +13,13 @@ import java.io.File
 class Ocr(private val context: Context) {
     private val mutex = Mutex()
 
-    suspend fun recognize(bitmap: Bitmap, crop: Rect? = null, languages: String = LANGUAGES): String = mutex.withLock {
+    suspend fun recognize(bitmap: Bitmap): String = mutex.withLock {
         withContext(Dispatchers.Default) {
             val data = installData()
             val tesseract = TessBaseAPI()
             try {
-                check(tesseract.init(data.absolutePath, languages)) { "OCR engine failed to start" }
+                check(tesseract.init(data.absolutePath, LANGUAGES)) { "OCR engine failed to start" }
                 tesseract.setImage(bitmap)
-                crop?.let { tesseract.setRectangle(it) }
                 tesseract.utF8Text.orEmpty().trim()
             } finally {
                 tesseract.recycle()

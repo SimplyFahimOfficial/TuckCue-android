@@ -15,7 +15,8 @@ wait_for_boot() {
 
 adb install -r -g app/build/outputs/apk/debug/app-debug.apk >/dev/null
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk >/dev/null
-adb shell appops set "$APP" SCHEDULE_EXACT_ALARM allow
+# The permission does not exist before Android 12.
+adb shell appops set "$APP" SCHEDULE_EXACT_ALARM allow >/dev/null 2>&1 || true
 start=$(date +%s)
 adb shell am instrument -w -e class "$APP.ReminderTest#seedReminderForRebootCheck" \
     -e rebootSeedSeconds "$DELAY" "$APP.test/androidx.test.runner.AndroidJUnitRunner" | tee seed.txt

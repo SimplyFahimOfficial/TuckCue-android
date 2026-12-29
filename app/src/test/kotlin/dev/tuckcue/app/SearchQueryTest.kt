@@ -15,7 +15,13 @@ class SearchQueryTest {
         assertEquals(100_000L, query.maxAmount)
         assertEquals(LocalDate.of(2027, 1, 1).toEpochDay(), query.fromDay)
         assertEquals(LocalDate.of(2027, 1, 31).toEpochDay(), query.toDay)
-        assertEquals("type note · amount ≤ 1000 · date from 2027-01-01 · date to 2027-01-31", query.describe())
+        assertEquals("type note · amount ≤ 1000 INR · date from 2027-01-01 · date to 2027-01-31", query.describe())
+    }
+
+    @Test
+    fun amountCurrencyDefaultsToRupeesAndCanBeNamed() {
+        assertEquals("INR", SearchQuery.parse("amount<₹500").currency)
+        SearchQuery.parse("amount>20usd").let { assertEquals("USD" to 2_000L, it.currency to it.minAmount) }
     }
 
     @Test

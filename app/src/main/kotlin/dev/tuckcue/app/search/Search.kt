@@ -18,14 +18,16 @@ data class SearchQuery(
     val kind: Kind? = null,
     val minAmount: Long? = null,
     val maxAmount: Long? = null,
+    /** Amount filters compare one currency only; INR unless the value says otherwise (`amount<20usd`). */
+    val currency: String = "INR",
     val fromDay: Long? = null,
     val toDay: Long? = null,
 ) {
     /** Human-readable filters so a misread filter is visible to the user. */
     fun describe(): String = listOfNotNull(
         kind?.let { "type ${it.name.lowercase()}" },
-        minAmount?.let { "amount ≥ ${it / 100}" },
-        maxAmount?.let { "amount ≤ ${it / 100}" },
+        minAmount?.let { "amount ≥ ${it / 100} $currency" },
+        maxAmount?.let { "amount ≤ ${it / 100} $currency" },
         fromDay?.let { "date from ${LocalDate.ofEpochDay(it)}" },
         toDay?.let { "date to ${LocalDate.ofEpochDay(it)}" },
     ).joinToString(" · ")
@@ -38,23 +40,17 @@ data class SearchQuery(
             args += matchExpression(termGroups)
         }
         kind?.let { where += "items.kind = ?"; args += it.name }
-        fun fact(type: String, op: String, value: Long) {
-            where += "EXISTS(SELECT 1 FROM facts WHERE facts.itemId = items.id AND type = '$type' AND value $op ?)"
-            args += value
+        // Both ends of a range must hold for the same fact.
+        fun range(type: String, from: Long?, to: Long?, currency: String?) {
+            if (from == null && to == null) return
+            val conditions = mutableListOf("facts.itemId = items.id", "type = '$type'")
+            from?.let { conditions += "value >= ?"; args += it }
+            to?.let { conditions += "value <= ?"; args += it }
+            currency?.let { conditions += "currency = ?"; args += it }
+            where += "EXISTS(SELECT 1 FROM facts WHERE ${conditions.joinToString(" AND ")})"
         }
-        // Range filters on one fact type must hold for the same fact.
-        fun range(type: String, from: Long?, to: Long?) {
-            if (from != null && to != null) {
-                where += "EXISTS(SELECT 1 FROM facts WHERE facts.itemId = items.id AND type = '$type' AND value BETWEEN ? AND ?)"
-                args += from
-                args += to
-            } else {
-                from?.let { fact(type, ">=", it) }
-                to?.let { fact(type, "<=", it) }
-            }
-        }
-        range("AMOUNT", minAmount, maxAmount)
-        range("DATE", fromDay, toDay)
+        range("AMOUNT", minAmount, maxAmount, currency)
+        range("DATE", fromDay, toDay, null)
 
         val from = if (termGroups.isEmpty()) "items" else "search_doc JOIN items ON items.id = search_doc.rowid"
         val order = if (termGroups.isEmpty()) "items.createdAt DESC" else "bm25(search_doc), items.createdAt DESC"
@@ -83,11 +79,13 @@ data class SearchQuery(
                     null
                 } ?: continue
                 val day = { try { LocalDate.parse(value).toEpochDay() } catch (_: DateTimeParseException) { null } }
-                val amount = { value.toBigDecimalOrNull()?.movePointRight(2)?.toLong() }
+                val money = Regex("(?i)^₹?(\\d+(?:\\.\\d{1,2})?)([a-z]{3})?$").find(value)
+                val amount = { money?.groupValues?.get(1)?.toBigDecimalOrNull()?.movePointRight(2)?.toLong() }
+                val code = money?.groupValues?.get(2)?.uppercase()?.ifEmpty { null } ?: query.currency
                 val updated = when (name.lowercase()) {
                     "type:" -> Kind.entries.find { it.name.equals(value, true) }?.let { query.copy(kind = it) }
-                    "amount<" -> amount()?.let { query.copy(maxAmount = it) }
-                    "amount>" -> amount()?.let { query.copy(minAmount = it) }
+                    "amount<" -> amount()?.let { query.copy(maxAmount = it, currency = code) }
+                    "amount>" -> amount()?.let { query.copy(minAmount = it, currency = code) }
                     "date:" -> day()?.let { query.copy(fromDay = it, toDay = it) }
                     "before:" -> day()?.let { query.copy(toDay = it) }
                     else -> day()?.let { query.copy(fromDay = it) }
@@ -141,7 +139,9 @@ class Search(private val db: TuckCueDatabase) {
         if (length < 3 || term.all { it.isDigit() }) return listOf(term)
         val max = if (length > 5) 2 else 1
         val candidates = db.useReaderConnection { connection ->
-            connection.usePrepared("SELECT term FROM search_vocab WHERE length(term) BETWEEN ? AND ?") { statement ->
+            // Terms containing digits are codes and amounts, not spellings worth correcting towards.
+            val sql = "SELECT term FROM search_vocab WHERE length(term) BETWEEN ? AND ? AND term NOT GLOB '*[0-9]*'"
+            connection.usePrepared(sql) { statement ->
                 statement.bindLong(1, (length - max).toLong())
                 statement.bindLong(2, (length + max).toLong())
                 val matches = mutableListOf<Pair<Int, String>>()

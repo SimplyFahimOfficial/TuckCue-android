@@ -59,10 +59,15 @@ class App : Application() {
                 ready.completeExceptionally(e)
                 return@launch
             }
-            importer.failInterrupted(processStart)
-            repository.attachments.deletePartialFiles(processStart)
-            repository.items.needingAnalysis().forEach { AnalysisWorker.enqueue(this@App, it) }
-            reminders.reconcile()
+            try {
+                importer.failInterrupted(processStart)
+                repository.attachments.deletePartialFiles(processStart)
+                repository.items.needingAnalysis().forEach { AnalysisWorker.enqueue(this@App, it) }
+                reminders.reconcile()
+            } catch (e: Exception) {
+                // Recovery runs again next launch; a failure here must not crash the app.
+                Log.e("TuckCue", "Startup recovery failed: ${e.javaClass.simpleName}")
+            }
         }
     }
 }

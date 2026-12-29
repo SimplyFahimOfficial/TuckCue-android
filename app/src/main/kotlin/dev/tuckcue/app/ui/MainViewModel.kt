@@ -13,6 +13,7 @@ import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.storage.Recurrence
 import dev.tuckcue.app.storage.Reminder
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -62,7 +64,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ListState(results, parsed.describe(), searching = true)
                 }
             }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ListState())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ListState())
 
     val detail: StateFlow<DetailState?> = ready.flatMapLatest { selected }.flatMapLatest { id ->
         if (id == null) {
@@ -72,7 +74,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 item?.let { DetailState(it, reminders, suggestions(it)) }
             }
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     private fun suggestions(item: Item): List<ActionHit> {
         // Relative words are dated only against the owner's own notes and tasks.

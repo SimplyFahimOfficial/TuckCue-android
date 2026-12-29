@@ -5,7 +5,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.Rect
 import android.graphics.pdf.PdfDocument
 import android.media.ExifInterface
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -37,13 +36,14 @@ class ExtractionTest {
     }
 
     @Test
-    fun recognisesThreeScriptsAndHonoursACrop(): Unit = runBlocking {
+    fun recognisesThreeScriptsAndACroppedScreenshot(): Unit = runBlocking {
         val bitmap = page("Registration closes Friday", "किताब खरीदनी है", "বই কিনতে হবে")
         val text = ocr.recognize(bitmap)
         assertTrue(text, text.contains("Registration", ignoreCase = true))
         assertTrue(text, text.contains("किताब"))
         assertTrue(text, text.contains("বই"))
-        val top = ocr.recognize(bitmap, crop = Rect(0, 0, 1080, 150))
+        // Cropping is a platform bitmap operation applied before recognition.
+        val top = ocr.recognize(Bitmap.createBitmap(bitmap, 0, 0, 1080, 170))
         assertTrue(top, top.contains("Registration", ignoreCase = true))
         assertFalse(top, top.contains("किताब"))
     }

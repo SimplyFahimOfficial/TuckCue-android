@@ -118,7 +118,16 @@ class Importer(
                 if (existing != null) {
                     repository.attachments.delete(stored.name)
                     repository.delete(item.id)
-                    return@withContext Saved(existing, duplicate = true)
+                    // The file is already here, but a new note that came with it is not thrown away.
+                    val note = item.body
+                    val kept = if (note.isEmpty() || note in existing.body) {
+                        existing
+                    } else {
+                        repository.edit(existing.id, now()) {
+                            it.copy(body = listOf(it.body, note).filter(String::isNotEmpty).joinToString("\n\n"))
+                        }?.also { analyze(it.id) } ?: existing
+                    }
+                    return@withContext Saved(kept, duplicate = true)
                 }
                 item = item.copy(
                     attachment = stored.name,
