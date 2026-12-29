@@ -3,9 +3,22 @@
 # containing only synthetic benchmark and verification lines.
 set -uo pipefail
 
-adb shell getconf PAGE_SIZE | tr -d '\r' | sed 's/^/EVIDENCE page size /' > evidence.txt
-# Fresh images can report boot complete before the settings service is ready.
-for _ in $(seq 60); do adb shell settings put global window_animation_scale 0 >/dev/null 2>&1 && break; sleep 3; done
+# Fresh images can report boot complete and then restart system_server. Wait until the framework
+# has answered for 30 seconds in a row before installing anything.
+steady=0
+for _ in $(seq 200); do
+    if adb shell pm path android >/dev/null 2>&1 && adb shell settings put global window_animation_scale 0 >/dev/null 2>&1; then
+        steady=$((steady + 1))
+    else
+        steady=0
+    fi
+    [ "$steady" -ge 10 ] && break
+    sleep 3
+done
+{
+    echo "EVIDENCE page size $(adb shell getconf PAGE_SIZE | tr -d '\r')"
+    echo "EVIDENCE framework steady checks: $steady"
+} > evidence.txt
 adb shell settings put global transition_animation_scale 0 >/dev/null 2>&1 || true
 adb shell settings put global animator_duration_scale 0 >/dev/null 2>&1 || true
 adb logcat -G 16M
@@ -18,4 +31,8 @@ grep EVIDENCE smoke.txt >> evidence.txt
 ./scripts/reboot-check.sh 2>&1 | tee reboot.txt || status=1
 grep EVIDENCE reboot.txt >> evidence.txt
 grep -E "EVIDENCE|BENCH" evidence.txt
+if [ "$status" -ne 0 ]; then
+    # Emulator crash buffer only; every input in these runs is synthetic.
+    adb logcat -d -b crash | tail -200 | tee crash.txt
+fi
 exit $status

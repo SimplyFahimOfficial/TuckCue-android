@@ -6,6 +6,8 @@ set -euo pipefail
 APP=dev.tuckcue.app
 tools="$ANDROID_HOME/build-tools/36.0.0"
 work=$(mktemp -d)
+# The throwaway signature would block later debug installs.
+trap 'adb uninstall "$APP" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 
 ./gradlew -q :app:assembleRelease -PreleaseAbi=x86_64
 keytool -genkeypair -keystore "$work/smoke.jks" -storepass smokepass -keypass smokepass -alias smoke \
@@ -22,6 +24,7 @@ adb shell am start -W -a android.intent.action.SEND -t text/plain -n "$APP/.capt
 sleep 5
 
 # A generated screenshot from the system image: capture the running app and share it back.
+adb shell mkdir -p /sdcard/Pictures
 adb shell screencap -p /sdcard/Pictures/smoke.png
 # Register the file with MediaStore: the broadcast works on old releases, the provider call on new ones.
 adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/smoke.png >/dev/null
@@ -29,8 +32,10 @@ adb shell content call --uri content://media --method scan_file --arg /sdcard/Pi
 sleep 5
 id=$(adb shell content query --uri content://media/external/images/media --projection _id:_display_name |
     grep smoke.png | sed -n 's/.*_id=\([0-9]*\).*/\1/p' | head -1)
-adb shell am start -W -a android.intent.action.SEND -t image/png -n "$APP/.capture.ShareActivity" \
-    --eu android.intent.extra.STREAM "content://media/external/images/media/$id" --grant-read-uri-permission >/dev/null
+uri="content://media/external/images/media/$id"
+# `am` grants the data URI, not EXTRA_STREAM, so the same URI is passed as both.
+adb shell am start -W -a android.intent.action.SEND -d "$uri" -t image/png -n "$APP/.capture.ShareActivity" \
+    --eu android.intent.extra.STREAM "$uri" --grant-read-uri-permission >/dev/null
 sleep 20
 adb shell am start -W --activity-clear-top -n "$APP/.MainActivity" >/dev/null
 sleep 5
@@ -43,4 +48,3 @@ grep -o 'text="[^"]*\(SMOKETEXT\|Image\|Text ·\)[^"]*"' <<<"$ui" | sed 's/^/EVI
 [ "$fatal" -eq 0 ]
 grep -q 'SMOKETEXT' <<<"$ui"
 grep -q 'Image · local complete' <<<"$ui"
-adb uninstall "$APP" >/dev/null

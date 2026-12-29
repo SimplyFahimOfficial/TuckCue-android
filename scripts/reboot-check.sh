@@ -13,6 +13,8 @@ wait_for_boot() {
     sleep 20
 }
 
+adb uninstall "$APP" >/dev/null 2>&1 || true
+adb uninstall "$APP.test" >/dev/null 2>&1 || true
 adb install -r -g app/build/outputs/apk/debug/app-debug.apk >/dev/null
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk >/dev/null
 # The permission does not exist before Android 12.

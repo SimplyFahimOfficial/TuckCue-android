@@ -104,6 +104,7 @@ jobs:
           name: device-results-api${{ matrix.api }}
           path: |
             evidence.txt
+            crash.txt
             app/build/reports/androidTests/
             app/build/outputs/androidTest-results/
             ocrbench/build/reports/androidTests/

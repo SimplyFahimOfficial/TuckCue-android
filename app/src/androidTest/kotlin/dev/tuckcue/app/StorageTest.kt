@@ -98,7 +98,10 @@ class StorageTest {
     }
 
     @Test
-    fun missingOrForeignKeysAreReportedNeverReplaced() {
+    fun missingOrForeignKeysAreReportedNeverReplaced(): Unit = runBlocking {
+        // Room creates the file on first use; the guard only matters once data exists.
+        repository.insert(item("existing data"))
+        assertTrue(library.databaseFile.exists())
         val keyFile = File(library.vaultDir, "database.key")
         assertTrue(keyFile.exists())
         // A copied key file is useless without the Keystore entry that wrapped it.
