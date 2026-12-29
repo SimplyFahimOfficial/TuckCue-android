@@ -1,5 +1,6 @@
 package dev.tuckcue.app.storage
 
+import androidx.room3.AutoMigration
 import androidx.room3.ColumnInfo
 import androidx.room3.Dao
 import androidx.room3.Database
@@ -105,6 +106,11 @@ data class Reminder(
     /** Set by Snooze; fires instead of the regular time without moving the series. */
     val snoozedUntil: Long? = null,
     val state: ReminderState = ReminderState.SCHEDULED,
+    /**
+     * Due time of the alert whose Done and Snooze buttons are still valid; null once one was used.
+     * It describes this device's notification, so backups leave it out.
+     */
+    @kotlinx.serialization.Transient val deliveredAt: Long? = null,
 )
 
 /**
@@ -136,6 +142,15 @@ interface ItemDao {
     /** Everything worth keeping, including failed captures: their notes and reminders are real. */
     @Query("SELECT id FROM items WHERE captureStatus != 'COPYING' ORDER BY id")
     suspend fun backupIds(): List<Long>
+
+    @Query("SELECT count(*) FROM items WHERE captureStatus = 'COPYING'")
+    suspend fun copying(): Int
+
+    @Query("SELECT count(*) FROM items WHERE id > :id")
+    suspend fun countAfter(id: Long): Int
+
+    @Query("SELECT count(*) FROM items WHERE attachment = :name")
+    suspend fun attachmentUses(name: String): Int
 
     @Query("SELECT attachment FROM items WHERE attachment IS NOT NULL")
     suspend fun attachmentNames(): List<String>
@@ -193,7 +208,15 @@ interface ItemDao {
 interface ReminderDao {
     @Insert suspend fun insert(reminder: Reminder): Long
 
-    @Update suspend fun update(reminder: Reminder)
+    /** Schedule columns only: an import merge may move the reminder to another item meanwhile. */
+    @Query(
+        "UPDATE reminders SET nextAt = :nextAt, occurrence = :occurrence, snoozedUntil = :snoozedUntil, " +
+            "state = :state, deliveredAt = :deliveredAt WHERE id = :id",
+    )
+    suspend fun updateSchedule(id: Long, nextAt: Long, occurrence: Int, snoozedUntil: Long?, state: ReminderState, deliveredAt: Long?)
+
+    @Query("UPDATE reminders SET itemId = :to WHERE itemId = :from")
+    suspend fun move(from: Long, to: Long)
 
     @Query("SELECT * FROM reminders WHERE id = :id")
     suspend fun get(id: Long): Reminder?
@@ -211,7 +234,11 @@ interface ReminderDao {
     suspend fun all(): List<Reminder>
 }
 
-@Database(entities = [Item::class, Fact::class, Reminder::class, SearchDoc::class], version = 1)
+@Database(
+    entities = [Item::class, Fact::class, Reminder::class, SearchDoc::class],
+    version = 2,
+    autoMigrations = [AutoMigration(from = 1, to = 2)],
+)
 abstract class TuckCueDatabase : RoomDatabase() {
     abstract fun items(): ItemDao
     abstract fun reminders(): ReminderDao

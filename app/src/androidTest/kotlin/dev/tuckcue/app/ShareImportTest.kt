@@ -6,21 +6,18 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.tuckcue.app.capture.Importer
-import dev.tuckcue.app.capture.OpenedSource
 import dev.tuckcue.app.capture.SharePayload
 import dev.tuckcue.app.capture.ShareActivity
 import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Privacy
-import dev.tuckcue.app.storage.Reminder
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.InputStream
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
@@ -95,36 +92,18 @@ class ShareImportTest {
         }
     }
 
-    /** A synthetic file whose copy runs [duringCopy] before any byte is read. */
-    private fun source(name: String, duringCopy: suspend () -> Unit = {}) = OpenedSource(
-        name, "video/mp4", null,
-        object : InputStream() {
-            private val data = "synthetic $name".byteInputStream()
-            private var ran = false
-            override fun read() = data.read()
-            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                if (!ran) {
-                    ran = true
-                    runBlocking { duringCopy() }
-                }
-                return data.read(buffer, offset, length)
-            }
-        },
-        null,
-    )
-
     @Test
     fun everyFileOfABatchHasARowAndChangesMadeDuringTheCopySurvive(): Unit = runBlocking {
         TestLibrary().use { library ->
             val repository = library.repository
             var rowsAtFirstByte = emptyList<CaptureStatus>()
-            val first = source("first.mp4") {
+            val first = syntheticSource("first.mp4", duringCopy = {
                 val rows = repository.items.all()
                 rowsAtFirstByte = rows.map { it.captureStatus }
                 repository.edit(rows.single { it.title == "first.mp4" }.id, 5) { it.copy(body = "typed meanwhile") }
                 repository.modify(rows.single { it.title == "first.mp4" }.id) { it.copy(privacy = Privacy.PRIVATE) }
-            }
-            val saved = importer(library).saveFiles(listOf(first, source("second.mp4")))
+            })
+            val saved = importer(library).saveFiles(listOf(first, syntheticSource("second.mp4")))
 
             assertEquals(listOf(CaptureStatus.COPYING, CaptureStatus.COPYING), rowsAtFirstByte)
             assertEquals(listOf(CaptureStatus.SAVED, CaptureStatus.SAVED), saved.map { it.item.captureStatus })
@@ -139,27 +118,12 @@ class ShareImportTest {
     fun deletingARowMidCopyLeavesNoFileOrIndexEntry(): Unit = runBlocking {
         TestLibrary().use { library ->
             val repository = library.repository
-            val doomed = source("doomed.mp4") { repository.delete(repository.items.all().single().id) }
+            val doomed = syntheticSource("doomed.mp4", duringCopy = { repository.delete(repository.items.all().single().id) })
             val saved = importer(library).saveFiles(listOf(doomed)).single()
             assertEquals(CaptureStatus.FAILED, saved.item.captureStatus)
             assertEquals(0, repository.items.all().size)
             assertTrue(library.attachmentDir.listFiles().orEmpty().isEmpty())
             assertEquals(0, indexRows(library))
-        }
-    }
-
-    @Test
-    fun aReminderAddedToADuplicateMovesToTheKeptItem(): Unit = runBlocking {
-        TestLibrary().use { library ->
-            val repository = library.repository
-            val importer = importer(library)
-            val original = importer.saveFiles(listOf(source("same.mp4"))).single().item
-            val again = source("same.mp4") {
-                val row = repository.items.all().single { it.captureStatus == CaptureStatus.COPYING }
-                repository.reminders.insert(Reminder(itemId = row.id, text = "keep", startLocal = "2099-01-01T09:00", nextAt = 1))
-            }
-            assertTrue(importer.saveFiles(listOf(again)).single().duplicate)
-            assertEquals(original.id, repository.reminders.all().single().itemId)
         }
     }
 

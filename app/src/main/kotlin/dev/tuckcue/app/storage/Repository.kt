@@ -5,6 +5,9 @@ import dev.tuckcue.app.extract.LocalAnalyzer
 import dev.tuckcue.app.search.SearchQuery
 import dev.tuckcue.app.search.Search
 
+/** How a finished file copy was recorded: as the item itself, or folded into an identical one. */
+data class Completed(val item: Item, val duplicate: Boolean)
+
 /** Every write keeps the item row, its facts and its search entry in one transaction. */
 class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
     val items = db.items()
@@ -13,6 +16,62 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
     suspend fun insert(item: Item): Item = db.withWriteTransaction {
         val id = items.insert(item)
         item.copy(id = id).also { reindex(it) }
+    }
+
+    /** All rows or none, so a killed process never records half of a batch. */
+    suspend fun insertAll(rows: List<Item>): List<Item> = db.withWriteTransaction { rows.map { insert(it) } }
+
+    /**
+     * Ends the copy of [rowId] in one transaction, so an interruption leaves either the unfinished row
+     * or the finished result. The duplicate check happens inside it: the saved twin cannot be edited
+     * or deleted between the check and the merge. Returns null if the row was deleted.
+     */
+    suspend fun completeCopy(rowId: Long, file: StoredFile, now: Long): Completed? = db.withWriteTransaction {
+        val row = items.get(rowId) ?: return@withWriteTransaction null
+        val twin = items.bySha(file.sha256, rowId)
+        if (twin == null) {
+            val saved = row.copy(
+                attachment = file.name, sizeBytes = file.size, sha256 = file.sha256, captureStatus = CaptureStatus.SAVED,
+            )
+            items.update(saved)
+            reindex(saved)
+            Completed(saved, duplicate = false)
+        } else {
+            Completed(fold(row, twin, file, now), duplicate = true)
+        }
+    }
+
+    /** Moves everything the owner attached to [row] onto [twin], then removes [row]. */
+    private suspend fun fold(row: Item, twin: Item, file: StoredFile, now: Long): Item {
+        // A new row's default is not a choice; only a changed setting may tighten the saved item.
+        val chosen = row.privacy.takeIf { it != defaultPrivacy(row.kind) }
+        val otherTitle = row.title.takeIf { row.titleEdited && twin.titleEdited && it != twin.title }
+        // Whole blocks are compared, so "Pay" is not considered present in "Payment done".
+        val notes = listOfNotNull(otherTitle, row.body.takeIf { it.isNotEmpty() })
+            .filterNot { "\n\n$it\n\n" in "\n\n${twin.body}\n\n" }
+        var kept = twin.copy(
+            privacy = minOf(twin.privacy, chosen ?: twin.privacy),
+            title = if (row.titleEdited && !twin.titleEdited) row.title else twin.title,
+            titleEdited = twin.titleEdited || row.titleEdited,
+            body = (listOf(twin.body) + notes).filter { it.isNotEmpty() }.joinToString("\n\n"),
+            sourceUrl = twin.sourceUrl ?: row.sourceUrl,
+            // If the saved file has gone missing, this identical copy replaces it.
+            attachment = twin.attachment?.takeIf(attachments::exists) ?: file.name,
+        )
+        if (kept.title != twin.title || kept.body != twin.body) {
+            kept = kept.copy(revision = twin.revision + 1, updatedAt = now, analysisStatus = AnalysisStatus.PENDING, analysisNote = "")
+        }
+        reminders.move(row.id, twin.id)
+        items.unindex(row.id)
+        items.delete(row.id)
+        items.update(kept)
+        reindex(kept)
+        return kept
+    }
+
+    /** Deletes a copied file only if no row ended up pointing at it. */
+    suspend fun discardIfUnused(name: String) {
+        if (items.attachmentUses(name) == 0) attachments.delete(name)
     }
 
     suspend fun update(item: Item) {

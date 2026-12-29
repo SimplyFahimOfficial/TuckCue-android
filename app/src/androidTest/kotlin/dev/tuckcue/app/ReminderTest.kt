@@ -3,6 +3,7 @@ package dev.tuckcue.app
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -10,6 +11,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Recurrence
+import dev.tuckcue.app.storage.Reminder
 import dev.tuckcue.app.storage.ReminderState
 import dev.tuckcue.app.tasks.ReminderReceiver
 import dev.tuckcue.app.tasks.ReminderScheduler
@@ -18,7 +20,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestName
 import org.junit.runner.RunWith
 import java.time.Instant
 import java.time.LocalDateTime
@@ -28,9 +32,11 @@ import java.time.ZoneId
 class ReminderTest {
     private val notifications = targetContext.getSystemService(NotificationManager::class.java)
 
+    @get:Rule val testName = TestName()
+
     @Before
     fun allow() {
-        if (Build.VERSION.SDK_INT >= 33) {
+        if (Build.VERSION.SDK_INT >= 33 && testName.methodName != "deliveryWithoutNotificationPermission") {
             InstrumentationRegistry.getInstrumentation().uiAutomation
                 .grantRuntimePermission(targetContext.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
         }
@@ -64,7 +70,7 @@ class ReminderTest {
     }
 
     @Test
-    fun confirmedReminderFiresOnceAndCanBeSnoozedAndCompleted(): Unit = runBlocking {
+    fun confirmedReminderFiresOnce(): Unit = runBlocking {
         val item = newItem()
         assertNull(app.reminders.create(item.id, "past", soon(-60), Recurrence.NONE))
         val reminder = app.reminders.create(item.id, "Pay synthetic fee", soon(5), Recurrence.NONE)!!
@@ -81,18 +87,134 @@ class ReminderTest {
         app.reminders.onAlarm(reminder.id, reminder.nextAt)
         staysHidden(reminder.id)
 
-        app.reminders.snooze(reminder.id, minutes = 10)
-        app.repository.reminders.get(reminder.id)!!.let {
-            assertEquals(ReminderState.SCHEDULED, it.state)
-            assertTrue(it.snoozedUntil!! > System.currentTimeMillis() + 500_000)
+        app.repository.delete(item.id)
+    }
+
+    /** The buttons of the alert that is showing now, as the system would press them. */
+    private fun button(id: Long, label: String) = notifications.activeNotifications.single { it.id == id.toInt() }
+        .notification.actions.single { it.title.toString().startsWith(label) }.actionIntent
+
+    /** Delivery of a button press is asynchronous; give an ignored one time to have done harm. */
+    private fun PendingIntent.press() {
+        send()
+        Thread.sleep(3_000)
+    }
+
+    private suspend fun stored(id: Long) = app.repository.reminders.get(id)!!
+
+    /** Creates a reminder an hour ahead and delivers its first alert without waiting an hour. */
+    private suspend fun delivered(recurrence: Recurrence): Pair<Item, Reminder> {
+        val item = newItem()
+        val reminder = app.reminders.create(item.id, "Synthetic alert", soon(3_600), recurrence)!!
+        app.reminders.onAlarm(reminder.id, reminder.nextAt)
+        eventually { shown(reminder.id) }
+        return item to reminder
+    }
+
+    private suspend fun finish(item: Item, reminder: Reminder) {
+        app.reminders.cancel(reminder.id)
+        app.repository.delete(item.id)
+    }
+
+    @Test
+    fun theDoneButtonCompletesAOneOffReminderOnce(): Unit = runBlocking {
+        val (item, reminder) = delivered(Recurrence.NONE)
+        val done = button(reminder.id, "Done")
+        val snooze = button(reminder.id, "Snooze")
+        done.send()
+        eventually { stored(reminder.id).state == ReminderState.DONE }
+        assertTrue(!shown(reminder.id))
+        snooze.press()
+        assertEquals("a used alert has no working buttons", ReminderState.DONE, stored(reminder.id).state)
+        assertNull(stored(reminder.id).snoozedUntil)
+        done.press()
+        assertEquals(ReminderState.DONE, stored(reminder.id).state)
+        app.repository.delete(item.id)
+    }
+
+    @Test
+    fun aSecondSnoozePressDoesNotPostponeAgain(): Unit = runBlocking {
+        val (item, reminder) = delivered(Recurrence.DAILY)
+        val series = stored(reminder.id).nextAt
+        val snooze = button(reminder.id, "Snooze")
+        val done = button(reminder.id, "Done")
+        snooze.send()
+        eventually { stored(reminder.id).snoozedUntil != null }
+        val until = stored(reminder.id).snoozedUntil!!
+        assertTrue(until > System.currentTimeMillis() + 500_000)
+        assertTrue(!shown(reminder.id))
+        snooze.press()
+        done.press()
+        assertEquals(until, stored(reminder.id).snoozedUntil)
+        assertEquals("the series does not move", series, stored(reminder.id).nextAt)
+
+        // The snoozed alert arrives with its own working buttons.
+        app.reminders.onAlarm(reminder.id, until)
+        eventually { shown(reminder.id) }
+        button(reminder.id, "Snooze").send()
+        eventually { (stored(reminder.id).snoozedUntil ?: 0) > until }
+        finish(item, reminder)
+    }
+
+    @Test
+    fun buttonsOfAnEarlierOccurrenceDoNothing(): Unit = runBlocking {
+        val (item, reminder) = delivered(Recurrence.DAILY)
+        val oldDone = button(reminder.id, "Done")
+        val oldSnooze = button(reminder.id, "Snooze")
+        // The next day's alert replaces it.
+        app.reminders.onAlarm(reminder.id, stored(reminder.id).nextAt)
+        eventually { button(reminder.id, "Done") != oldDone }
+        val before = stored(reminder.id)
+        oldDone.press()
+        oldSnooze.press()
+        assertTrue("today's alert is still showing", shown(reminder.id))
+        assertEquals(before, stored(reminder.id))
+
+        button(reminder.id, "Done").send()
+        eventually { !shown(reminder.id) }
+        assertEquals("Done keeps the series", ReminderState.SCHEDULED to before.nextAt, stored(reminder.id).let { it.state to it.nextAt })
+        finish(item, reminder)
+    }
+
+    @Test
+    fun buttonsOfACancelledReminderDoNothing(): Unit = runBlocking {
+        for (recurrence in listOf(Recurrence.NONE, Recurrence.WEEKLY)) {
+            val (item, reminder) = delivered(recurrence)
+            val done = button(reminder.id, "Done")
+            val snooze = button(reminder.id, "Snooze")
+            app.reminders.cancel(reminder.id)
+            done.press()
+            snooze.press()
+            assertEquals(ReminderState.CANCELLED, stored(reminder.id).state)
+            assertNull(stored(reminder.id).snoozedUntil)
+            app.repository.delete(item.id)
         }
-        // A snooze that is already due alerts again.
-        app.reminders.snooze(reminder.id, minutes = 0)
-        eventually(60_000) { shown(reminder.id) }
-        app.reminders.done(reminder.id)
-        assertEquals(ReminderState.DONE, app.repository.reminders.get(reminder.id)!!.state)
-        app.reminders.snooze(reminder.id)
-        assertEquals("a stale Snooze cannot revive it", ReminderState.DONE, app.repository.reminders.get(reminder.id)!!.state)
+    }
+
+    @Test
+    fun anAlertMissedWhileOffIsDeliveredWithWorkingButtons(): Unit = runBlocking {
+        val item = newItem()
+        val reminder = app.reminders.create(item.id, "missed", soon(3_600), Recurrence.NONE)!!
+        // What a restart does: reconcile with a clock that is already past the due time.
+        ReminderScheduler(targetContext, app.repository.reminders, { reminder.nextAt + 60_000 }).reconcile()
+        eventually { shown(reminder.id) }
+        button(reminder.id, "Done").send()
+        eventually { stored(reminder.id).state == ReminderState.DONE }
+        app.repository.delete(item.id)
+    }
+
+    /** scripts/permission-check.sh revokes the notification permission before running this. */
+    @ScriptOnly
+    @Test
+    fun deliveryWithoutNotificationPermission(): Unit = runBlocking {
+        assertTrue(targetContext.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+        val item = newItem()
+        assertTrue(!app.reminders.notificationsEnabled())
+        val reminder = app.reminders.create(item.id, "Synthetic silent", soon(5), Recurrence.NONE)!!
+        eventually(60_000) { stored(reminder.id).state == ReminderState.FIRED }
+        Thread.sleep(2_000)
+        assertTrue(!shown(reminder.id))
+        assertEquals("the reminder stays listed", 1, app.repository.reminders.forItem(item.id).size)
         app.repository.delete(item.id)
     }
 
@@ -135,10 +257,10 @@ class ReminderTest {
     }
 
     /** Driven by scripts/reboot-check.sh, which reboots the emulator and watches for the alert. */
+    @ScriptOnly
     @Test
     fun seedReminderForRebootCheck(): Unit = runBlocking {
-        // Does nothing unless the script passes a delay.
-        val seconds = InstrumentationRegistry.getArguments().getString("rebootSeedSeconds")?.toLong() ?: return@runBlocking
+        val seconds = InstrumentationRegistry.getArguments().getString("rebootSeedSeconds")!!.toLong()
         val item = newItem()
         app.reminders.create(item.id, "REBOOTCHECK", soon(seconds), Recurrence.NONE)!!
         Unit

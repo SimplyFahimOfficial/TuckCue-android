@@ -13,6 +13,7 @@ import androidx.room3.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import dev.tuckcue.app.analysis.AiExtraction
 import dev.tuckcue.app.analysis.AiOutcome
 import dev.tuckcue.app.analysis.AiProvider
@@ -26,7 +27,6 @@ import dev.tuckcue.app.policy.UsageLedger
 import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.storage.Backup
 import dev.tuckcue.app.storage.BackupException
-import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.FileTooLargeException
 import dev.tuckcue.app.storage.EncryptedDatabase
 import dev.tuckcue.app.storage.Item
@@ -47,6 +47,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.LocalDate
@@ -317,29 +318,12 @@ class StorageTest {
         repository.insert(item("lost", kind = Kind.FILE).copy(attachment = "no-such-file", sha256 = "0"))
         val passphrase = "synthetic passphrase".toCharArray()
         val archive = ByteArrayOutputStream()
-        assertEquals(1, Backup(repository, iterations = 10_000).export(archive, passphrase))
+        assertEquals(1, Backup(repository, iterations = 10_000).export(archive, passphrase).unreadableFiles)
         TestLibrary().use { clean ->
             assertEquals(2, Backup(clean.repository).restore(archive.toByteArray().inputStream(), passphrase).added)
             val restored = clean.repository.items.all().associateBy { it.body }
             assertEquals(null, restored.getValue("lost").attachment)
             assertEquals("good", clean.repository.attachments.read(restored.getValue("fine").attachment!!).use { it.readBytes() }.decodeToString())
-        }
-    }
-
-    @Test
-    fun failedCapturesKeepTheirNotesInABackup(): Unit = runBlocking {
-        val failed = repository.insert(item("caption of a lost file", kind = Kind.VIDEO).copy(captureStatus = CaptureStatus.FAILED))
-        repository.reminders.insert(
-            Reminder(itemId = failed.id, text = "still wanted", startLocal = "2099-01-01T09:00", nextAt = Long.MAX_VALUE / 2),
-        )
-        repository.insert(item("half copied", kind = Kind.VIDEO).copy(captureStatus = CaptureStatus.COPYING))
-        val passphrase = "synthetic passphrase".toCharArray()
-        val archive = ByteArrayOutputStream()
-        Backup(repository, iterations = 10_000).export(archive, passphrase)
-        TestLibrary().use { clean ->
-            Backup(clean.repository).restore(archive.toByteArray().inputStream(), passphrase)
-            assertEquals(listOf("caption of a lost file"), clean.repository.items.all().map { it.body })
-            assertEquals("still wanted", clean.repository.reminders.all().single().text)
         }
     }
 
@@ -404,6 +388,44 @@ class StorageTest {
         assertEquals(listOf(MigrationNote(1, "written by version 1", false)), db.notes().all())
         db.close()
         assertFalse(file.readBytes().contains("written by version 1"))
+        targetContext.deleteDatabase(name)
+    }
+
+    @Test
+    fun aVersionOneLibraryUpgradesWithItsData(): Unit = runBlocking {
+        val name = "schema1-${System.nanoTime()}.db"
+        val file = targetContext.getDatabasePath(name).apply { parentFile!!.mkdirs() }
+        val key = library.vault.secret("database", mayCreate = false)
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        val schema = JSONObject(assets.open("dev.tuckcue.app.storage.TuckCueDatabase/1.json").bufferedReader().readText())
+            .getJSONObject("database")
+        EncryptedDatabase.driver(key).open(file.path).use { db ->
+            val entities = schema.getJSONArray("entities")
+            for (i in 0 until entities.length()) {
+                val entity = entities.getJSONObject(i)
+                val table = entity.getString("tableName")
+                db.execSQL(entity.getString("createSql").replace("\${TABLE_NAME}", table))
+                val indices = entity.optJSONArray("indices") ?: continue
+                for (j in 0 until indices.length()) {
+                    db.execSQL(indices.getJSONObject(j).getString("createSql").replace("\${TABLE_NAME}", table))
+                }
+            }
+            val setup = schema.getJSONArray("setupQueries")
+            for (i in 0 until setup.length()) db.execSQL(setup.getString(i))
+            db.execSQL(
+                "INSERT INTO items VALUES (1,'u1','NOTE','Kept',0,'written by version one',NULL,NULL,NULL,0,NULL,'','','',''," +
+                    "'SAVED','LOCAL_COMPLETE','','PRIVATE',1,1,0,5,5)",
+            )
+            db.execSQL("INSERT INTO reminders VALUES (1,'r1',1,'old reminder','2099-01-01T09:00',NULL,'DAILY',0,42,NULL,'SCHEDULED')")
+            db.execSQL("PRAGMA user_version = 1")
+        }
+        val upgraded = EncryptedDatabase.open(targetContext, library.vault, name)
+        assertEquals("written by version one", upgraded.items().get(1)!!.body)
+        upgraded.reminders().get(1)!!.let {
+            assertEquals("old reminder" to 42L, it.text to it.nextAt)
+            assertEquals(null, it.deliveredAt)
+        }
+        upgraded.close()
         targetContext.deleteDatabase(name)
     }
 

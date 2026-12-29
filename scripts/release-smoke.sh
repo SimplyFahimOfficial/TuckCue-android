@@ -1,13 +1,65 @@
 #!/usr/bin/env bash
-# Installs the R8-shrunk release build (signed with a throwaway key) and exercises storage, sharing,
-# WorkManager, OCR and search. It does not exercise backup, PDF reading or reminders.
+# Installs the R8-shrunk release build (signed with a throwaway key) and drives it through the screen:
+# sharing, OCR, PDF reading, search, reminder, encrypted backup, restore into a wiped app, and the
+# restored reminder's notification with its Snooze and Done buttons. Missing keep rules fail here.
 set -euo pipefail
 
 APP=dev.tuckcue.app
 tools="$ANDROID_HOME/build-tools/36.0.0"
 work=$(mktemp -d)
-# The throwaway signature would block later debug installs.
-trap 'adb uninstall "$APP" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+ui() { python3 scripts/ui.py "$@"; }
+say() { echo "EVIDENCE release smoke: $*"; }
+
+cleanup() {
+    status=$?
+    if [ "$status" -ne 0 ]; then
+        adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+        adb shell cat /sdcard/ui.xml | grep -o 'text="[^"]\+"' | head -40 || true
+    fi
+    adb shell settings put global auto_time 1 >/dev/null 2>&1 || true
+    # The throwaway signature would block later debug installs.
+    adb uninstall "$APP" >/dev/null 2>&1 || true
+    rm -rf "$work"
+    exit "$status"
+}
+trap cleanup EXIT
+
+allow_alerts() {
+    # Both only exist on newer releases.
+    adb shell pm grant "$APP" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+    adb shell appops set "$APP" SCHEDULE_EXACT_ALARM allow >/dev/null 2>&1 || true
+}
+open_app() {
+    adb shell am force-stop "$APP"
+    adb shell am start -W -n "$APP/.MainActivity" >/dev/null
+}
+# Puts a file in shared storage and prints its MediaStore URI.
+publish() { # local-path name
+    adb shell mkdir -p /sdcard/Download
+    [ -z "$1" ] || adb push "$1" "/sdcard/Download/$2" >/dev/null
+    adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file:///sdcard/Download/$2" >/dev/null
+    adb shell content call --uri content://media --method scan_file --arg "/sdcard/Download/$2" >/dev/null 2>&1 || true
+    sleep 5
+    local id
+    id=$(adb shell content query --uri content://media/external/file --projection _id:_display_name |
+        grep "_display_name=$2" | sed -n 's/.*_id=\([0-9]*\).*/\1/p' | head -1)
+    echo "content://media/external/file/$id"
+}
+share_file() { # uri mime
+    # `am` grants the data URI, not EXTRA_STREAM, so the same URI is passed as both.
+    adb shell am start -W -a android.intent.action.SEND -d "$1" -t "$2" -n "$APP/.capture.ShareActivity" \
+        --eu android.intent.extra.STREAM "$1" --grant-read-uri-permission >/dev/null
+    ui wait 'Done' 90
+    ui tap 'Done'
+}
+search_finds() { # word title
+    open_app
+    ui tap 'Search'
+    adb shell input text "$1"
+    # A focused field blinks its cursor, which keeps uiautomator from seeing an idle screen.
+    adb shell input keyevent KEYCODE_ESCAPE
+    ui wait "$2" 60
+}
 
 ./gradlew -q :app:assembleRelease -PreleaseAbi=x86_64
 keytool -genkeypair -keystore "$work/smoke.jks" -storepass smokepass -keypass smokepass -alias smoke \
@@ -15,48 +67,139 @@ keytool -genkeypair -keystore "$work/smoke.jks" -storepass smokepass -keypass sm
 "$tools/apksigner" sign --ks "$work/smoke.jks" --ks-pass pass:smokepass --out "$work/smoke.apk" \
     app/build/outputs/apk/release/app-release-unsigned.apk
 
+# Typed passphrases need no keyboard covering the dialogs.
+for ime in $(adb shell ime list -s); do adb shell ime disable "$ime" >/dev/null; done
+# The reboot check leaves the screen off.
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
 adb uninstall "$APP" >/dev/null 2>&1 || true
+adb shell rm -f '/sdcard/Download/*.tcbk' '/sdcard/Download/smoke.*'
 adb install -r "$work/smoke.apk" >/dev/null
+allow_alerts
 adb logcat -c
-adb shell am start -W -n "$APP/.MainActivity" >/dev/null
+
+open_app
 adb shell am start -W -a android.intent.action.SEND -t text/plain -n "$APP/.capture.ShareActivity" \
     --es android.intent.extra.TEXT "SMOKETEXT" >/dev/null
-sleep 5
+ui wait 'Done' 90
+ui tap 'Done'
 
-# A generated screenshot from the system image: capture the running app and share it back.
-adb shell mkdir -p /sdcard/Pictures
-adb shell screencap -p /sdcard/Pictures/smoke.png
-# Register the file with MediaStore: the broadcast works on old releases, the provider call on new ones.
-adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/smoke.png >/dev/null
-adb shell content call --uri content://media --method scan_file --arg /sdcard/Pictures/smoke.png >/dev/null 2>&1 || true
-sleep 5
-id=$(adb shell content query --uri content://media/external/images/media --projection _id:_display_name |
-    grep smoke.png | sed -n 's/.*_id=\([0-9]*\).*/\1/p' | head -1)
-uri="content://media/external/images/media/$id"
-# `am` grants the data URI, not EXTRA_STREAM, so the same URI is passed as both.
-adb shell am start -W -a android.intent.action.SEND -d "$uri" -t image/png -n "$APP/.capture.ShareActivity" \
-    --eu android.intent.extra.STREAM "$uri" --grant-read-uri-permission >/dev/null
-sleep 20
-adb shell am start -W --activity-clear-top -n "$APP/.MainActivity" >/dev/null
-sleep 5
-adb shell uiautomator dump /sdcard/ui.xml >/dev/null
-ui=$(adb shell cat /sdcard/ui.xml)
+# A screenshot of the running app, shared back: only OCR can connect it to the word on screen.
+adb shell screencap -p /sdcard/Download/smoke.png
+share_file "$(publish '' smoke.png)" image/png
+
+python3 - "$work/smoke.pdf" <<'PY'
+import sys
+stream = b"BT /F1 48 Tf 60 700 Td (QUARTZLANTERN invoice) Tj ET"
+objects = [
+    b"<< /Type /Catalog /Pages 2 0 R >>",
+    b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream),
+    b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+]
+pdf, offsets = b"%PDF-1.4\n", []
+for number, body in enumerate(objects, 1):
+    offsets.append(len(pdf))
+    pdf += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+start = len(pdf)
+pdf += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+pdf += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+pdf += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, start)
+open(sys.argv[1], "wb").write(pdf)
+PY
+share_file "$(publish "$work/smoke.pdf" smoke.pdf)" application/pdf
+
+search_finds SMOKETEXT 'smoke\.png'
+say "the screenshot was found by a word read from it"
+search_finds QUARTZLANTERN 'smoke\.pdf'
+say "the PDF was found by a word read from it"
+
+# A reminder for tomorrow 09:00, the pickers' default.
+open_app
+ui tap 'SMOKETEXT'
+ui tap 'Add reminder'
+ui tap 'OK'
+ui tap 'OK'
+ui wait '.* none · scheduled'
+say "reminder confirmed"
+
+open_app
+ui tap 'Backup'
+ui tap 'Export encrypted backup'
+ui tap 'Passphrase'
+adb shell input text smokepass123
+ui tap 'Repeat passphrase'
+adb shell input text smokepass123
+ui tap 'Export'
+ui tap 'Save'
+ui wait 'Encrypted backup written\..*' 180
+say "encrypted backup written"
+
+# Wiping the app removes the database, the files and the Keystore keys, as a reinstall would.
+adb shell pm clear "$APP" >/dev/null
+allow_alerts
+open_app
+ui wait 'Nothing saved yet\.'
+ui tap 'Backup'
+ui tap 'Restore backup'
+ui tap 'tuckcue-.*\.tcbk.*' 90
+ui tap 'Passphrase'
+adb shell input text smokepass123
+ui tap 'Restore'
+ui wait 'Restored 3\. 0 already present\.' 180
+say "restored 3 items into a wiped app"
+search_finds QUARTZLANTERN 'smoke\.pdf'
+
+# Move the clock to just before the restored reminder. Needs a rootable emulator image.
+adb root >/dev/null
+adb wait-for-device
+adb shell settings put global auto_time 0
+set_clock() { # python expression for the device time to set, given `now`
+    local target
+    target=$(python3 -c "
+import datetime as d
+now = d.datetime.strptime('$(adb shell date +%Y%m%d%H%M%S | tr -d '\r')', '%Y%m%d%H%M%S')
+print(($1).strftime('%m%d%H%M%Y.%S'))")
+    adb shell date "$target" >/dev/null
+    adb shell am broadcast -a android.intent.action.TIME_SET >/dev/null 2>&1 || true
+}
+posted() {
+    local out
+    out=$(adb shell dumpsys notification --noredact)
+    grep -q 'TuckCue reminder' <<<"$out" && grep -q SMOKETEXT <<<"$out"
+}
+wait_posted() {
+    for _ in $(seq 45); do
+        posted && return 0
+        sleep 2
+    done
+    echo "no reminder notification appeared" >&2
+    return 1
+}
+press() { # button label
+    adb shell cmd statusbar expand-notifications
+    sleep 3
+    ui tap "$1" 30
+    adb shell cmd statusbar collapse
+}
+
+set_clock "(now + d.timedelta(days=1)).replace(hour=8, minute=59, second=40)"
+wait_posted
+say "restored reminder delivered"
+press 'Snooze 10 min'
+for _ in $(seq 15); do posted || break; sleep 2; done
+! posted
+say "Snooze dismissed the alert"
+set_clock "now + d.timedelta(minutes=11)"
+wait_posted
+say "snoozed reminder delivered again"
+press 'Done'
+open_app
+ui tap 'SMOKETEXT'
+ui wait '.* none · done'
+say "Done completed the reminder"
 
 fatal=$(adb logcat -d -b crash | grep -c "$APP" || true)
-echo "EVIDENCE release smoke: crash lines=$fatal"
-grep -o 'text="[^"]*\(SMOKETEXT\|Image\|Text ·\)[^"]*"' <<<"$ui" | sed 's/^/EVIDENCE release smoke ui: /'
+say "crash lines=$fatal"
 [ "$fatal" -eq 0 ]
-grep -q 'SMOKETEXT' <<<"$ui"
-grep -q 'Image · local complete' <<<"$ui"
-
-# The image is named smoke.png and has no caption, so only OCR can make it match this search.
-read -r x1 y1 x2 y2 <<<"$(grep -o 'text="Search"[^>]*' <<<"$ui" | head -1 |
-    sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p')"
-adb shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2))
-adb shell input text SMOKETEXT
-adb shell input keyevent KEYCODE_ESCAPE
-sleep 5
-adb shell uiautomator dump /sdcard/ui.xml >/dev/null
-found=$(adb shell cat /sdcard/ui.xml)
-grep -q 'text="smoke.png"' <<<"$found"
-echo "EVIDENCE release smoke: the screenshot was found by a word read from it"

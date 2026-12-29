@@ -38,6 +38,8 @@ import java.time.ZoneId
 
 data class ListState(val items: List<Item> = emptyList(), val filters: String = "", val searching: Boolean = false)
 
+private const val GONE = "This item no longer exists, so the change was not saved."
+
 data class DetailState(val item: Item, val reminders: List<Reminder>, val suggestions: List<ActionHit>)
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -119,22 +121,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun import(uris: List<Uri>) = run {
-        val results = app.importer.saveFiles(app.importer.open(uris.take(50)))
+        val results = app.importer.importUris(uris.take(50))
         val failed = results.count { it.item.captureStatus == dev.tuckcue.app.storage.CaptureStatus.FAILED }
         message.value = if (failed == 0) "Saved ${results.size} item(s)." else "$failed of ${results.size} could not be saved."
     }
 
     fun edit(id: Long, title: String, body: String) = run {
         val now = System.currentTimeMillis()
-        app.repository.edit(id, now) {
+        val edited = app.repository.edit(id, now) {
             it.copy(title = title, titleEdited = it.titleEdited || title != it.title, body = body)
+        }
+        if (edited == null) {
+            // It can vanish under the editor when an import turns out to be a duplicate.
+            message.value = GONE
+            return@run
         }
         AnalysisWorker.enqueue(app, id)
         message.value = "Saved."
     }
 
     fun setPrivacy(id: Long, privacy: Privacy) = run {
-        app.repository.modify(id) { it.copy(privacy = privacy) }
+        if (app.repository.modify(id) { it.copy(privacy = privacy) } == null) message.value = GONE
     }
 
     fun retryAnalysis(id: Long) = run {
@@ -187,23 +194,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun export(uri: Uri, passphrase: CharArray) = run {
         var staged: File? = null
+        var truncated = false
         val access = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         runCatching { app.contentResolver.takePersistableUriPermission(uri, access) }
         try {
-            val unreadable = withContext(Dispatchers.IO) {
+            val report = withContext(Dispatchers.IO) {
                 val file = File.createTempFile("backup", ".tcbk", app.cacheDir).also { staged = it }
-                val count = file.outputStream().use { app.backup.export(it, passphrase) }
+                val result = file.outputStream().use { app.backup.export(it, passphrase) }
                 val output = app.contentResolver.openOutputStream(uri, "wt") ?: error("No output")
+                truncated = true
                 output.use { out -> file.inputStream().use { it.copyTo(out) } }
-                count
+                result
             }
-            message.value = if (unreadable == 0) {
-                "Encrypted backup written."
-            } else {
-                "Backup written, but $unreadable file(s) could not be read and are not in it."
-            }
+            message.value = listOfNotNull(
+                "Encrypted backup written.",
+                "${report.unreadableFiles} file(s) could not be read and are not in it.".takeIf { report.unreadableFiles > 0 },
+                "${report.addedSinceStart} item(s) added since it started are not in it."
+                    .takeIf { report.addedSinceStart > 0 },
+            ).joinToString(" ")
         } catch (e: Exception) {
-            discardIfEmpty(uri)
+            // Once the destination was overwritten, a partial file must not stay behind as a "backup".
+            if (truncated) discard(uri) else discardIfEmpty(uri)
             throw e
         } finally {
             staged?.delete()
@@ -218,6 +229,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val empty = app.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize == 0L } == true
             if (empty) DocumentsContract.deleteDocument(app.contentResolver, uri)
         }
+    }
+
+    private suspend fun discard(uri: Uri) = withContext(Dispatchers.IO) {
+        runCatching { DocumentsContract.deleteDocument(app.contentResolver, uri) }
     }
 
     fun restore(uri: Uri, passphrase: CharArray) = run {

@@ -11,6 +11,7 @@ import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.SecureRandom
@@ -24,6 +25,9 @@ class BackupException(message: String, cause: Throwable? = null) : Exception(mes
 
 data class RestoreReport(val added: Int, val alreadyPresent: Int)
 
+/** What an export could not include, so it is never reported as complete when it is not. */
+data class ExportReport(val unreadableFiles: Int, val addedSinceStart: Int)
+
 /**
  * Portable archive: header, then a Tink streaming-AEAD ciphertext of a ZIP holding the version, one
  * entry per item followed by its file, and the reminders. Items are streamed one at a time, so the
@@ -32,43 +36,85 @@ data class RestoreReport(val added: Int, val alreadyPresent: Int)
  */
 class Backup(private val repository: Repository, private val iterations: Int = 600_000) {
 
-    /** Returns how many items had a file that could not be read; they are exported without it. */
-    suspend fun export(output: OutputStream, passphrase: CharArray): Int = withContext(Dispatchers.IO) {
+    /**
+     * Writes the library as it was when the export started. Items and reminders are copied out in one
+     * short transaction, so later writes neither wait for the export nor end up half included.
+     * Refused while files are still being imported.
+     */
+    suspend fun export(output: OutputStream, passphrase: CharArray): ExportReport = withContext(Dispatchers.IO) {
         if (passphrase.size < MIN_PASSPHRASE) throw BackupException("Use at least $MIN_PASSPHRASE characters.")
-        val (ids, reminders) = repository.db.withWriteTransaction {
-            repository.items.backupIds() to repository.reminders.all()
-        }
-        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        val header = header(salt, iterations)
-        output.write(header)
-        var unreadable = 0
-        val written = mutableSetOf<Long>()
-        ZipOutputStream(streamingAead(key(passphrase, salt, iterations)).newEncryptingStream(output, header)).use { zip ->
-            zip.put(MANIFEST, Int.serializer(), VERSION)
-            for (id in ids) {
-                var item = repository.items.get(id) ?: continue
-                // Checked first: a read failing halfway through an entry would spoil the archive.
-                if (item.attachment != null && !readable(item.attachment!!)) {
-                    if (repository.items.get(id) == null) continue
-                    unreadable++
-                    item = item.copy(
-                        attachment = null,
-                        captureStatus = CaptureStatus.FAILED,
-                        analysisNote = "The file could not be read when this backup was made.",
-                    )
-                }
-                zip.put("$ITEM$id", Item.serializer(), item)
-                item.attachment?.let { name ->
-                    zip.putNextEntry(ZipEntry(FILES + name))
-                    repository.attachments.read(name).use { it.copyTo(zip) }
+        // The snapshot waits on disk rather than in memory, under a key that is never stored.
+        val spool = File.createTempFile("snapshot", ".bin")
+        try {
+            val spoolAead = streamingAead(ByteArray(32).also { SecureRandom().nextBytes(it) })
+            val (count, lastId) = spool.outputStream().use { file ->
+                DataOutputStream(spoolAead.newEncryptingStream(file, MAGIC)).use { snapshot(it) }
+            }
+            val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            val header = header(salt, iterations)
+            val aead = streamingAead(key(passphrase, salt, iterations))
+            output.write(header)
+            var unreadable = 0
+            DataInputStream(spoolAead.newDecryptingStream(spool.inputStream(), MAGIC)).use { records ->
+                ZipOutputStream(aead.newEncryptingStream(output, header)).use { zip ->
+                    zip.put(MANIFEST, Int.serializer(), VERSION)
+                    repeat(count) {
+                        var item = Json.decodeFromString(Item.serializer(), records.record())
+                        // Checked first: a read failing halfway through an entry would spoil the archive.
+                        if (item.attachment != null && !readable(item.attachment!!)) {
+                            unreadable++
+                            item = item.copy(
+                                attachment = null,
+                                captureStatus = CaptureStatus.FAILED,
+                                analysisNote = "The file could not be read when this backup was made.",
+                            )
+                        }
+                        zip.put("$ITEM${item.id}", Item.serializer(), item)
+                        item.attachment?.let { name ->
+                            zip.putNextEntry(ZipEntry(FILES + name))
+                            repository.attachments.read(name).use { it.copyTo(zip) }
+                            zip.closeEntry()
+                        }
+                    }
+                    zip.putNextEntry(ZipEntry(REMINDERS))
+                    zip.write(records.record().toByteArray())
                     zip.closeEntry()
                 }
-                written += id
             }
-            zip.put(REMINDERS, ListSerializer(Reminder.serializer()), reminders.filter { it.itemId in written })
+            ExportReport(unreadable, repository.items.countAfter(lastId))
+        } finally {
+            spool.delete()
         }
-        unreadable
     }
+
+    /** Writes every item, then the reminders. Returns the item count and the newest row id. */
+    private suspend fun snapshot(out: DataOutputStream): Pair<Int, Long> = repository.db.withWriteTransaction {
+        val copying = repository.items.copying()
+        if (copying > 0) {
+            throw BackupException(
+                "$copying file(s) are still being imported. Export again when they finish, or delete the ones marked copying.",
+            )
+        }
+        val ids = repository.items.backupIds()
+        var count = 0
+        for (id in ids) {
+            val item = repository.items.get(id) ?: continue
+            out.record(Json.encodeToString(Item.serializer(), item))
+            count++
+        }
+        val included = ids.toSet()
+        val reminders = repository.reminders.all().filter { it.itemId in included }
+        out.record(Json.encodeToString(ListSerializer(Reminder.serializer()), reminders))
+        count to (ids.lastOrNull() ?: 0L)
+    }
+
+    private fun DataOutputStream.record(json: String) {
+        val bytes = json.toByteArray()
+        writeInt(bytes.size)
+        write(bytes)
+    }
+
+    private fun DataInputStream.record(): String = ByteArray(readInt()).also(::readFully).decodeToString()
 
     private fun readable(name: String): Boolean = try {
         repository.attachments.read(name).use { input ->

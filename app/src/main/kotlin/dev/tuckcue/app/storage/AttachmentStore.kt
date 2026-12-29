@@ -82,6 +82,8 @@ class AttachmentStore(private val context: Context, private val vault: Vault) {
             .openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, callback, Handler(thread.looper))
     }
 
+    fun exists(name: String): Boolean = File(dir, name).isFile
+
     fun delete(name: String) {
         File(dir, name).delete()
     }

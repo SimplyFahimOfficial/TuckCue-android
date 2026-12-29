@@ -9,7 +9,6 @@ import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.FileTooLargeException
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
-import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.storage.Repository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -64,11 +63,14 @@ class Importer(
 
     /** Call while the sharing activity is alive; an open descriptor outlives the URI grant. */
     suspend fun open(uris: List<Uri>, fallbackMime: String? = null): List<OpenedSource> = withContext(Dispatchers.IO) {
-        uris.map { uri ->
-            var name = "Shared file"
+        uris.map { openOne(it, fallbackMime) }
+    }
+
+    private fun openOne(uri: Uri, fallbackMime: String?): OpenedSource {
+            var name = UNNAMED
             var size: Long? = null
             var mime: String? = fallbackMime
-            try {
+            return try {
                 mime = context.contentResolver.getType(uri) ?: fallbackMime
                 context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
                     ?.use { cursor ->
@@ -84,37 +86,96 @@ class Importer(
             } catch (e: Exception) {
                 OpenedSource(name, mime, size, null, reason(e))
             }
-        }
     }
 
     /**
-     * Records every file before copying the first, so a process kill leaves a visible row for each
-     * one instead of silently dropping those not started yet.
+     * Imports shared or picked URIs. Every file gets a row before any provider is asked for anything,
+     * so a kill during a slow open still leaves a visible "share it again" row for each one.
+     * [onOpened] runs once all streams are open and the URI grant is no longer needed.
      */
+    suspend fun importUris(
+        uris: List<Uri>,
+        fallbackMime: String? = null,
+        caption: String? = null,
+        onOpened: () -> Unit = {},
+        onSaved: (Saved) -> Unit = {},
+    ): List<Saved> = withContext(Dispatchers.IO) {
+        val rows = record(List(uris.size) { UNNAMED to fallbackMime }, caption)
+        val sources = mutableListOf<OpenedSource>()
+        finishing(sources, rows) {
+            uris.zip(rows).forEach { (uri, row) ->
+                sources += openOne(uri, fallbackMime).also { describe(row.id, it) }
+            }
+            onOpened()
+            sources.zip(rows).map { (source, row) -> copy(source, row).also(onSaved) }
+        }
+    }
+
+    /** For sources that are already open. */
     suspend fun saveFiles(
         sources: List<OpenedSource>,
         caption: String? = null,
         onSaved: (Saved) -> Unit = {},
     ): List<Saved> = withContext(Dispatchers.IO) {
-        val rows = sources.map { source -> source to placeholder(source, caption) }
-        rows.map { (source, row) -> copy(source, row).also(onSaved) }
+        val rows = mutableListOf<Item>()
+        finishing(sources, rows) {
+            rows += record(sources.map { it.name to it.mime }, caption)
+            sources.zip(rows).map { (source, row) -> copy(source, row).also(onSaved) }
+        }
     }
 
     suspend fun saveFile(source: OpenedSource, caption: String? = null): Saved = saveFiles(listOf(source), caption).single()
 
-    private suspend fun placeholder(source: OpenedSource, caption: String?): Item {
-        val kind = kindFor(source.mime, source.name)
-        return repository.insert(
+    private suspend fun record(files: List<Pair<String, String?>>, caption: String?): List<Item> = repository.insertAll(
+        files.map { (name, mime) ->
+            val kind = kindFor(mime, name)
             Item(
                 kind = kind,
-                title = source.name.takeIf { it != "Shared file" } ?: AnalysisPipeline.placeholderTitle(kind),
+                title = titleFor(name, kind),
                 body = caption?.trim().orEmpty(),
                 sourceUrl = caption?.let { SharedText.urls(it).firstOrNull() },
-                mime = source.mime,
+                mime = mime,
                 captureStatus = CaptureStatus.COPYING,
                 createdAt = now(),
-            ),
-        )
+            )
+        },
+    )
+
+    /**
+     * However a batch ends, its streams are closed and no row is left COPYING in a living process,
+     * where it would look busy and block backups until the next start.
+     */
+    private suspend fun <T> finishing(sources: List<OpenedSource>, rows: List<Item>, block: suspend () -> T): T = try {
+        block()
+    } finally {
+        // Closing an already consumed stream again is harmless.
+        sources.forEach { runCatching { it.stream?.close() } }
+        withContext(NonCancellable) {
+            rows.forEach { row ->
+                // A failure here must not hide the error that ended the batch; the next start retries.
+                runCatching {
+                    if (repository.items.get(row.id)?.captureStatus == CaptureStatus.COPYING) {
+                        repository.modify(row.id) { it.interrupted() }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun Item.interrupted(reason: String = INTERRUPTED) = if (captureStatus != CaptureStatus.COPYING) {
+        this
+    } else {
+        copy(captureStatus = CaptureStatus.FAILED, analysisStatus = AnalysisStatus.UNSUPPORTED, analysisNote = reason)
+    }
+
+    private fun titleFor(name: String, kind: Kind) = if (name == UNNAMED) AnalysisPipeline.placeholderTitle(kind) else name
+
+    /** Fills in what the provider reported, without replacing a title the owner already typed. */
+    private suspend fun describe(rowId: Long, source: OpenedSource) {
+        repository.modify(rowId) {
+            val kind = kindFor(source.mime, source.name)
+            it.copy(kind = kind, mime = source.mime, title = if (it.titleEdited) it.title else titleFor(source.name, kind))
+        }
     }
 
     /**
@@ -123,13 +184,12 @@ class Importer(
      */
     private suspend fun copy(source: OpenedSource, row: Item): Saved {
         suspend fun fail(reason: String): Saved {
-            val failed = repository.modify(row.id) {
-                it.copy(captureStatus = CaptureStatus.FAILED, analysisStatus = AnalysisStatus.UNSUPPORTED, analysisNote = reason)
-            }
+            // A row that already finished is left as it is.
+            val failed = repository.modify(row.id) { it.interrupted(reason) }
             return Saved(failed ?: row.copy(captureStatus = CaptureStatus.FAILED, analysisNote = reason))
         }
         val stream = source.stream ?: return fail(source.error ?: "Could not open the file.")
-        val saved = try {
+        val done = try {
             stream.use { input ->
                 val declared = source.declaredSize
                 if (declared != null && declared > context.filesDir.usableSpace - SPARE_BYTES) {
@@ -137,64 +197,29 @@ class Importer(
                 }
                 if (repository.items.get(row.id) == null) return deleted(row)
                 val stored = repository.attachments.write(input)
-                val existing = repository.items.bySha(stored.sha256, row.id)
-                if (existing != null) {
-                    repository.attachments.delete(stored.name)
-                    return merge(row, existing)
-                }
-                repository.modify(row.id) {
-                    it.copy(
-                        attachment = stored.name,
-                        sizeBytes = stored.size,
-                        sha256 = stored.sha256,
-                        captureStatus = CaptureStatus.SAVED,
-                    )
-                } ?: run {
-                    repository.attachments.delete(stored.name)
-                    return deleted(row)
+                try {
+                    repository.completeCopy(row.id, stored, now()) ?: return deleted(row)
+                } finally {
+                    // Asks the database rather than trusting how the call above ended.
+                    withContext(NonCancellable) { repository.discardIfUnused(stored.name) }
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
-            withContext(NonCancellable) { fail("Copy was interrupted. Share it again.") }
+            withContext(NonCancellable) { fail(INTERRUPTED) }
             throw e
         } catch (e: Exception) {
             return fail(reason(e))
         }
-        analyze(saved.id)
-        return Saved(saved)
+        if (done.item.analyzedRevision < done.item.revision) analyze(done.item.id)
+        return Saved(done.item, done.duplicate)
     }
 
     private fun deleted(row: Item) =
         Saved(row.copy(captureStatus = CaptureStatus.FAILED, analysisNote = "Deleted while it was being copied."))
 
-    /** The file is already here. A new note or a Private choice made on this copy is not thrown away. */
-    private suspend fun merge(row: Item, existing: Item): Saved {
-        val placeholder = repository.items.get(row.id) ?: return deleted(row)
-        repository.reminders.forItem(row.id).forEach { repository.reminders.update(it.copy(itemId = existing.id)) }
-        repository.delete(row.id)
-        if (placeholder.privacy == Privacy.PRIVATE) repository.modify(existing.id) { it.copy(privacy = Privacy.PRIVATE) }
-        val note = placeholder.body
-        val kept = if (note.isEmpty() || note in existing.body) {
-            existing
-        } else {
-            repository.edit(existing.id, now()) {
-                it.copy(body = listOf(it.body, note).filter(String::isNotEmpty).joinToString("\n\n"))
-            }?.also { analyze(it.id) } ?: existing
-        }
-        return Saved(kept, duplicate = true)
-    }
-
     /** Rows still COPYING from an earlier process can never finish: their grants and streams are gone. */
     suspend fun failInterrupted(processStart: Long) = withContext(Dispatchers.IO) {
-        repository.items.interrupted(processStart).forEach {
-            repository.update(
-                it.copy(
-                    captureStatus = CaptureStatus.FAILED,
-                    analysisStatus = AnalysisStatus.UNSUPPORTED,
-                    analysisNote = "Copy was interrupted. Share it again.",
-                ),
-            )
-        }
+        repository.items.interrupted(processStart).forEach { repository.update(it.interrupted()) }
     }
 
     private fun reason(e: Exception) = when (e) {
@@ -207,6 +232,8 @@ class Importer(
 
     companion object {
         private const val SPARE_BYTES = 50L shl 20
+        private const val UNNAMED = "Shared file"
+        private const val INTERRUPTED = "Copy was interrupted. Share it again."
 
         fun kindFor(mime: String?, name: String): Kind = when {
             mime?.startsWith("image/") == true -> Kind.IMAGE

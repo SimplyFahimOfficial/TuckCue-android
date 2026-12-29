@@ -33,9 +33,12 @@ import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.ui.TuckCueTheme
 import dev.tuckcue.app.ui.statusLine
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class ShareState(
     val total: Int = 0,
@@ -48,8 +51,13 @@ data class ShareState(
 )
 
 /** Runs the import in the application scope so dismissing the sheet never cancels a copy. */
-class ShareViewModel(application: Application) : AndroidViewModel(application) {
+class ShareViewModel @JvmOverloads constructor(
+    application: Application,
+    /** Outlives the sheet; a test passes its own to control the order writes run in. */
+    private val scope: CoroutineScope = (application as App).scope,
+) : AndroidViewModel(application) {
     private val app = application as App
+    private val writes = Mutex()
     val state = MutableStateFlow(ShareState())
     private var started = false
 
@@ -61,16 +69,16 @@ class ShareViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         state.value = ShareState(total = maxOf(payload.uris.size, 1))
-        app.scope.launch {
+        scope.launch {
             try {
                 app.ready.await()
                 if (payload.uris.isEmpty()) {
                     add(app.importer.saveText(payload.text!!, payload.subject))
                 } else {
-                    // Open every stream before the first copy, while the grant is certainly alive.
-                    val sources = app.importer.open(payload.uris, payload.mime)
-                    state.update { it.copy(opened = true) }
-                    app.importer.saveFiles(sources, payload.text ?: payload.subject, ::add)
+                    app.importer.importUris(
+                        payload.uris, payload.mime, payload.text ?: payload.subject,
+                        onOpened = { state.update { it.copy(opened = true) } }, onSaved = ::add,
+                    )
                 }
                 val problems = listOfNotNull(
                     payload.rejected.takeIf { it > 0 }?.let { "$it item(s) were refused." },
@@ -85,12 +93,14 @@ class ShareViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun add(saved: Saved) = state.update { it.copy(results = it.results + saved) }
 
-    /** Applies to duplicates too; switching off restores what each item had when this sheet opened. */
+    /** Applies to duplicates too; switching off restores what each item had when this sheet saved it. */
     fun setPrivate(private: Boolean) {
         state.update { it.copy(private = private) }
         change {
+            // Read here, not captured: whichever write runs last applies the latest choice.
+            val wanted = state.value.private
             state.value.results.forEach { saved ->
-                app.repository.modify(saved.item.id) { it.copy(privacy = if (private) Privacy.PRIVATE else saved.item.privacy) }
+                app.repository.modify(saved.item.id) { it.copy(privacy = if (wanted) Privacy.PRIVATE else saved.item.privacy) }
             }
         }
     }
@@ -101,11 +111,14 @@ class ShareViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun change(block: suspend () -> Unit) {
-        app.scope.launch {
+        scope.launch {
             try {
-                block()
+                writes.withLock { block() }
             } catch (e: Exception) {
-                state.update { it.copy(problem = "That change failed (${e.javaClass.simpleName}).") }
+                val problem = "That change failed (${e.javaClass.simpleName})."
+                state.update { it.copy(problem = problem) }
+                // The sheet may already be closed; the main screen shows this too.
+                app.message.value = problem
             }
         }
     }
@@ -151,13 +164,17 @@ class ShareActivity : ComponentActivity() {
                             Text(statusLine(it.item), style = MaterialTheme.typography.bodySmall)
                         }
                         if (state.done && saved > 0) {
+                            // Items that were already private stay so; the switch shows that and is locked.
+                            val canChange = state.results.any { it.item.privacy != Privacy.PRIVATE }
+                            val checked = state.private || !canChange
                             Row(
-                                Modifier.fillMaxWidth().toggleable(state.private, role = Role.Switch) { viewModel.setPrivate(it) },
+                                Modifier.fillMaxWidth()
+                                    .toggleable(checked, enabled = canChange, role = Role.Switch) { viewModel.setPrivate(it) },
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text("Private: never send to AI")
-                                Switch(checked = state.private, onCheckedChange = null)
+                                Switch(checked = checked, onCheckedChange = null, enabled = canChange)
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

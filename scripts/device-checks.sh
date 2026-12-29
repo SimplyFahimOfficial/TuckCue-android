@@ -30,10 +30,13 @@ status=0
 # system_server until its watchdog kills it.
 ./gradlew --no-parallel connectedDebugAndroidTest || status=1
 adb logcat -d -s TuckCueEvidence:I >> evidence.txt
-./scripts/release-smoke.sh 2>&1 | tee smoke.txt || status=1
-grep EVIDENCE smoke.txt >> evidence.txt
+./scripts/recovery-check.sh 2>&1 | tee recovery.txt || status=1
+grep EVIDENCE recovery.txt >> evidence.txt
 ./scripts/reboot-check.sh 2>&1 | tee reboot.txt || status=1
 grep EVIDENCE reboot.txt >> evidence.txt
+# Last: it moves the device clock forward, which a reboot would undo under the other checks.
+./scripts/release-smoke.sh 2>&1 | tee smoke.txt || status=1
+grep EVIDENCE smoke.txt >> evidence.txt
 grep -E "EVIDENCE|BENCH" evidence.txt
 if [ "$status" -ne 0 ]; then
     # Emulator crash buffer only; every input in these runs is synthetic.

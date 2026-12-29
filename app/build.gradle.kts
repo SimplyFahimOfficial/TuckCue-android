@@ -17,6 +17,8 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // These only make sense when a script has prepared the device for them.
+        testInstrumentationRunnerArguments["notAnnotation"] = "dev.tuckcue.app.ScriptOnly"
     }
 
     buildTypes {
@@ -61,6 +63,13 @@ android {
 
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+// The migration test builds a database from the exported schema of the previous version.
+androidComponents {
+    onVariants { variant ->
+        variant.androidTest?.sources?.assets?.addStaticSourceDirectory("schemas")
+    }
 }
 
 dependencies {

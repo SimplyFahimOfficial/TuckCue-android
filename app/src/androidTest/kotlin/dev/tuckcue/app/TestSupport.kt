@@ -52,6 +52,9 @@ suspend fun indexRows(library: TestLibrary): Int = library.db.useReaderConnectio
     connection.usePrepared("SELECT count(*) FROM search_doc") { it.step(); it.getInt(0) }
 }
 
+/** Tests that only make sense when a script has prepared the device; the normal run leaves them out. */
+annotation class ScriptOnly
+
 suspend fun eventually(timeoutMillis: Long = 15_000, condition: suspend () -> Boolean) = withTimeout(timeoutMillis) {
     while (!condition()) delay(100)
 }

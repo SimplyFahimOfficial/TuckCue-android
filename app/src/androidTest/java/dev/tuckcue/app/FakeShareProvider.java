@@ -15,7 +15,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
 /**
- * Stands in for another app: {@code content://dev.tuckcue.testshare/<ok|denied|missing>/<name>}.
+ * Stands in for another app: {@code content://dev.tuckcue.testshare/<ok|denied|missing|slow|stall>/<name>}.
  * Java on purpose. It runs in the test APK's own process, which has no Kotlin runtime.
  */
 public class FakeShareProvider extends ContentProvider {
@@ -46,6 +46,9 @@ public class FakeShareProvider extends ContentProvider {
         String behaviour = uri.getPathSegments().get(0);
         if (behaviour.equals("denied")) throw new SecurityException("synthetic denial");
         if (behaviour.equals("missing")) throw new FileNotFoundException("synthetic");
+        if (behaviour.equals("slow")) android.os.SystemClock.sleep(15_000);
+        // Long enough for a script to kill TuckCue while it is still opening this file.
+        if (behaviour.equals("stall")) android.os.SystemClock.sleep(180_000);
         File file = new File(getContext().getCacheDir(), uri.getLastPathSegment());
         try (FileOutputStream out = new FileOutputStream(file)) {
             out.write(content(uri));

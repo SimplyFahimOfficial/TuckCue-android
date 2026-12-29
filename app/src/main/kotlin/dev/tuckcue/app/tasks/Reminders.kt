@@ -79,17 +79,22 @@ class ReminderScheduler(
 
     suspend fun cancel(id: Long) = finish(id, ReminderState.CANCELLED)
 
+    /**
+     * Done and Snooze carry the due time of the alert they belong to. A button that was already used,
+     * or belongs to an earlier or cancelled alert, matches nothing and is ignored.
+     */
+    private suspend fun delivered(id: Long, delivery: Long): Reminder? =
+        dao.get(id)?.takeIf { it.deliveredAt == delivery && it.state != ReminderState.CANCELLED }
+
     /** Done on a recurring reminder dismisses this alert and keeps the series. */
-    suspend fun done(id: Long) = mutex.withLock {
-        val reminder = dao.get(id) ?: return@withLock
+    suspend fun done(id: Long, delivery: Long) = mutex.withLock {
+        val reminder = delivered(id, delivery) ?: return@withLock
         notifications.cancel(id.toInt())
         if (reminder.recurrence == Recurrence.NONE) {
             disarm(id)
-            dao.update(reminder.copy(state = ReminderState.DONE, snoozedUntil = null))
-        } else if (reminder.snoozedUntil != null) {
-            val resumed = reminder.copy(snoozedUntil = null)
-            dao.update(resumed)
-            arm(resumed)
+            save(reminder.copy(state = ReminderState.DONE, snoozedUntil = null, deliveredAt = null))
+        } else {
+            save(reminder.copy(deliveredAt = null))
         }
     }
 
@@ -97,7 +102,7 @@ class ReminderScheduler(
         val reminder = dao.get(id) ?: return@withLock
         disarm(id)
         notifications.cancel(id.toInt())
-        dao.update(reminder.copy(state = state, snoozedUntil = null))
+        save(reminder.copy(state = state, snoozedUntil = null, deliveredAt = null))
     }
 
     /** Removes alarms and visible alerts; the caller deletes the rows with their item. */
@@ -108,15 +113,16 @@ class ReminderScheduler(
         }
     }
 
-    suspend fun snooze(id: Long, minutes: Long = 10) = mutex.withLock {
-        val reminder = dao.get(id) ?: return@withLock
-        // A stale notification action must not revive a cancelled or completed reminder.
-        if (reminder.state == ReminderState.CANCELLED || reminder.state == ReminderState.DONE) return@withLock
+    suspend fun snooze(id: Long, delivery: Long, minutes: Long = 10) = mutex.withLock {
+        val reminder = delivered(id, delivery) ?: return@withLock
         notifications.cancel(id.toInt())
-        val snoozed = reminder.copy(state = ReminderState.SCHEDULED, snoozedUntil = now() + minutes * 60_000)
-        dao.update(snoozed)
+        val snoozed = reminder.copy(state = ReminderState.SCHEDULED, snoozedUntil = now() + minutes * 60_000, deliveredAt = null)
+        save(snoozed)
         arm(snoozed)
     }
+
+    private suspend fun save(r: Reminder) =
+        dao.updateSchedule(r.id, r.nextAt, r.occurrence, r.snoozedUntil, r.state, r.deliveredAt)
 
     suspend fun onAlarm(id: Long, expectedAt: Long) = mutex.withLock {
         val reminder = dao.get(id) ?: return@withLock
@@ -130,7 +136,7 @@ class ReminderScheduler(
         for (stored in dao.scheduled()) {
             // Recomputed while snoozed too: the series behind a snooze also follows the current zone.
             val reminder = stored.copy(nextAt = Schedule.instant(stored, stored.occurrence, zone()))
-            if (reminder != stored) dao.update(reminder)
+            if (reminder != stored) save(reminder)
             // Missed while the phone was off or the app was force-stopped: deliver late, once.
             if (due(reminder) <= now()) deliver(reminder) else arm(reminder)
         }
@@ -139,7 +145,8 @@ class ReminderScheduler(
     private fun due(reminder: Reminder) = reminder.snoozedUntil ?: reminder.nextAt
 
     private suspend fun deliver(reminder: Reminder) {
-        notify(reminder)
+        val delivery = due(reminder)
+        notify(reminder, delivery)
         val updated = when {
             // A snoozed alert of a recurring series: the series already points at the next time.
             reminder.snoozedUntil != null && reminder.recurrence != Recurrence.NONE && reminder.nextAt > now() ->
@@ -149,8 +156,8 @@ class ReminderScheduler(
                 val index = Schedule.nextIndex(reminder, reminder.occurrence, now(), zone())
                 reminder.copy(occurrence = index, nextAt = Schedule.instant(reminder, index, zone()), snoozedUntil = null)
             }
-        }
-        dao.update(updated)
+        }.copy(deliveredAt = delivery)
+        save(updated)
         if (updated.state == ReminderState.SCHEDULED) arm(updated) else disarm(updated.id)
     }
 
@@ -196,7 +203,7 @@ class ReminderScheduler(
         )
     }
 
-    private fun notify(reminder: Reminder) {
+    private fun notify(reminder: Reminder, delivery: Long) {
         createChannel()
         val open = PendingIntent.getActivity(
             context,
@@ -209,8 +216,9 @@ class ReminderScheduler(
             .setContentTitle(context.getString(R.string.reminder_title))
             .setContentIntent(open)
 
-        fun action(label: Int, name: String) =
-            Notification.Action.Builder(null, context.getString(label), broadcast(name, reminder.id)).build()
+        fun action(label: Int, name: String) = Notification.Action.Builder(
+            null, context.getString(label), broadcast(name, reminder.id, delivery, "/$delivery"),
+        ).build()
 
         val notification = base()
             .setContentText(reminder.text)
@@ -248,10 +256,11 @@ class ReminderReceiver : BroadcastReceiver() {
             try {
                 app.ready.await()
                 val id = intent.getLongExtra(ReminderScheduler.EXTRA_ID, -1)
+                val at = intent.getLongExtra(ReminderScheduler.EXTRA_AT, 0)
                 when (intent.action) {
-                    ReminderScheduler.ACTION_FIRE -> app.reminders.onAlarm(id, intent.getLongExtra(ReminderScheduler.EXTRA_AT, 0))
-                    ReminderScheduler.ACTION_DONE -> app.reminders.done(id)
-                    ReminderScheduler.ACTION_SNOOZE -> app.reminders.snooze(id)
+                    ReminderScheduler.ACTION_FIRE -> app.reminders.onAlarm(id, at)
+                    ReminderScheduler.ACTION_DONE -> app.reminders.done(id, at)
+                    ReminderScheduler.ACTION_SNOOZE -> app.reminders.snooze(id, at)
                     Intent.ACTION_BOOT_COMPLETED,
                     Intent.ACTION_MY_PACKAGE_REPLACED,
                     Intent.ACTION_TIME_CHANGED,
