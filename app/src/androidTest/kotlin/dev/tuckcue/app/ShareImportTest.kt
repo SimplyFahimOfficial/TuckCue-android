@@ -13,6 +13,7 @@ import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Privacy
+import dev.tuckcue.app.storage.Reminder
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -144,6 +145,21 @@ class ShareImportTest {
             assertEquals(0, repository.items.all().size)
             assertTrue(library.attachmentDir.listFiles().orEmpty().isEmpty())
             assertEquals(0, indexRows(library))
+        }
+    }
+
+    @Test
+    fun aReminderAddedToADuplicateMovesToTheKeptItem(): Unit = runBlocking {
+        TestLibrary().use { library ->
+            val repository = library.repository
+            val importer = importer(library)
+            val original = importer.saveFiles(listOf(source("same.mp4"))).single().item
+            val again = source("same.mp4") {
+                val row = repository.items.all().single { it.captureStatus == CaptureStatus.COPYING }
+                repository.reminders.insert(Reminder(itemId = row.id, text = "keep", startLocal = "2099-01-01T09:00", nextAt = 1))
+            }
+            assertTrue(importer.saveFiles(listOf(again)).single().duplicate)
+            assertEquals(original.id, repository.reminders.all().single().itemId)
         }
     }
 

@@ -96,7 +96,12 @@ class LocalAnalyzerTest {
         assertEquals(listOf(15_000_000L to "INR"), amounts("1.5 लाख रुपये"))
         assertEquals(listOf(500L to "INR"), amounts("Auto ₹5 km"))
         assertEquals(listOf(50_000L to "INR"), amounts("Total 500 INR"))
-        assertEquals("a decimal comma is not guessed", emptyList<Pair<Long, String>>(), amounts("Coffee €12,50"))
+        listOf("Coffee €12,50", "Coffee 12,50 INR", "12,50 rupees").forEach {
+            assertEquals("a decimal comma is not guessed: $it", emptyList<Pair<Long, String>>(), amounts(it))
+        }
+        assertEquals(listOf(2_000_000_000L to "INR"), amounts("Rs 2 cr"))
+        assertEquals(listOf(15_000_000L to "INR"), amounts("Flat ₹1.5L"))
+        assertEquals("a spaced l is litres, not lakh", listOf(500L to "INR"), amounts("₹5 l of milk"))
     }
 
     @Test

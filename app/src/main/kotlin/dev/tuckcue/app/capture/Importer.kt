@@ -170,6 +170,7 @@ class Importer(
     /** The file is already here. A new note or a Private choice made on this copy is not thrown away. */
     private suspend fun merge(row: Item, existing: Item): Saved {
         val placeholder = repository.items.get(row.id) ?: return deleted(row)
+        repository.reminders.forItem(row.id).forEach { repository.reminders.update(it.copy(itemId = existing.id)) }
         repository.delete(row.id)
         if (placeholder.privacy == Privacy.PRIVATE) repository.modify(existing.id) { it.copy(privacy = Privacy.PRIVATE) }
         val note = placeholder.body

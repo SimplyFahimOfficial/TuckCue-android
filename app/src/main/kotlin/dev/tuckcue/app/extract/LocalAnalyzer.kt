@@ -160,23 +160,25 @@ object LocalAnalyzer {
         "lacs" to 100_000L, "million" to 1_000_000L, "crore" to 10_000_000L, "crores" to 10_000_000L,
         "हज़ार" to 1_000L, "हजार" to 1_000L, "लाख" to 100_000L, "करोड़" to 10_000_000L,
         "হাজার" to 1_000L, "লাখ" to 100_000L, "লক্ষ" to 100_000L, "কোটি" to 10_000_000L,
+        "cr" to 10_000_000L, "l" to 100_000L,
     )
 
     // "₹1.5 lakh" is 150000, not 1.50. The lookahead keeps the k of "km" from counting.
-    private val SCALE = "(?:\\s?(${SCALES.keys.joinToString("|") { normalize(it) }})(?![\\p{L}\\p{M}]))?"
+    private val SCALE = "(\\s?(?:${(SCALES.keys - "l").joinToString("|") { normalize(it) }})|l)?(?![\\p{L}\\p{M}])"
 
     // "12,50" is a decimal comma this parser does not read, so it records nothing rather than 12.
     private const val NUMBER = "(\\d+(?:\\.\\d{1,2})?)(?![\\d]|,\\d)"
 
     private val AMOUNT = Regex(
         "(?i)(?:(₹|\\brs\\.?|\\binr|\\$|\\busd|€|\\beur|£|\\bgbp|৳|\\bbdt)\\s?$NUMBER$SCALE)" +
-            "|(?:\\b$NUMBER$SCALE\\s?(rupees?|inr\\b|रुपये|रुपए|টাকা))",
+            // Not after a comma, or the "50" of "12,50 INR" would be read on its own.
+            "|(?:\\b(?<!\\d,)$NUMBER$SCALE\\s?(rupees?|inr\\b|रुपये|रुपए|টাকা))",
     )
 
     private fun amounts(sentence: String, original: String): List<AmountHit> = AMOUNT.findAll(sentence).mapNotNull { m ->
         val symbol = m.groupValues[1].ifEmpty { m.groupValues[6] }.lowercase().trimEnd('.')
         val number = m.groupValues[2].ifEmpty { m.groupValues[4] }
-        val scale = SCALES[m.groupValues[3].ifEmpty { m.groupValues[5] }.lowercase()] ?: 1L
+        val scale = SCALES[m.groupValues[3].ifEmpty { m.groupValues[5] }.trim().lowercase()] ?: 1L
         val currency = when (symbol) {
             "$", "usd" -> "USD"
             "€", "eur" -> "EUR"

@@ -1,6 +1,7 @@
 package dev.tuckcue.app.ui
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.lifecycle.AndroidViewModel
@@ -45,7 +46,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val query = MutableStateFlow("")
     val selected = MutableStateFlow<Long?>(null)
-    val message = MutableStateFlow<String?>(null)
+    val message = app.message
     val storageError = MutableStateFlow<String?>(null)
 
     private val ready = flow {
@@ -186,6 +187,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun export(uri: Uri, passphrase: CharArray) = run {
         var staged: File? = null
+        val access = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching { app.contentResolver.takePersistableUriPermission(uri, access) }
         try {
             val unreadable = withContext(Dispatchers.IO) {
                 val file = File.createTempFile("backup", ".tcbk", app.cacheDir).also { staged = it }
@@ -204,6 +207,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             throw e
         } finally {
             staged?.delete()
+            runCatching { app.contentResolver.releasePersistableUriPermission(uri, access) }
             passphrase.fill('\u0000')
         }
     }

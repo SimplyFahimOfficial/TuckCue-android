@@ -17,12 +17,16 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 
 /** Manual dependency wiring. Fields after [ready] exist only when storage opened successfully. */
 class App : Application() {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** Outcome of the last action, held here so work that outlives its screen can still report it. */
+    val message = MutableStateFlow<String?>(null)
 
     /** Completes once storage is open, or fails with the reason it cannot be. */
     val ready = CompletableDeferred<Unit>()

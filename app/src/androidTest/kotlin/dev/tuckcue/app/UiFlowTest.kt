@@ -62,6 +62,10 @@ class UiFlowTest {
         compose.onNodeWithText("Cancel reminder").performScrollTo().performClick()
         waitFor("cancelled")
 
+        // The "Reminder set" message covers the bottom buttons until it times out.
+        compose.waitUntil(30_000) {
+            compose.onAllNodesWithText("Reminder set", substring = true).fetchSemanticsNodes().isEmpty()
+        }
         compose.onNodeWithText("Delete").performScrollTo().performClick()
         compose.onAllNodesWithText("Delete").apply { get(fetchSemanticsNodes().size - 1).performClick() }
         compose.waitUntil(30_000) {
