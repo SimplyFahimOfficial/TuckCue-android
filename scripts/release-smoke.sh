@@ -41,8 +41,10 @@ publish() { # local-path name
     adb shell content call --uri content://media --method scan_file --arg "/sdcard/Download/$2" >/dev/null 2>&1 || true
     sleep 5
     local id
-    id=$(adb shell content query --uri content://media/external/file --projection _id:_display_name |
-        grep "_display_name=$2" | sed -n 's/.*_id=\([0-9]*\).*/\1/p' | head -1)
+    # Matched by path: Android 9 leaves the display name of a document empty.
+    id=$(adb shell content query --uri content://media/external/file --projection _id:_data |
+        grep "/$2\s*$" | sed -n 's/.*_id=\([0-9]*\).*/\1/p' | head -1)
+    [ -n "$id" ] || { echo "MediaStore does not list $2" >&2; return 1; }
     echo "content://media/external/file/$id"
 }
 share_file() { # uri mime
@@ -52,8 +54,9 @@ share_file() { # uri mime
     ui wait 'Done' 90
     ui tap 'Done'
 }
-# The second title must drop out, so the check cannot pass on the unfiltered list.
-search_finds() { # word expected-title excluded-title
+# The second status line must drop out, so the check cannot pass on the unfiltered list. Status
+# lines are used because a document's title depends on what the Android release reports.
+search_finds() { # word expected-status excluded-status
     open_app
     ui wait "$3"
     ui tap 'Search'
@@ -89,7 +92,8 @@ ui tap 'Done'
 
 # A screenshot of the running app, shared back: only OCR can connect it to the word on screen.
 adb shell screencap -p /sdcard/Download/smoke.png
-share_file "$(publish '' smoke.png)" image/png
+uri=$(publish '' smoke.png)
+share_file "$uri" image/png
 
 python3 - "$work/smoke.pdf" <<'PY'
 import sys
@@ -111,11 +115,12 @@ pdf += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
 pdf += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, start)
 open(sys.argv[1], "wb").write(pdf)
 PY
-share_file "$(publish "$work/smoke.pdf" smoke.pdf)" application/pdf
+uri=$(publish "$work/smoke.pdf" smoke.pdf)
+share_file "$uri" application/pdf
 
-search_finds SMOKETEXT 'smoke\.png' 'smoke\.pdf'
+search_finds SMOKETEXT 'Image · local complete' 'Pdf · local complete'
 say "the screenshot was found by a word read from it"
-search_finds QUARTZLANTERN 'smoke\.pdf' 'smoke\.png'
+search_finds QUARTZLANTERN 'Pdf · local complete' 'Image · local complete'
 say "the PDF was found by a word read from it"
 
 # A reminder for tomorrow 09:00, the pickers' default.
@@ -130,7 +135,7 @@ say "reminder confirmed"
 open_app
 ui tap 'Backup'
 ui tap 'Export encrypted backup'
-ui form smokepass123 'Export' 'Passphrase' 'Repeat passphrase'
+ui form smokepass123 'Export' 'Passphrase' 2
 ui tap 'Save'
 ui wait 'Encrypted backup written\..*' 180
 say "encrypted backup written"
@@ -143,10 +148,10 @@ ui wait 'Nothing saved yet\.'
 ui tap 'Backup'
 ui tap 'Restore backup'
 ui tap 'tuckcue-.*\.tcbk.*' 90
-ui form smokepass123 'Restore' 'Passphrase'
+ui form smokepass123 'Restore' 'Passphrase' 1
 ui wait 'Restored 3\. 0 already present\.' 180
 say "restored 3 items into a wiped app"
-search_finds QUARTZLANTERN 'smoke\.pdf' 'smoke\.png'
+search_finds QUARTZLANTERN 'Pdf · local complete' 'Image · local complete'
 
 # Move the clock to just before the restored reminder. Needs a rootable emulator image.
 adb root >/dev/null

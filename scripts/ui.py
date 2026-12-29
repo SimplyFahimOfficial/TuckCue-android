@@ -5,7 +5,7 @@ a node's whole text or description.
 ui.py wait PATTERN [SECONDS]             until a node matches
 ui.py gone PATTERN [SECONDS]             until the screen can be read and no node matches
 ui.py tap PATTERN [SECONDS]              wait, scrolling if needed, then tap it
-ui.py form VALUE SUBMIT LABEL...         type VALUE into each labelled field, then tap SUBMIT
+ui.py form VALUE SUBMIT LABEL COUNT      type VALUE into COUNT fields starting at LABEL, then tap SUBMIT
 """
 import re
 import subprocess
@@ -71,17 +71,15 @@ def await_screen(done, description, seconds, scroll=False):
 
 def main(command, *args):
     if command == "form":
-        value, submit, *labels = args
-        # One dump before anything is focused: a blinking Compose cursor stops uiautomator dumping.
-        targets = await_screen(
-            lambda seen: (found := [find(seen, p) for p in [*labels, submit]]) and all(n is not None for n in found) and found or None,
-            f"showed the form {labels}", 60,
-        )
-        for field in targets[:-1]:
-            press(field)
+        value, submit, label, count = args
+        press(await_screen(lambda seen: find(seen, label), f"showed {label!r}", 60))
+        for _ in range(int(count)):
             shell("input", "text", value)
+            # Tab reaches the next field, and after the last one a button, which ends the cursor blink.
+            shell("input", "keyevent", "KEYCODE_TAB")
             time.sleep(1)
-        press(targets[-1])
+        # Located only now: a keyboard may have moved the dialog since it opened.
+        press(await_screen(lambda seen: find(seen, submit), f"showed {submit!r}", 60))
         return
     pattern, seconds = args[0], float(args[1]) if len(args) > 1 else 60
     if command == "wait":
