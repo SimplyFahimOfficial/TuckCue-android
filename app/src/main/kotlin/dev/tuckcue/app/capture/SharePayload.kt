@@ -14,6 +14,8 @@ data class SharePayload(
     val mime: String? = null,
     val uris: List<Uri> = emptyList(),
     val rejected: Int = 0,
+    /** The shared text was longer than [MAX_TEXT] and only its start was kept. */
+    val truncated: Boolean = false,
 ) {
     val isEmpty get() = text.isNullOrBlank() && uris.isEmpty()
 
@@ -38,9 +40,13 @@ data class SharePayload(
 
             val uris = LinkedHashSet<Uri>()
             runCatching { uris += streams(intent) }
-            runCatching {
-                val clip = intent.clipData
-                if (clip != null) for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let(uris::add)
+            // Text shares may carry a preview thumbnail in ClipData, which is not the shared content.
+            val textShare = !text.isNullOrBlank() && intent.type?.startsWith("text/") == true
+            if (uris.isEmpty() && !textShare) {
+                runCatching {
+                    val clip = intent.clipData
+                    if (clip != null) for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let(uris::add)
+                }
             }
             // content: only, and never our own providers: file: or self URIs could point at private files.
             val allowed = uris.filter {
@@ -52,6 +58,7 @@ data class SharePayload(
                 mime = intent.type,
                 uris = allowed.take(MAX_ITEMS),
                 rejected = uris.size - minOf(allowed.size, MAX_ITEMS),
+                truncated = (text?.length ?: 0) > MAX_TEXT,
             )
         }
 

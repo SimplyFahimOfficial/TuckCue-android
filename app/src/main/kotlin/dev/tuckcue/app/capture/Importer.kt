@@ -57,10 +57,7 @@ class Importer(
         // A bare link shared again with different tracking parameters is the same bookmark.
         if (kind != Kind.URL || url == null || body != url) return null
         val wanted = SharedText.comparisonUrl(url)
-        return repository.items.all().find {
-            it.kind == Kind.URL && it.captureStatus == CaptureStatus.SAVED && it.body == it.sourceUrl &&
-                SharedText.comparisonUrl(it.body) == wanted
-        }
+        return repository.items.bareLinks().find { SharedText.comparisonUrl(it.body) == wanted }
     }
 
     /** Call while the sharing activity is alive; an open descriptor outlives the URI grant. */

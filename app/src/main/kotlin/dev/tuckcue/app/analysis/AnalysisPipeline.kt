@@ -5,6 +5,7 @@ import dev.tuckcue.app.extract.LocalAnalyzer
 import dev.tuckcue.app.policy.Consent
 import dev.tuckcue.app.policy.Dispatch
 import dev.tuckcue.app.policy.Policy
+import dev.tuckcue.app.policy.UsageLedger
 import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Fact
@@ -27,6 +28,7 @@ class AnalysisPipeline(
     private val provider: AiProvider? = null,
     private val consent: () -> Consent? = { null },
     private val online: () -> Boolean = { false },
+    private val ledger: UsageLedger? = null,
 ) {
     suspend fun analyze(itemId: Long) {
         val item = repository.items.get(itemId) ?: return
@@ -49,9 +51,11 @@ class AnalysisPipeline(
             }
             return
         }
-        repository.modify(item.id) {
+        // Conditional on the revision, so an edit made meanwhile is never left marked RUNNING.
+        val started = repository.applyAnalysis(item.id, item.revision, null) {
             it.copy(analysisStatus = AnalysisStatus.RUNNING, analysisNote = if (died) RETRYING else "")
         }
+        if (!started) return
         try {
             val result = extractor.extract(item)
             val facts = facts(item.id, item.body + "\n" + result.text, referenceDate(item))
@@ -93,7 +97,7 @@ class AnalysisPipeline(
             repository.applyAnalysis(item.id, item.revision, null) { it.copy(analysisStatus = status, analysisNote = note) }
         }
 
-        when (Policy.decide(item, provider.id, consent(), online(), provider.paused, withinBudget = true)) {
+        when (Policy.decide(item, provider.id, consent(), online(), provider.paused, withinBudget = ledger?.canSpend(ESTIMATED_TOKENS) ?: true)) {
             Dispatch.BLOCKED_PRIVATE -> return
             Dispatch.NEEDS_CONSENT -> return status(AnalysisStatus.AWAITING_CONSENT, "Waiting for your approval.")
             Dispatch.WAIT_OFFLINE -> return status(AnalysisStatus.QUEUED, "Waiting for a connection.")
@@ -101,7 +105,10 @@ class AnalysisPipeline(
             Dispatch.PAUSED -> return status(AnalysisStatus.QUEUED, "Provider paused. Check the key.")
             Dispatch.SEND -> Unit
         }
-        when (val outcome = provider.extract(source)) {
+        val outcome = provider.extract(source)
+        // Tokens are spent whether or not the result is still wanted.
+        if (outcome is AiOutcome.Success) ledger?.record(outcome.usage.inputTokens + outcome.usage.outputTokens)
+        when (outcome) {
             is AiOutcome.Success -> repository.applyAnalysis(item.id, item.revision, null) { current ->
                 // Privacy may have changed while the request was in flight.
                 if (current.privacy != item.privacy) {
@@ -143,6 +150,7 @@ class AnalysisPipeline(
 
     companion object {
         private const val MAX_SEGMENT = 12_000
+        private const val ESTIMATED_TOKENS = 2_500L
         const val RETRYING = "Retrying."
 
         fun placeholderTitle(kind: Kind) = kind.name.lowercase().replaceFirstChar { it.uppercase() }

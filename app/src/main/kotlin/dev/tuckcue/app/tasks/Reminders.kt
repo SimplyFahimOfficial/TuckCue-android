@@ -128,11 +128,9 @@ class ReminderScheduler(
     /** Run after boot, app update, clock or zone change, permission change, restore and app start. */
     suspend fun reconcile() = mutex.withLock {
         for (stored in dao.scheduled()) {
-            var reminder = stored
-            if (reminder.snoozedUntil == null) {
-                reminder = reminder.copy(nextAt = Schedule.instant(reminder, reminder.occurrence, zone()))
-                if (reminder != stored) dao.update(reminder)
-            }
+            // Recomputed while snoozed too: the series behind a snooze also follows the current zone.
+            val reminder = stored.copy(nextAt = Schedule.instant(stored, stored.occurrence, zone()))
+            if (reminder != stored) dao.update(reminder)
             // Missed while the phone was off or the app was force-stopped: deliver late, once.
             if (due(reminder) <= now()) deliver(reminder) else arm(reminder)
         }
@@ -153,33 +151,38 @@ class ReminderScheduler(
             }
         }
         dao.update(updated)
-        if (updated.state == ReminderState.SCHEDULED) arm(updated)
+        if (updated.state == ReminderState.SCHEDULED) arm(updated) else disarm(updated.id)
     }
 
     private fun arm(reminder: Reminder) {
-        val operation = alarmIntent(reminder.id, due(reminder))
+        val at = due(reminder)
+        val operation = broadcast(ACTION_FIRE, reminder.id, at)
+        val fallback = broadcast(ACTION_FIRE, reminder.id, at, FALLBACK)
         if (canUseExactAlarms()) {
             try {
-                alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due(reminder), operation)
+                alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, operation)
+                // Revoking exact-alarm access silently cancels exact alarms. This inexact copy
+                // survives it, and is ignored as stale when the exact one has already delivered.
+                alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at + FALLBACK_DELAY, fallback)
                 return
             } catch (_: SecurityException) {
                 // Permission revoked between the check and the call.
             }
         }
-        alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due(reminder), operation)
+        alarms.cancel(fallback)
+        alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, operation)
     }
 
     private fun disarm(id: Long) {
-        alarms.cancel(alarmIntent(id, 0))
+        alarms.cancel(broadcast(ACTION_FIRE, id))
+        alarms.cancel(broadcast(ACTION_FIRE, id, slot = FALLBACK))
     }
 
-    private fun alarmIntent(id: Long, at: Long): PendingIntent = broadcast(ACTION_FIRE, id, at)
-
-    private fun broadcast(action: String, id: Long, at: Long = 0): PendingIntent = PendingIntent.getBroadcast(
+    private fun broadcast(action: String, id: Long, at: Long = 0, slot: String = ""): PendingIntent = PendingIntent.getBroadcast(
         context,
         0,
         // The data URI makes each reminder's PendingIntent distinct; extras alone would not.
-        Intent(context, ReminderReceiver::class.java).setAction(action).setData(Uri.parse("tuckcue://reminder/$id"))
+        Intent(context, ReminderReceiver::class.java).setAction(action).setData(Uri.parse("tuckcue://reminder/$id$slot"))
             .putExtra(EXTRA_ID, id).putExtra(EXTRA_AT, at),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
@@ -228,6 +231,8 @@ class ReminderScheduler(
         const val ACTION_SNOOZE = "dev.tuckcue.app.SNOOZE"
         const val EXTRA_ID = "id"
         const val EXTRA_AT = "at"
+        private const val FALLBACK = "/fallback"
+        private const val FALLBACK_DELAY = 10 * 60_000L
     }
 }
 

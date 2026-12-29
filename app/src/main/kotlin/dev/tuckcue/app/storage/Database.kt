@@ -133,6 +133,13 @@ interface ItemDao {
     @Query("SELECT * FROM items ORDER BY createdAt DESC, id DESC LIMIT 200")
     fun observeRecent(): Flow<List<Item>>
 
+    @Query("SELECT id FROM items WHERE captureStatus = 'SAVED' ORDER BY id")
+    suspend fun savedIds(): List<Long>
+
+    /** Links saved without any note; used to spot the same link with new tracking parameters. */
+    @Query("SELECT * FROM items WHERE kind = 'URL' AND captureStatus = 'SAVED' AND body = sourceUrl")
+    suspend fun bareLinks(): List<Item>
+
     @Query("SELECT * FROM items ORDER BY id")
     suspend fun all(): List<Item>
 
@@ -148,7 +155,10 @@ interface ItemDao {
     @Query("SELECT * FROM items WHERE captureStatus = 'COPYING' AND createdAt < :before")
     suspend fun interrupted(before: Long): List<Item>
 
-    @Query("SELECT id FROM items WHERE captureStatus = 'SAVED' AND (analyzedRevision < revision OR analysisStatus = 'RUNNING')")
+    @Query(
+        "SELECT id FROM items WHERE captureStatus = 'SAVED' AND (analyzedRevision < revision OR analysisStatus = 'RUNNING' " +
+            "OR (analysisStatus = 'QUEUED' AND aiRevision < revision))",
+    )
     suspend fun needingAnalysis(): List<Long>
 
     @Query("DELETE FROM items WHERE id = :id")

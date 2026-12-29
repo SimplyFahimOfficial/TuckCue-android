@@ -3,6 +3,7 @@ package dev.tuckcue.app.capture
 import android.app.Application
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
@@ -29,7 +30,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tuckcue.app.App
 import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Privacy
-import dev.tuckcue.app.storage.defaultPrivacy
 import dev.tuckcue.app.ui.TuckCueTheme
 import dev.tuckcue.app.ui.statusLine
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +41,8 @@ data class ShareState(
     val results: List<Saved> = emptyList(),
     val done: Boolean = false,
     val private: Boolean = false,
+    /** Every stream is open, so closing the sheet can no longer lose access to a file. */
+    val opened: Boolean = false,
     val problem: String? = null,
 )
 
@@ -66,11 +68,14 @@ class ShareViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     // Open every stream before the first copy, while the grant is certainly alive.
                     val sources = app.importer.open(payload.uris, payload.mime)
+                    state.update { it.copy(opened = true) }
                     for (source in sources) add(app.importer.saveFile(source, payload.text ?: payload.subject))
                 }
-                state.update {
-                    it.copy(done = true, problem = payload.rejected.takeIf { n -> n > 0 }?.let { n -> "$n item(s) were refused." })
-                }
+                val problems = listOfNotNull(
+                    payload.rejected.takeIf { it > 0 }?.let { "$it item(s) were refused." },
+                    "Only the first ${SharePayload.MAX_TEXT} characters of the text were kept.".takeIf { payload.truncated },
+                )
+                state.update { it.copy(done = true, problem = problems.joinToString(" ").ifEmpty { null }) }
             } catch (e: Exception) {
                 state.update { it.copy(done = true, problem = "Not saved (${e.javaClass.simpleName}). Try sharing again.") }
             }
@@ -79,21 +84,28 @@ class ShareViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun add(saved: Saved) = state.update { it.copy(results = it.results + saved) }
 
+    /** Applies to duplicates too; switching off restores what each item had when this sheet opened. */
     fun setPrivate(private: Boolean) {
         state.update { it.copy(private = private) }
-        app.scope.launch {
-            state.value.results.filterNot { it.duplicate }.forEach { saved ->
-                app.repository.modify(saved.item.id) {
-                    it.copy(privacy = if (private) Privacy.PRIVATE else defaultPrivacy(it.kind))
-                }
+        change {
+            state.value.results.forEach { saved ->
+                app.repository.modify(saved.item.id) { it.copy(privacy = if (private) Privacy.PRIVATE else saved.item.privacy) }
             }
         }
     }
 
     /** Removes what this share created; earlier duplicates stay. */
-    fun undo() {
+    fun undo() = change {
+        state.value.results.filterNot { it.duplicate }.forEach { app.repository.delete(it.item.id) }
+    }
+
+    private fun change(block: suspend () -> Unit) {
         app.scope.launch {
-            state.value.results.filterNot { it.duplicate }.forEach { app.repository.delete(it.item.id) }
+            try {
+                block()
+            } catch (e: Exception) {
+                state.update { it.copy(problem = "That change failed (${e.javaClass.simpleName}).") }
+            }
         }
     }
 }
@@ -104,9 +116,12 @@ class ShareActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         viewModel.start(SharePayload.from(this, intent))
+        // Closing the activity ends the URI grant, so it stays until every file is open.
+        setFinishOnTouchOutside(false)
         setContent {
             TuckCueTheme {
                 val state by viewModel.state.collectAsStateWithLifecycle()
+                BackHandler(enabled = !state.opened && !state.done) {}
                 Surface(shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
                     Column(
                         Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()).padding(20.dp),
@@ -142,7 +157,9 @@ class ShareActivity : ComponentActivity() {
                             if (state.done && state.results.any { !it.duplicate }) {
                                 TextButton(onClick = { viewModel.undo(); finish() }) { Text("Undo") }
                             }
-                            TextButton(onClick = { finish() }) { Text(if (state.done) "Done" else "Hide") }
+                            TextButton(enabled = state.opened || state.done, onClick = { finish() }) {
+                                Text(if (state.done) "Done" else "Hide")
+                            }
                         }
                     }
                 }

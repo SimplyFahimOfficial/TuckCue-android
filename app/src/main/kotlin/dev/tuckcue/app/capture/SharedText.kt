@@ -5,7 +5,9 @@ import java.net.URI
 /** Pure helpers for shared text. A URL is only ever a bookmark here; nothing is fetched. */
 object SharedText {
     private val URL = Regex("(?i)\\bhttps?://[^\\s<>\"']+")
-    private val TRACKING = Regex("(?i)utm_.*|igsh|igshid|fbclid|gclid|si|mc_cid|mc_eid|ref_src")
+    private val TRACKING = Regex("(?i)utm_.*|igsh|igshid|fbclid|gclid|mc_cid|mc_eid|ref_src")
+    // `si` is a share tracker on these hosts only; elsewhere it may select content.
+    private val SI_HOSTS = Regex("(?i)(.*\\.)?(youtu\\.be|youtube\\.com|spotify\\.com)")
 
     fun urls(text: String): List<String> = URL.findAll(text)
         .map { match ->
@@ -21,7 +23,11 @@ object SharedText {
     /** For duplicate detection only. The original URL is stored and never rewritten. */
     fun comparisonUrl(url: String): String = runCatching {
         val uri = URI(url)
-        val query = uri.rawQuery?.split('&')?.filterNot { TRACKING.matches(it.substringBefore('=')) }?.joinToString("&")
+        val dropSi = SI_HOSTS.matches(uri.host.orEmpty())
+        val query = uri.rawQuery?.split('&')?.filterNot {
+            val name = it.substringBefore('=')
+            TRACKING.matches(name) || (dropSi && name == "si")
+        }?.joinToString("&")
         buildString {
             append(uri.scheme.lowercase()).append("://").append(uri.rawAuthority.lowercase())
             append(uri.rawPath.orEmpty().trimEnd('/'))

@@ -52,6 +52,7 @@ class SharedTextTest {
         )
         assertEquals("https://example.org/w?v=1#t", SharedText.comparisonUrl("https://example.org/w?v=1&fbclid=z#t"))
         assertEquals("not a url", SharedText.comparisonUrl("not a url"))
+        assertEquals("https://example.org/v?si=2", SharedText.comparisonUrl("https://example.org/v?si=2"))
     }
 
     @Test

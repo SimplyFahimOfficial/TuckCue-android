@@ -109,6 +109,17 @@ class ShareImportTest {
         val many = ArrayList((0 until 80).map { uri("ok/$it.png") })
         val capped = parse(Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, many))
         assertEquals(50 to 30, capped.uris.size to capped.rejected)
+
+        // A link shared with a preview thumbnail stays a link.
+        val withPreview = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "https://example.org")
+        withPreview.clipData = android.content.ClipData.newRawUri(null, uri("ok/thumbnail.png"))
+        assertTrue(parse(withPreview).uris.isEmpty())
+        val clipOnly = Intent(Intent.ACTION_SEND).setType("image/png")
+        clipOnly.clipData = android.content.ClipData.newRawUri(null, uri("ok/clip.png"))
+        assertEquals(1, parse(clipOnly).uris.size)
+
+        val long = parse(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "a".repeat(100_001)))
+        assertEquals(100_000 to true, long.text!!.length to long.truncated)
     }
 
     @Test

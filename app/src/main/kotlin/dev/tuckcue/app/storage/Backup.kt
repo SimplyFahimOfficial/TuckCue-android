@@ -1,10 +1,14 @@
 package dev.tuckcue.app.storage
 
 import androidx.room3.withWriteTransaction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.InputStream
@@ -20,135 +24,158 @@ class BackupException(message: String, cause: Throwable? = null) : Exception(mes
 
 data class RestoreReport(val added: Int, val alreadyPresent: Int)
 
-@Serializable
-private data class BackupData(val version: Int, val items: List<Item>, val reminders: List<Reminder>)
-
 /**
- * Portable archive: header, then a Tink streaming-AEAD ciphertext of a ZIP. The key comes from the
- * passphrase (PBKDF2-HMAC-SHA256), never from the phone's Keystore. The header is authenticated.
+ * Portable archive: header, then a Tink streaming-AEAD ciphertext of a ZIP holding the version, one
+ * entry per item followed by its file, and the reminders. Items are streamed one at a time, so the
+ * archive size is not bounded by memory. The key comes from the passphrase (PBKDF2-HMAC-SHA256),
+ * never from the phone's Keystore. The header is authenticated.
  */
 class Backup(private val repository: Repository, private val iterations: Int = 600_000) {
 
-    suspend fun export(output: OutputStream, passphrase: CharArray) = withContext(Dispatchers.IO) {
+    /** Returns how many items had a file that could not be read; they are exported without it. */
+    suspend fun export(output: OutputStream, passphrase: CharArray): Int = withContext(Dispatchers.IO) {
         if (passphrase.size < MIN_PASSPHRASE) throw BackupException("Use at least $MIN_PASSPHRASE characters.")
-        val (items, reminders) = repository.db.withWriteTransaction {
-            val saved = repository.items.all().filter { it.captureStatus == CaptureStatus.SAVED }
-            val ids = saved.map { it.id }.toSet()
-            saved to repository.reminders.all().filter { it.itemId in ids }
+        val (ids, reminders) = repository.db.withWriteTransaction {
+            repository.items.savedIds() to repository.reminders.all()
         }
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val header = header(salt, iterations)
         output.write(header)
+        var unreadable = 0
+        val written = mutableSetOf<Long>()
         ZipOutputStream(streamingAead(key(passphrase, salt, iterations)).newEncryptingStream(output, header)).use { zip ->
-            zip.putNextEntry(ZipEntry(DATA))
-            zip.write(Json.encodeToString(BackupData.serializer(), BackupData(VERSION, items, reminders)).toByteArray())
-            zip.closeEntry()
-            for (name in items.mapNotNull { it.attachment }.distinct()) {
-                zip.putNextEntry(ZipEntry(FILES + name))
-                repository.attachments.read(name).use { it.copyTo(zip) }
-                zip.closeEntry()
+            zip.put(MANIFEST, Int.serializer(), VERSION)
+            for (id in ids) {
+                var item = repository.items.get(id) ?: continue
+                // Checked first: a read failing halfway through an entry would spoil the archive.
+                if (item.attachment != null && !readable(item.attachment!!)) {
+                    if (repository.items.get(id) == null) continue
+                    unreadable++
+                    item = item.copy(
+                        attachment = null,
+                        captureStatus = CaptureStatus.FAILED,
+                        analysisNote = "The file could not be read when this backup was made.",
+                    )
+                }
+                zip.put("$ITEM$id", Item.serializer(), item)
+                item.attachment?.let { name ->
+                    zip.putNextEntry(ZipEntry(FILES + name))
+                    repository.attachments.read(name).use { it.copyTo(zip) }
+                    zip.closeEntry()
+                }
+                written += id
             }
+            zip.put(REMINDERS, ListSerializer(Reminder.serializer()), reminders.filter { it.itemId in written })
         }
+        unreadable
+    }
+
+    private fun readable(name: String): Boolean = try {
+        repository.attachments.read(name).use { input ->
+            val sink = ByteArray(1 shl 16)
+            while (input.read(sink) != -1) Unit
+        }
+        true
+    } catch (_: Exception) {
+        false
     }
 
     /**
-     * Files are re-encrypted into a staging set while the archive is authenticated; rows are committed
-     * in one transaction only after the last byte verifies. Existing items are never overwritten.
+     * Everything happens in one transaction that commits only after the last byte has been
+     * authenticated. Existing items are never overwritten.
      */
     suspend fun restore(input: InputStream, passphrase: CharArray): RestoreReport = withContext(Dispatchers.IO) {
-        val staged = mutableMapOf<String, StoredFile>()
+        val staged = mutableListOf<String>()
         var committed = false
         try {
-            val data = read(input, passphrase, staged)
-            val report = commit(data, staged)
+            val header = ByteArray(HEADER_BYTES)
+            DataInputStream(input).readFully(header)
+            val view = DataInputStream(header.inputStream())
+            val magic = ByteArray(MAGIC.size).also(view::readFully)
+            if (!magic.contentEquals(MAGIC)) throw BackupException("This is not a TuckCue backup.")
+            val salt = ByteArray(16).also(view::readFully)
+            val rounds = view.readInt()
+            // Bounded so a crafted file cannot stall the app.
+            if (rounds !in 1..5_000_000) throw BackupException("Unsupported backup settings.")
+            val plain = streamingAead(key(passphrase, salt, rounds)).newDecryptingStream(input, header)
+            val report = repository.db.withWriteTransaction { apply(plain, staged) }
             committed = true
             report
         } catch (e: BackupException) {
             throw e
-        } catch (e: kotlinx.coroutines.CancellationException) {
+        } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             throw BackupException("Wrong passphrase or damaged backup. Nothing was changed.", e)
         } finally {
-            if (!committed) staged.values.forEach { repository.attachments.delete(it.name) }
+            if (!committed) staged.forEach(repository.attachments::delete)
         }
     }
 
-    private fun read(input: InputStream, passphrase: CharArray, staged: MutableMap<String, StoredFile>): BackupData {
-        val header = ByteArray(HEADER_BYTES)
-        DataInputStream(input).readFully(header)
-        val view = DataInputStream(header.inputStream())
-        val magic = ByteArray(MAGIC.size).also(view::readFully)
-        if (!magic.contentEquals(MAGIC)) throw BackupException("This is not a TuckCue backup.")
-        val salt = ByteArray(16).also(view::readFully)
-        val rounds = view.readInt()
-        // Bounded so a crafted file cannot stall the app.
-        if (rounds !in 1..5_000_000) throw BackupException("Unsupported backup settings.")
-        val plain = streamingAead(key(passphrase, salt, rounds)).newDecryptingStream(input, header)
-
+    private suspend fun apply(plain: InputStream, staged: MutableList<String>): RestoreReport {
         val zip = ZipInputStream(plain)
-        if (zip.nextEntry?.name != DATA) throw BackupException("Backup has no data index.")
-        val json = zip.readAtMost(MAX_DATA_BYTES).decodeToString()
-        val data = Json.decodeFromString(BackupData.serializer(), json)
-        if (data.version != VERSION) throw BackupException("Backup version ${data.version} is not supported.")
+        if (zip.nextEntry?.name != MANIFEST) throw BackupException("Backup has no version entry.")
+        val version = zip.decode(Int.serializer())
+        if (version != VERSION) throw BackupException("Backup version $version is not supported.")
 
-        val expected = data.items.mapNotNull { item -> item.attachment?.let { it to item } }.toMap()
-        while (true) {
-            val entry = zip.nextEntry ?: break
-            val item = expected[entry.name.removePrefix(FILES)] ?: throw BackupException("Backup has an unexpected file.")
-            val stored = repository.attachments.write(zip)
-            staged[item.attachment!!] = stored
-            if (stored.sha256 != item.sha256) throw BackupException("A file in the backup is damaged.")
+        var added = 0
+        var present = 0
+        val ids = mutableMapOf<Long, Long>()
+        var entry = zip.nextEntry
+        while (entry != null && entry.name.startsWith(ITEM)) {
+            var item = zip.decode(Item.serializer())
+            val exists = repository.items.byUuid(item.uuid) != null
+            item.attachment?.let { name ->
+                if (zip.nextEntry?.name != FILES + name) throw BackupException("Backup is missing files.")
+                if (!exists) {
+                    val stored = repository.attachments.write(zip)
+                    staged += stored.name
+                    if (stored.sha256 != item.sha256) throw BackupException("A file in the backup is damaged.")
+                    item = item.copy(attachment = stored.name)
+                }
+            }
+            if (exists) {
+                present++
+            } else {
+                ids[item.id] = repository.insert(item.copy(id = 0, analyzedRevision = 0)).id
+                added++
+            }
+            entry = zip.nextEntry
+        }
+        if (entry?.name != REMINDERS) throw BackupException("Backup is incomplete.")
+        for (reminder in zip.decode(ListSerializer(Reminder.serializer()))) {
+            val itemId = ids[reminder.itemId] ?: continue
+            // A one-off reminder that is already past must not ring again after a restore.
+            val past = reminder.recurrence == Recurrence.NONE && reminder.state == ReminderState.SCHEDULED &&
+                (reminder.snoozedUntil ?: reminder.nextAt) <= System.currentTimeMillis()
+            val state = if (past) ReminderState.FIRED else reminder.state
+            repository.reminders.insert(reminder.copy(id = 0, itemId = itemId, state = state))
         }
         // The ZIP reader stops early; draining verifies the final segment and detects truncation.
         val sink = ByteArray(8192)
         while (plain.read(sink) != -1) Unit
-        if (!staged.keys.containsAll(expected.keys)) throw BackupException("Backup is missing files.")
-        return data
-    }
-
-    private suspend fun commit(data: BackupData, staged: MutableMap<String, StoredFile>): RestoreReport {
-        var added = 0
-        var present = 0
-        val unused = mutableListOf<String>()
-        repository.db.withWriteTransaction {
-            val ids = mutableMapOf<Long, Long>()
-            for (item in data.items) {
-                val existing = repository.items.byUuid(item.uuid)
-                if (existing != null) {
-                    present++
-                    item.attachment?.let { old -> staged[old]?.let { unused += it.name } }
-                    continue
-                }
-                val copy = item.copy(id = 0, attachment = item.attachment?.let { staged.getValue(it).name }, analyzedRevision = 0)
-                ids[item.id] = repository.insert(copy).id
-                added++
-            }
-            for (reminder in data.reminders) {
-                val itemId = ids[reminder.itemId] ?: continue
-                // A one-off reminder that is already past must not ring again after a restore.
-                val past = reminder.recurrence == Recurrence.NONE && reminder.state == ReminderState.SCHEDULED &&
-                    (reminder.snoozedUntil ?: reminder.nextAt) <= System.currentTimeMillis()
-                val state = if (past) ReminderState.FIRED else reminder.state
-                repository.reminders.insert(reminder.copy(id = 0, itemId = itemId, state = state))
-            }
-        }
-        unused.forEach(repository.attachments::delete)
         return RestoreReport(added, present)
     }
 
-    private fun InputStream.readAtMost(limit: Int): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
+    private fun <T> ZipOutputStream.put(name: String, serializer: KSerializer<T>, value: T) {
+        putNextEntry(ZipEntry(name))
+        write(Json.encodeToString(serializer, value).toByteArray())
+        closeEntry()
+    }
+
+    private fun <T> InputStream.decode(serializer: KSerializer<T>): T {
+        val out = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
         while (true) {
             val count = read(buffer)
-            if (count < 0) return out.toByteArray()
-            if (out.size() + count > limit) throw BackupException("Backup index is too large.")
+            if (count < 0) break
+            if (out.size() + count > MAX_ENTRY_BYTES) throw BackupException("A backup record is too large.")
             out.write(buffer, 0, count)
         }
+        return Json.decodeFromString(serializer, out.toByteArray().decodeToString())
     }
 
-    private fun header(salt: ByteArray, rounds: Int): ByteArray = java.io.ByteArrayOutputStream().also { bytes ->
+    private fun header(salt: ByteArray, rounds: Int): ByteArray = ByteArrayOutputStream().also { bytes ->
         DataOutputStream(bytes).apply {
             write(MAGIC)
             write(salt)
@@ -168,9 +195,11 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
     companion object {
         const val MIN_PASSPHRASE = 10
         private const val VERSION = 1
-        private const val DATA = "data.json"
+        private const val MANIFEST = "version.json"
+        private const val ITEM = "item/"
         private const val FILES = "files/"
-        private const val MAX_DATA_BYTES = 100 shl 20
+        private const val REMINDERS = "reminders.json"
+        private const val MAX_ENTRY_BYTES = 20 shl 20
         private val MAGIC = "TCBK1".toByteArray()
         private val HEADER_BYTES = MAGIC.size + 16 + 4
     }

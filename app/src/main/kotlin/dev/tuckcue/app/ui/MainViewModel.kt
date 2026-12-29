@@ -2,12 +2,14 @@ package dev.tuckcue.app.ui
 
 import android.app.Application
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.tuckcue.app.App
 import dev.tuckcue.app.analysis.AnalysisWorker
 import dev.tuckcue.app.extract.ActionHit
 import dev.tuckcue.app.extract.LocalAnalyzer
+import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Privacy
@@ -27,6 +29,8 @@ import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -129,7 +133,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun retryAnalysis(id: Long) = run {
-        app.repository.modify(id) { it.copy(analyzedRevision = 0) }
+        app.repository.modify(id) {
+            it.copy(analyzedRevision = 0, analysisStatus = AnalysisStatus.PENDING, analysisNote = "")
+        }
         AnalysisWorker.enqueue(app, id)
     }
 
@@ -151,12 +157,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelReminder(id: Long) = run { app.reminders.cancel(id) }
 
+    /**
+     * The archive is built in app-private cache first, so a failed export never replaces an older
+     * backup with a broken one. The staged file is already encrypted.
+     */
     fun export(uri: Uri, passphrase: CharArray) = run {
+        val staged = File(app.cacheDir, "backup-staged.tcbk")
         try {
-            val output = app.contentResolver.openOutputStream(uri, "wt") ?: error("No output")
-            output.use { app.backup.export(it, passphrase) }
-            message.value = "Encrypted backup written."
+            val unreadable = withContext(Dispatchers.IO) {
+                val count = staged.outputStream().use { app.backup.export(it, passphrase) }
+                val output = app.contentResolver.openOutputStream(uri, "wt") ?: error("No output")
+                output.use { out -> staged.inputStream().use { it.copyTo(out) } }
+                count
+            }
+            message.value = if (unreadable == 0) {
+                "Encrypted backup written."
+            } else {
+                "Backup written, but $unreadable file(s) could not be read and are not in it."
+            }
+        } catch (e: Exception) {
+            // Remove the document only if it is still empty, never an earlier backup.
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val empty = app.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize == 0L } == true
+                    if (empty) DocumentsContract.deleteDocument(app.contentResolver, uri)
+                }
+            }
+            throw e
         } finally {
+            staged.delete()
             passphrase.fill('\u0000')
         }
     }

@@ -8,6 +8,7 @@ import android.os.ProxyFileDescriptorCallback
 import android.os.storage.StorageManager
 import com.google.crypto.tink.subtle.AesGcmHkdfStreaming
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
@@ -47,6 +48,8 @@ class AttachmentStore(private val context: Context, private val vault: Vault) {
                     out.write(buffer, 0, read)
                 }
             }
+            // On disk before the rename, so a power cut cannot leave a row pointing at a partial file.
+            FileOutputStream(part, true).use { it.fd.sync() }
             if (!part.renameTo(File(dir, name))) throw IOException("Could not finish the copy")
         } finally {
             part.delete()

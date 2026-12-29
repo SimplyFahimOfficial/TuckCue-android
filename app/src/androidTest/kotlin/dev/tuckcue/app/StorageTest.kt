@@ -22,6 +22,7 @@ import dev.tuckcue.app.analysis.Segment
 import dev.tuckcue.app.extract.ContentExtractor
 import dev.tuckcue.app.extract.Ocr
 import dev.tuckcue.app.policy.Consent
+import dev.tuckcue.app.policy.UsageLedger
 import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.storage.Backup
 import dev.tuckcue.app.storage.BackupException
@@ -302,6 +303,50 @@ class StorageTest {
             assertEquals(1, clean.repository.items.all().size)
             assertEquals(1, clean.attachmentDir.listFiles()!!.size)
         }
+    }
+
+    @Test
+    fun oneUnreadableFileDoesNotBlockTheBackup(): Unit = runBlocking {
+        val good = repository.attachments.write("good".byteInputStream())
+        repository.insert(item("fine", kind = Kind.FILE).copy(attachment = good.name, sha256 = good.sha256))
+        repository.insert(item("lost", kind = Kind.FILE).copy(attachment = "no-such-file", sha256 = "0"))
+        val passphrase = "synthetic passphrase".toCharArray()
+        val archive = ByteArrayOutputStream()
+        assertEquals(1, Backup(repository, iterations = 10_000).export(archive, passphrase))
+        TestLibrary().use { clean ->
+            assertEquals(2, Backup(clean.repository).restore(archive.toByteArray().inputStream(), passphrase).added)
+            val restored = clean.repository.items.all().associateBy { it.body }
+            assertEquals(null, restored.getValue("lost").attachment)
+            assertEquals("good", clean.repository.attachments.read(restored.getValue("fine").attachment!!).use { it.readBytes() }.decodeToString())
+        }
+    }
+
+    @Test
+    fun anEditClearsTheCrashMarker(): Unit = runBlocking {
+        val saved = repository.insert(item("first"))
+        repository.modify(saved.id) { it.copy(analysisStatus = AnalysisStatus.RUNNING, analysisNote = AnalysisPipeline.RETRYING) }
+        repository.edit(saved.id, 1) { it.copy(body = "second") }
+        pipeline().analyze(saved.id)
+        assertEquals(AnalysisStatus.LOCAL_COMPLETE, repository.items.get(saved.id)!!.analysisStatus)
+    }
+
+    @Test
+    fun anOfflineRequestStaysQueuedAndRunsLater(): Unit = runBlocking {
+        val saved = repository.insert(item("public article").copy(privacy = Privacy.PUBLIC))
+        val provider = FakeProvider()
+        var online = false
+        val ledger = UsageLedger(dailyLimit = 1_000_000)
+        val pipeline = AnalysisPipeline(
+            repository, ContentExtractor(repository.attachments, Ocr(targetContext)), provider,
+            { Consent("fake", standingForPublic = true) }, { online }, ledger,
+        )
+        pipeline.analyze(saved.id)
+        assertEquals(AnalysisStatus.QUEUED, repository.items.get(saved.id)!!.analysisStatus)
+        assertTrue(saved.id in repository.items.needingAnalysis())
+        online = true
+        pipeline.analyze(saved.id)
+        assertEquals(AnalysisStatus.AI_COMPLETE, repository.items.get(saved.id)!!.analysisStatus)
+        assertEquals(999_998, ledger.remaining())
     }
 
     @Test

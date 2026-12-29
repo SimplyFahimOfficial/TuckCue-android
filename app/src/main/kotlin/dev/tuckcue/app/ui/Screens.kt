@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -51,6 +52,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -98,14 +100,16 @@ fun TuckCueScreen(viewModel: MainViewModel) {
     val message by viewModel.message.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var menu by remember { mutableStateOf(false) }
-    // The chosen document and direction, until a passphrase is entered.
-    var backup by remember { mutableStateOf<Pair<Uri, Boolean>?>(null) }
+    // Export asks for the passphrase before creating a file; restore asks after picking one.
+    var exporting by remember { mutableStateOf(false) }
+    var exportPassphrase by remember { mutableStateOf<CharArray?>(null) }
+    var restoreFrom by remember { mutableStateOf<Uri?>(null) }
     val createBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
-        if (it != null) backup = it to true
+        val passphrase = exportPassphrase
+        exportPassphrase = null
+        if (it != null && passphrase != null) viewModel.export(it, passphrase)
     }
-    val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
-        if (it != null) backup = it to false
-    }
+    val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { restoreFrom = it }
 
     LaunchedEffect(message) {
         message?.let {
@@ -129,7 +133,7 @@ fun TuckCueScreen(viewModel: MainViewModel) {
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(
                                 text = { Text("Export encrypted backup") },
-                                onClick = { menu = false; createBackup.launch("tuckcue-${LocalDate.now()}.tcbk") },
+                                onClick = { menu = false; exporting = true },
                             )
                             DropdownMenuItem(
                                 text = { Text("Restore backup") },
@@ -150,10 +154,17 @@ fun TuckCueScreen(viewModel: MainViewModel) {
         }
     }
 
-    backup?.let { (uri, exporting) ->
-        PassphraseDialog(exporting, onDismiss = { backup = null }) { passphrase ->
-            if (exporting) viewModel.export(uri, passphrase) else viewModel.restore(uri, passphrase)
-            backup = null
+    if (exporting) {
+        PassphraseDialog(exporting = true, onDismiss = { exporting = false }) { passphrase ->
+            exporting = false
+            exportPassphrase = passphrase
+            createBackup.launch("tuckcue-${LocalDate.now()}.tcbk")
+        }
+    }
+    restoreFrom?.let { uri ->
+        PassphraseDialog(exporting = false, onDismiss = { restoreFrom = null }) { passphrase ->
+            viewModel.restore(uri, passphrase)
+            restoreFrom = null
         }
     }
 }
@@ -161,24 +172,32 @@ fun TuckCueScreen(viewModel: MainViewModel) {
 @Composable
 private fun PassphraseDialog(exporting: Boolean, onDismiss: () -> Unit, onConfirm: (CharArray) -> Unit) {
     var passphrase by remember { mutableStateOf("") }
+    var repeated by remember { mutableStateOf("") }
+
+    @Composable
+    fun field(value: String, label: String, onChange: (String) -> Unit) = OutlinedTextField(
+        value,
+        onChange,
+        label = { Text(label) },
+        singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        // Password input keeps the keyboard from learning or suggesting it.
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+    )
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (exporting) "Protect this backup" else "Unlock backup") },
         text = {
             Column {
                 if (exporting) Text("A forgotten passphrase cannot be recovered. At least ${Backup.MIN_PASSPHRASE} characters.")
-                OutlinedTextField(
-                    passphrase,
-                    { passphrase = it },
-                    label = { Text("Passphrase") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                )
+                field(passphrase, "Passphrase") { passphrase = it }
+                if (exporting) field(repeated, "Repeat passphrase") { repeated = it }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = passphrase.length >= (if (exporting) Backup.MIN_PASSPHRASE else 1),
+                enabled = if (exporting) passphrase.length >= Backup.MIN_PASSPHRASE && passphrase == repeated else passphrase.isNotEmpty(),
                 onClick = { onConfirm(passphrase.toCharArray()) },
             ) { Text(if (exporting) "Export" else "Restore") }
         },
@@ -247,8 +266,8 @@ private fun Library(viewModel: MainViewModel, modifier: Modifier) {
 @Composable
 private fun Detail(viewModel: MainViewModel, state: DetailState, modifier: Modifier) {
     val item = state.item
-    var title by remember(item.id, item.revision, item.title) { mutableStateOf(item.title) }
-    var body by remember(item.id, item.revision) { mutableStateOf(item.body) }
+    var title by rememberSaveable(item.id, item.revision, item.title) { mutableStateOf(item.title) }
+    var body by rememberSaveable(item.id, item.revision) { mutableStateOf(item.body) }
     var confirmDelete by remember { mutableStateOf(false) }
 
     Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

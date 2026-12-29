@@ -30,9 +30,13 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
         }
     }
 
-    /** A user edit: bumps the revision so older analysis results are discarded. */
-    suspend fun edit(id: Long, now: Long, change: (Item) -> Item): Item? =
-        modify(id) { old -> change(old).copy(revision = old.revision + 1, updatedAt = now) }
+    /**
+     * A user edit: bumps the revision so older analysis results are discarded. Resetting the status
+     * stops a discarded run from being mistaken for one that crashed.
+     */
+    suspend fun edit(id: Long, now: Long, change: (Item) -> Item): Item? = modify(id) { old ->
+        change(old).copy(revision = old.revision + 1, updatedAt = now, analysisStatus = AnalysisStatus.PENDING, analysisNote = "")
+    }
 
     /**
      * Writes analysis output only if the item still has the analysed [revision].

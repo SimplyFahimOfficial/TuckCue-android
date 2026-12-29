@@ -64,6 +64,9 @@ class ReminderTest {
             assertEquals(ReminderState.SCHEDULED, it.state)
             assertTrue(it.snoozedUntil!! > System.currentTimeMillis() + 500_000)
         }
+        // A snooze that is already due alerts again.
+        app.reminders.snooze(reminder.id, minutes = 0)
+        eventually(60_000) { shown(reminder.id) }
         app.reminders.done(reminder.id)
         assertEquals(ReminderState.DONE, app.repository.reminders.get(reminder.id)!!.state)
         app.reminders.snooze(reminder.id)
