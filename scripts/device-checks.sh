@@ -29,7 +29,9 @@ adb shell settings put global animator_duration_scale 0 >/dev/null 2>&1 || true
 adb logcat -G 16M
 adb logcat -c
 status=0
-./gradlew connectedDebugAndroidTest || status=1
+# One module at a time: run together, the OCR benchmark skews the search timings and can starve
+# system_server until its watchdog kills it.
+./gradlew --no-parallel connectedDebugAndroidTest || status=1
 adb logcat -d -s TuckCueEvidence:I >> evidence.txt
 ./scripts/release-smoke.sh 2>&1 | tee smoke.txt || status=1
 grep EVIDENCE smoke.txt >> evidence.txt
