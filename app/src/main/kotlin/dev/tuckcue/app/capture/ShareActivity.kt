@@ -154,7 +154,8 @@ class ShareViewModel @JvmOverloads constructor(
     /** Files everything this sheet saved; null takes it out again. */
     fun setFolder(folderId: Long?) {
         state.update { it.copy(folderId = folderId) }
-        val results = state.value.results
+        // Duplicates are items the owner already filed; moving them could strip a private folder.
+        val results = state.value.results.filterNot { it.duplicate }
         change { results.forEach { saved -> app.repository.modify(saved.item.id) { it.copy(folderId = folderId) } } }
     }
 
@@ -282,7 +283,7 @@ class ShareActivity : ComponentActivity() {
                         maxLines = 3,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    if (!locked && folders.isNotEmpty()) {
+                    if (!locked && folders.isNotEmpty() && state.results.any { !it.duplicate }) {
                         Box {
                             AssistChip(
                                 onClick = { choosing = true },
@@ -327,17 +328,12 @@ class ShareActivity : ComponentActivity() {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        (application as App).lock.foreground()
-    }
-
+    // The sheet never touches the lock's timer: using it must not extend the app's grace period.
     override fun onStop() {
         super.onStop()
         // However the sheet is left, a typed note is not lost.
         if (!isChangingConfigurations) {
             viewModel.keepNote()
-            (application as App).lock.background()
         }
     }
 }

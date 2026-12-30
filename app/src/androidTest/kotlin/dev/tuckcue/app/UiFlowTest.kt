@@ -8,6 +8,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.matcher.RootMatchers.isDialog
@@ -37,6 +39,25 @@ class UiFlowTest {
 
     private fun waitFor(text: String) = compose.waitUntil(30_000) {
         compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    @Test
+    fun undoAfterASwipeKeepsTheItem() {
+        val marker = "swipe${UUID.randomUUID().toString().take(6)}"
+        compose.onNodeWithText("Write a note or paste a link").performTextInput(marker)
+        compose.onNodeWithText("Save note").performClick()
+        waitFor("Note · local complete")
+        compose.onNode(hasText(marker) and hasText("Note · local complete")).performTouchInput { swipeLeft() }
+        waitFor("Moved to trash.")
+        compose.onNodeWithText("Undo").performClick()
+        fun trashed() = runBlocking { app.repository.items.all().single { it.body == marker }.deletedAt != null }
+        compose.waitUntil(30_000) { !trashed() }
+        waitFor("Note · local complete")
+        // A row that dismissed itself again would do so at once.
+        Thread.sleep(2_000)
+        compose.waitForIdle()
+        assertTrue(!trashed())
+        runBlocking { app.repository.items.all().filter { it.body == marker }.forEach { app.repository.delete(it.id) } }
     }
 
     @Test

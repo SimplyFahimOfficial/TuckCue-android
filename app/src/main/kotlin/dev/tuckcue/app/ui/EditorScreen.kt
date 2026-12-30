@@ -19,6 +19,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.snapshotFlow
@@ -65,6 +66,8 @@ private fun ColumnScope.Editor(viewModel: MainViewModel, state: EditorState, pic
         }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { keep() }
+    // Navigating away by another route, such as the rail or a notification, keeps the last keystrokes.
+    DisposableEffect(Unit) { onDispose { keep() } }
     BackHandler(onBack = ::finish)
 
     TopBar(if (isNew) "New note" else "Edit", onBack = ::finish) {

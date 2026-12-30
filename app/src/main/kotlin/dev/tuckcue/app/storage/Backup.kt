@@ -261,11 +261,21 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
                 if (existing == null) item = item.copy(attachment = stage(zip, item.sha256, staged).name)
             }
             if (existing != null) {
-                present++
                 owner = null
                 if (existing.title != item.title || existing.body != item.body) conflicts += existing.title
+                if (existing.deletedAt != null && item.deletedAt == null) {
+                    // Restoring is how the owner gets a deleted item back.
+                    repository.restoreFromTrash(existing.id)
+                    added++
+                } else {
+                    present++
+                }
             } else {
-                val row = item.copy(id = 0, analyzedRevision = 0, folderId = item.folderId?.let(folderIds::get))
+                val row = item.copy(
+                    id = 0, analyzedRevision = 0, folderId = item.folderId?.let(folderIds::get),
+                    // The 30 days start again, so an old backup's trash is not purged at the next launch.
+                    deletedAt = item.deletedAt?.let { System.currentTimeMillis() },
+                )
                 owner = repository.insert(row).id
                 ids[item.id] = owner
                 library.memberships.filter { it.first == item.uuid }.forEach { (_, uuid) ->

@@ -30,7 +30,8 @@ class AppLock(private val context: Context, private val now: () -> Long = System
     private var unlocked by mutableStateOf(false)
     private var leftAt: Long? = null
 
-    val locked: Boolean get() = enabled && !unlocked
+    /** Also true once the grace period has run out, before any screen has come back to notice. */
+    val locked: Boolean get() = enabled && (!unlocked || expired(leftAt, now(), graceMillis))
 
     fun set(enabled: Boolean, grace: Long = graceMillis) {
         this.enabled = enabled

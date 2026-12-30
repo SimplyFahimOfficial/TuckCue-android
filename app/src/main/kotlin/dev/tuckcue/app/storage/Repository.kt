@@ -46,7 +46,8 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
      */
     suspend fun completeCopy(rowId: Long, file: StoredFile, now: Long): Completed? = db.withWriteTransaction {
         val row = items.get(rowId) ?: return@withWriteTransaction null
-        val twin = items.bySha(file.sha256, rowId)
+        // A row trashed while copying stays in the trash; merging it would act on the saved twin.
+        val twin = if (row.deletedAt == null) items.bySha(file.sha256, rowId) else null
         if (twin == null) {
             val saved = row.copy(
                 attachment = file.name, sizeBytes = file.size, sha256 = file.sha256, captureStatus = CaptureStatus.SAVED,
@@ -174,10 +175,9 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
         files.forEach(attachments::delete)
     }
 
-    /** Recoverable deletion. A capture that never finished has nothing to recover and is removed. */
+    /** Recoverable deletion. Failed captures too: their notes, reminders and added files are real. */
     suspend fun trash(id: Long, now: Long) {
-        val saved = modify(id) { if (it.captureStatus == CaptureStatus.SAVED) it.copy(deletedAt = now) else it }
-        if (saved != null && saved.captureStatus != CaptureStatus.SAVED) delete(id)
+        modify(id) { it.copy(deletedAt = now) }
     }
 
     suspend fun restoreFromTrash(id: Long) = modify(id) { it.copy(deletedAt = null) }

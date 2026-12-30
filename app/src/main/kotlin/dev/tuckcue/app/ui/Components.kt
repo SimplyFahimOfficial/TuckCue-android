@@ -34,6 +34,7 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,6 +54,7 @@ import dev.tuckcue.app.R
 import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
+import kotlinx.coroutines.launch
 
 @DrawableRes
 fun iconFor(kind: Kind) = when (kind) {
@@ -164,6 +166,7 @@ fun ItemRow(item: Item, onClick: () -> Unit, modifier: Modifier = Modifier, onTr
     } else {
         val haptics = LocalHapticFeedback.current
         val state = rememberSwipeToDismissBoxState()
+        val scope = rememberCoroutineScope()
         SwipeToDismissBox(
             state,
             modifier = modifier,
@@ -172,6 +175,8 @@ fun ItemRow(item: Item, onClick: () -> Unit, modifier: Modifier = Modifier, onTr
                 if (it == SwipeToDismissBoxValue.EndToStart) {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     onTrash()
+                    // Undo brings the same row back with its saved state, which must not dismiss it again.
+                    scope.launch { state.reset() }
                 }
             },
             backgroundContent = {

@@ -451,11 +451,7 @@ class MainViewModel @JvmOverloads constructor(
         app.reminders.deleteItem(id) { app.repository.trash(id, System.currentTimeMillis()) }
         app.importer.stop(id)
         closeItem(id)
-        if (app.repository.items.get(id) == null) {
-            message.value = "Removed."
-        } else {
-            undoable.value = "Moved to trash." to { restoreFromTrash(id) }
-        }
+        undoable.value = "Moved to trash." to { restoreFromTrash(id) }
     }
 
     fun restoreFromTrash(id: Long) = run {
@@ -608,8 +604,9 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Applies the edit and leaves the editor, unless it conflicts or cannot be written. */
     fun finishEditing(title: String, body: String) = run {
-        val state = editor ?: return@run
         draftWrites.withLock {
+            // Read under the lock: a second tap on Done finds nothing left to apply.
+            val state = editor ?: return@run
             val now = System.currentTimeMillis()
             if (state.itemId == EditDraft.NEW_NOTE) {
                 if (title.isNotBlank() || body.isNotBlank()) insertNote(title, body)
@@ -667,6 +664,7 @@ class MainViewModel @JvmOverloads constructor(
     /** Creates the note now, so files can be added to it, and continues editing it. */
     fun saveNewNoteForAttachments(title: String, body: String, then: (Long) -> Unit) = run {
         val id = draftWrites.withLock {
+            if (editor?.itemId != EditDraft.NEW_NOTE) return@run
             val item = insertNote(title, body)
             app.repository.library.dropDraft(EditDraft.NEW_NOTE)
             editor = EditorState(item.id, item.title, body, item.title, body)

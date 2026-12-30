@@ -186,7 +186,7 @@ private fun Detail(viewModel: MainViewModel, state: DetailState, pickers: Picker
                 Button(onClick = { viewModel.restoreFromTrash(item.id) }) { Text("Restore") }
                 TextButton(onClick = { confirmDelete = true }) { Text("Delete for good") }
             }
-            if (item.captureStatus == CaptureStatus.FAILED) {
+            if (item.captureStatus == CaptureStatus.FAILED && !trashed) {
                 // Nothing was saved, so there is nothing to read again; only the source has the file.
                 Text("The file was not saved. Pick it again to keep it, or share it again.", style = small)
                 OutlinedButton(onClick = { pickers.replace(item.id) }) { Text("Pick the file again") }

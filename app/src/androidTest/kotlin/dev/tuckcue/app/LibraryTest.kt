@@ -73,6 +73,21 @@ class LibraryTest {
     }
 
     @Test
+    fun aFailedCaptureGoesToTheTrashAndARestoreBringsBackADeletedItem(): Unit = runBlocking {
+        val failed = repository.insert(
+            Item(kind = Kind.VIDEO, title = "lost", body = "my note", captureStatus = CaptureStatus.FAILED, createdAt = 1),
+        )
+        repository.trash(failed.id, now = 5)
+        assertEquals("my note", repository.items.get(failed.id)!!.body)
+
+        val item = note("wanted back")
+        val archive = ByteArrayOutputStream().also { Backup(repository, iterations = 10_000).export(it, passphrase) }.toByteArray()
+        repository.trash(item.id, now = 6)
+        assertEquals(1, Backup(repository).restore(archive.inputStream(), passphrase).added)
+        assertNull(repository.items.get(item.id)!!.deletedAt)
+    }
+
+    @Test
     fun permanentDeletionRemovesEveryFileAndSearchRow(): Unit = runBlocking {
         val item = note("with files")
         attach(item.id, "a.txt", "alpha")
@@ -186,7 +201,7 @@ class LibraryTest {
             val copy = clean.repository.library.attachments(restored.id).single()
             assertEquals("amount due", clean.repository.attachments.read(copy.file).use { it.readBytes().decodeToString() })
             assertEquals(listOf(restored.id), clean.repository.search("due").second.map { it.id })
-            assertEquals(7L, clean.repository.items.byUuid(gone.uuid)!!.deletedAt)
+            assertTrue("the purge clock restarts", clean.repository.items.byUuid(gone.uuid)!!.deletedAt!! > 7)
 
             clean.repository.edit(restored.id, 9) { it.copy(body = "changed here") }
             val again = backup.restore(archive.inputStream(), passphrase)
