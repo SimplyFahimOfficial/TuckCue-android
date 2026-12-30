@@ -132,6 +132,7 @@ What TuckCue does is verified with synthetic intents. The "typical payload" colu
 | Several files, any number | Every file gets a row before any is opened, then its own saved or failed state. Files are opened and copied 50 at a time (tested with 49, 50, 51, 60 and 130 files, mixed failures and cancellation) |
 | File that arrives shorter than its size | Not saved; the row says how much arrived and to share again. See below for which sizes are trusted |
 | Empty file | Not saved; the row says the app sent an empty file |
+| More than 50 files in one share | The first 50 are saved and the sheet says how many were refused. Files picked inside TuckCue have no limit |
 | Denied or missing URI | Row marked "not saved" with the reason |
 | `file://` URI or TuckCue's own provider | Refused |
 | Wrong extra types, empty intent | "Nothing to save", no crash |
@@ -144,12 +145,12 @@ What TuckCue does is verified with synthetic intents. The "typical payload" colu
 | App that never answers | Delete the stalled item in TuckCue: only that file is abandoned, its provider is told to cancel, and the rest of the batch carries on. Stop on the share sheet ends the whole share instead (below) |
 | App that stops sending mid-copy | Given up on after two minutes without a byte. Deleting the item stops waiting sooner |
 
-Rows are written first. Files are then opened in groups of 50, and each group is copied before the next is opened, which bounds the open descriptors; an open descriptor survives the end of the URI grant. Until the last group is open the share sheet cannot be closed with Back or a tap outside.
+Rows are written first. Files are then opened in groups of 50, and each group is copied before the next is opened, which bounds the open descriptors; an open descriptor survives the end of the URI grant. A share carries at most 50 files, so it is always one group. Until its files are open the share sheet cannot be closed with Back or a tap outside.
 
 The share sheet's buttons do different things:
 
-- **Stop** is shown until the last group of files is open. It cancels the whole share: files already saved stay saved, and every other row is marked "Copy was interrupted. Share it again." It does not skip a single file.
-- **Hide** replaces Stop once every file is open. It only closes the sheet; copying carries on in the background.
+- **Stop** is shown until the shared files are open. It cancels the whole share: files already saved stay saved, and every other row is marked "Copy was interrupted. Share it again." It does not skip a single file.
+- **Hide** replaces Stop once they are. It only closes the sheet; copying carries on in the background.
 - **Delete**, on an item in TuckCue, abandons that one file, whether it is opening or copying, and lets the others continue.
 
 Files picked inside TuckCue stay readable until the phone restarts, so later groups do not depend on the picker staying open. No persistent grant is taken.
