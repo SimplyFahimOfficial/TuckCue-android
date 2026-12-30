@@ -24,6 +24,7 @@ import dev.tuckcue.app.storage.Recurrence
 import dev.tuckcue.app.storage.Reminder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -50,21 +51,39 @@ data class Draft(val text: String = "", val revision: Long = 0)
 private const val DRAFT_TEXT = "draftText"
 private const val DRAFT_REVISION = "draftRevision"
 
-/** Counts the imports using each key; [remove] returns the keys no import uses any more. */
-class Holders<T> {
+/** Persisted grants shared by imports running at the same time: taken by the first, released by the last. */
+class SharedGrants<T>(private val take: (T) -> Unit, private val release: (T) -> Unit) {
     private val users = HashMap<T, Int>()
 
-    @Synchronized fun add(keys: Collection<T>) = keys.forEach { users[it] = (users[it] ?: 0) + 1 }
+    // The platform call happens under the lock with its count change, so a release of a URI's last
+    // user and a new import's take of it cannot interleave. The lock is held for one URI at a time.
 
-    @Synchronized fun remove(keys: Collection<T>): List<T> = keys.filter {
-        val left = (users[it] ?: 1) - 1
-        if (left > 0) users[it] = left else users.remove(it)
-        left <= 0
+    /** Returns the keys this caller now holds. */
+    fun acquire(keys: Collection<T>): List<T> = keys.distinct().filter { key ->
+        synchronized(this) {
+            val count = users[key]
+            when {
+                count != null -> users[key] = count + 1
+                runCatching { take(key) }.isSuccess -> users[key] = 1
+                else -> return@filter false
+            }
+            true
+        }
+    }
+
+    /** Pass only keys [acquire] returned. */
+    fun release(keys: Collection<T>) = keys.forEach { key ->
+        synchronized(this) {
+            val left = (users[key] ?: return@forEach) - 1
+            if (left > 0) {
+                users[key] = left
+            } else {
+                users.remove(key)
+                runCatching { release(key) }
+            }
+        }
     }
 }
-
-/** Process-wide: imports outlive the screen that started them. */
-private val importGrants = Holders<Uri>()
 
 private const val GONE = "This item no longer exists, so the change was not saved."
 
@@ -158,8 +177,8 @@ class MainViewModel @JvmOverloads constructor(
     private var exportPassphrase: CharArray? = null
 
     // The application scope: leaving the screen must not abandon an import, export or restore.
-    private fun run(block: suspend () -> Unit) {
-        actions.launch {
+    private fun run(block: suspend () -> Unit): Job {
+        return actions.launch {
             try {
                 app.ready.await()
                 block()
@@ -202,22 +221,19 @@ class MainViewModel @JvmOverloads constructor(
         // A picker's grant can end with the activity that received it; a persisted one keeps later
         // groups readable. Released at the end, or by App's startup recovery after a process death.
         // shortcut: Android keeps 128 (API 29 and older) or 512 persisted grants and drops the oldest, upgrade by persisting per group if selections that large matter.
-        val read = Intent.FLAG_GRANT_READ_URI_PERMISSION
-        val held = uris.distinct().filter { runCatching { app.contentResolver.takePersistableUriPermission(it, read) }.isSuccess }
-        importGrants.add(held)
+        val held = app.importGrants.acquire(uris)
         run {
-            try {
-                val results = app.importer.importUris(uris)
-                val failed = results.count { it.item.captureStatus == CaptureStatus.FAILED }
-                message.value = if (failed == 0) {
-                    "Saved ${results.size} of ${uris.size}."
-                } else {
-                    "Saved ${results.size - failed} of ${uris.size}. $failed could not be saved; open them for the reason."
-                }
-            } finally {
-                // A file picked again by an import still running keeps its grant until that one ends.
-                importGrants.remove(held).forEach { runCatching { app.contentResolver.releasePersistableUriPermission(it, read) } }
+            val results = app.importer.importUris(uris)
+            val failed = results.count { it.item.captureStatus == CaptureStatus.FAILED }
+            message.value = if (failed == 0) {
+                "Saved ${results.size} of ${uris.size}."
+            } else {
+                "Saved ${results.size - failed} of ${uris.size}. $failed could not be saved; open them for the reason."
             }
+        }.invokeOnCompletion {
+            // However it ends, even cancelled before it started or with the library locked. A file
+            // picked again by an import still running keeps its grant until that one ends.
+            app.importGrants.release(held)
         }
     }
 

@@ -309,4 +309,65 @@ class BackupTest {
         assertTrue(IOException("write failed: ENOSPC (No space left on device)").isOutOfSpace())
         assertTrue(!IOException("Tag mismatch").isOutOfSpace())
     }
+
+    /** An archive with one file, so restore writes to the database and to attachment storage. */
+    private suspend fun archiveWithAFile(): ByteArray {
+        val stored = repository.attachments.write(java.util.Random(2).let { r -> ByteArray(300_000).also(r::nextBytes) }.inputStream())
+        repository.insert(Item(kind = Kind.FILE, title = "f", attachment = stored.name, sha256 = stored.sha256, createdAt = 1))
+        note("a note")
+        return ByteArrayOutputStream().also { backup().export(it, passphrase) }.toByteArray()
+    }
+
+    private fun restoreFailure(target: TestLibrary, input: java.io.InputStream): String {
+        val failure = assertThrows(BackupException::class.java) {
+            runBlocking { Backup(target.repository).restore(input, passphrase) }
+        }
+        runBlocking { assertEquals("nothing was restored", 0, target.repository.items.all().size) }
+        assertTrue(target.attachmentDir.listFiles().orEmpty().none { !it.isDirectory })
+        return failure.message!!
+    }
+
+    @Test
+    fun aBackupFileThatCannotBeReadIsNotCalledAWrongPassphrase(): Unit = runBlocking {
+        val archive = archiveWithAFile()
+        // A provider that fails part-way, as a cloud file can when the connection drops.
+        val failing = object : java.io.InputStream() {
+            private val data = archive.inputStream()
+            private var sent = 0
+            override fun read(): Int = ByteArray(1).let { if (read(it, 0, 1) < 0) -1 else it[0].toInt() and 0xff }
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (sent > archive.size / 2) throw IOException("synthetic: provider disconnected")
+                return data.read(b, off, len).also { if (it > 0) sent += it }
+            }
+        }
+        TestLibrary().use { target ->
+            val message = restoreFailure(target, failing)
+            assertTrue(message, "could not be read" in message)
+        }
+    }
+
+    @Test
+    fun aDatabaseFailureIsNotCalledAWrongPassphrase(): Unit = runBlocking {
+        val archive = archiveWithAFile()
+        TestLibrary().use { target ->
+            target.failOn("INSERT ON items WHEN NEW.title = 'a note'")
+            val message = restoreFailure(target, archive.inputStream())
+            assertTrue(message, "Restore did not finish" in message && "passphrase" !in message)
+        }
+    }
+
+    @Test
+    fun aLocalFileWriteFailureIsNotCalledAWrongPassphrase(): Unit = runBlocking {
+        val archive = archiveWithAFile()
+        TestLibrary().use { target ->
+            // A file where the attachment directory should be: every write there fails.
+            target.attachmentDir.parentFile!!.mkdirs()
+            target.attachmentDir.writeText("not a directory")
+            val failure = assertThrows(BackupException::class.java) {
+                runBlocking { Backup(target.repository).restore(archive.inputStream(), passphrase) }
+            }
+            assertTrue(failure.message, "Restore did not finish" in failure.message!! && "passphrase" !in failure.message!!)
+            assertEquals(0, target.repository.items.all().size)
+        }
+    }
 }

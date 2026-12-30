@@ -12,12 +12,16 @@ import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.EOFException
 import java.io.File
+import java.io.FilterInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.SecureRandom
 import java.time.ZoneId
 import java.util.zip.ZipEntry
+import java.util.zip.ZipException
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import javax.crypto.SecretKeyFactory
@@ -143,9 +147,10 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
     suspend fun restore(input: InputStream, passphrase: CharArray): RestoreReport = withContext(Dispatchers.IO) {
         val staged = mutableListOf<String>()
         var committed = false
+        val source = SourceStream(input)
         try {
             val header = ByteArray(HEADER_BYTES)
-            DataInputStream(input).readFully(header)
+            DataInputStream(source).readFully(header)
             val view = DataInputStream(header.inputStream())
             val magic = ByteArray(MAGIC.size).also(view::readFully)
             if (!magic.contentEquals(MAGIC)) throw BackupException("This is not a TuckCue backup.")
@@ -153,7 +158,7 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
             val rounds = view.readInt()
             // Bounded so a crafted file cannot stall the app.
             if (rounds !in 1..5_000_000) throw BackupException("Unsupported backup settings.")
-            val plain = streamingAead(key(passphrase, salt, rounds)).newDecryptingStream(input, header)
+            val plain = DecryptedStream(streamingAead(key(passphrase, salt, rounds)).newDecryptingStream(source, header))
             val report = repository.db.withWriteTransaction { apply(plain, staged) }
             committed = true
             report
@@ -168,8 +173,17 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
         } catch (e: FileTooLargeException) {
             throw BackupException("A file in the backup is larger than TuckCue accepts. Nothing was changed.", e)
         } catch (e: Exception) {
-            if (e.isOutOfSpace()) throw BackupException("Not enough free storage to restore. Free some space and try again. Nothing was changed.", e)
-            throw BackupException("Wrong passphrase or damaged backup. Nothing was changed.", e)
+            val causes = generateSequence<Throwable>(e) { it.cause }.take(8).toList()
+            // Only what the archive's own bytes caused is blamed on the passphrase or the file.
+            val message = when {
+                e.isOutOfSpace() -> "Not enough free storage to restore. Free some space and try again. Nothing was changed."
+                causes.any { it is SourceReadException } ->
+                    "The backup file could not be read. Make sure it is still available and try again. Nothing was changed."
+                causes.any { it is DamagedBackupException || it is ZipException || it is EOFException } ->
+                    "Wrong passphrase or damaged backup. Nothing was changed."
+                else -> "Restore did not finish (${e.javaClass.simpleName}). Nothing was changed. Try again, and restart the phone if it keeps failing."
+            }
+            throw BackupException(message, e)
         } finally {
             if (!committed) staged.forEach(repository.attachments::delete)
         }
@@ -237,7 +251,12 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
             if (out.size() + count > MAX_RECORD_BYTES) throw BackupException("A backup record is too large.")
             out.write(buffer, 0, count)
         }
-        return Json.decodeFromString(serializer, out.toByteArray().decodeToString())
+        return try {
+            Json.decodeFromString(serializer, out.toByteArray().decodeToString())
+        } catch (e: IllegalArgumentException) {
+            // SerializationException is one: the record is not what this version writes.
+            throw DamagedBackupException(e)
+        }
     }
 
     private fun header(salt: ByteArray, rounds: Int): ByteArray = ByteArrayOutputStream().also { bytes ->
@@ -267,5 +286,42 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
         internal const val MAX_RECORD_BYTES = 20 shl 20
         private val MAGIC = "TCBK1".toByteArray()
         private val HEADER_BYTES = MAGIC.size + 16 + 4
+    }
+}
+
+/** Reading the backup file itself failed: the provider or storage, not the archive's contents. */
+private class SourceReadException(cause: IOException) : IOException(cause)
+
+/** The archive's bytes failed authentication or do not form a valid backup. */
+private class DamagedBackupException(cause: Exception) : IOException(cause)
+
+/** Marks failures of the backup file's own reads, so they are not taken for a damaged archive. */
+private class SourceStream(input: InputStream) : FilterInputStream(input) {
+    override fun read(): Int = source { super.read() }
+    override fun read(b: ByteArray, off: Int, len: Int): Int = source { super.read(b, off, len) }
+    override fun skip(n: Long): Long = source { super.skip(n) }
+    override fun available(): Int = source { super.available() }
+
+    private inline fun <T> source(block: () -> T): T = try {
+        block()
+    } catch (e: SourceReadException) {
+        throw e
+    } catch (e: IOException) {
+        throw SourceReadException(e)
+    }
+}
+
+/** Any other failure of the decrypting stream means the ciphertext did not authenticate or ended early. */
+private class DecryptedStream(input: InputStream) : FilterInputStream(input) {
+    override fun read(): Int = checked { super.read() }
+    override fun read(b: ByteArray, off: Int, len: Int): Int = checked { super.read(b, off, len) }
+    override fun skip(n: Long): Long = checked { super.skip(n) }
+
+    private inline fun <T> checked(block: () -> T): T = try {
+        block()
+    } catch (e: SourceReadException) {
+        throw e
+    } catch (e: IOException) {
+        throw DamagedBackupException(e)
     }
 }

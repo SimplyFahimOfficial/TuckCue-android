@@ -2,6 +2,7 @@ package dev.tuckcue.app
 
 import android.app.Application
 import android.content.Intent
+import android.net.Uri
 import android.util.Log
 import dev.tuckcue.app.analysis.AnalysisPipeline
 import dev.tuckcue.app.analysis.AnalysisWorker
@@ -14,6 +15,7 @@ import dev.tuckcue.app.storage.EncryptedDatabase
 import dev.tuckcue.app.storage.Repository
 import dev.tuckcue.app.storage.Vault
 import dev.tuckcue.app.tasks.ReminderScheduler
+import dev.tuckcue.app.ui.SharedGrants
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +36,11 @@ class App : Application() {
 
     lateinit var repository: Repository
         private set
+    /** Read grants on picked files, for as long as an import needs them. */
+    val importGrants = SharedGrants<Uri>(
+        take = { contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) },
+        release = { contentResolver.releasePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) },
+    )
     lateinit var importer: Importer
         private set
     lateinit var reminders: ReminderScheduler

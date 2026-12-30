@@ -291,8 +291,10 @@ class StorageTest {
             listOf(tampered, truncated, "junk".repeat(20).toByteArray()).forEach { bad ->
                 assertThrows(BackupException::class.java) { runBlocking { backup.restore(bad.inputStream(), passphrase) } }
             }
-            assertThrows(BackupException::class.java) {
-                runBlocking { backup.restore(archive.inputStream(), "wrong passphrase!".toCharArray()) }
+            // Damage and a wrong passphrase are still reported as such.
+            listOf(tampered to passphrase, truncated to passphrase, archive to "wrong passphrase!".toCharArray()).forEach { (bad, phrase) ->
+                val failure = assertThrows(BackupException::class.java) { runBlocking { backup.restore(bad.inputStream(), phrase) } }
+                assertEquals("Wrong passphrase or damaged backup. Nothing was changed.", failure.message)
             }
             assertEquals(0, clean.repository.items.all().size)
             assertTrue(clean.attachmentDir.listFiles().orEmpty().isEmpty())
