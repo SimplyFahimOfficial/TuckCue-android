@@ -4,14 +4,14 @@
 
 **Verdict: M0 is not complete.** The prototype builds, and its unit tests, lint and emulator checks on API 28 and API 36 pass. The roadmap's exit test also needs real shares on the owner's phone, live Cloudflare and Groq calls with the account's retention settings, and reminder delivery after a reboot of that phone. None of those has happened.
 
-Numbers below come from three places, always named: **unit** (JVM tests), **emulator** (GitHub Actions x86_64 emulators, KVM, software graphics) and **docs** (official documentation read on 29 December 2026). No number comes from a physical phone. Unless a row says otherwise, emulator results are from [run 52639863077](https://github.com/SimplyFahimOfficial/TuckCue-android/actions/runs/52639863077) (commit `5f979d0`).
+Numbers below come from three places, always named: **unit** (JVM tests), **emulator** (GitHub Actions x86_64 emulators, KVM, software graphics) and **docs** (official documentation read on 29 December 2026). No number comes from a physical phone. Unless a row says otherwise, emulator results are from [run 52682893007](https://github.com/SimplyFahimOfficial/TuckCue-android/actions/runs/52682893007) (commit `469b83f`).
 
 | Check | Result |
 |---|---|
 | Unit tests | 44 passed, 2 live-provider tests skipped |
 | Android lint | No errors. Eight warnings: three deliberate version pins, three KTX style hints, no 32-bit x86 for ChromeOS, and a free-space API suggestion |
-| Instrumentation, API 28 | 63 of 63 passed, plus the OCR benchmark, the process-death check, the reboot check and the release-build smoke test |
-| Instrumentation, API 36, 16 KB pages | 63 of 63 passed, the same four checks, and delivery with notification permission denied |
+| Instrumentation, API 28 | 81 of 81 passed, plus the OCR benchmark, the process-death check, the reboot check and the release-build smoke test |
+| Instrumentation, API 36, 16 KB pages | 81 of 81 passed, the same four checks, and delivery with notification permission denied |
 | Instrumentation, API 37.0, 16 KB pages | Not rerun since commit `56fa583`. That run passed 28 of 29 app tests and the reboot check; the UI test, the OCR benchmark and the release smoke test failed |
 
 The API 37.0 emulator image aborts `system_server` or `surfaceflinger` with `Assertion failed: !rcEnc->featureInfo()->hasReadColorBufferDma` in its graphics mapper. Which step is running when that happens varies, so API 37 is not in CI. Test the target release on the phone.
@@ -24,7 +24,7 @@ The API 37.0 emulator image aborts `system_server` or `surfaceflinger` with `Ass
 | Behaviour on Android 17 (targetSdk 37) | Partially verified | Emulator image is unstable |
 | Share receiver: intent handling, durable copy, failure states, duplicate merge | Verified | Emulator tests with a synthetic provider app, including one real temporary URI grant and faults injected into each merge write |
 | Share payloads from the listed real apps | Device testing pending | Only synthetic payloads |
-| Temporary URI grant loss and process death during import | Partially verified | A real process kill while a provider was still opening, denied and missing files, and cancelled batches; a revoked grant and a real kill mid-copy were not tested |
+| Temporary URI grant loss and process death during import | Partially verified | A real process kill while a provider was still opening; denied, missing, silent and never-answering providers; cancelled batches. A revoked grant and a real kill mid-copy were not tested |
 | Encrypted database, key handling, index rebuild | Verified | Emulator. Keystore behaviour on the owner's phone is pending |
 | Encrypted schema migration | Verified | A version 1 library upgrades to version 2 with its data |
 | Encrypted attachments and portable backup | Verified | Emulator, including export and restore into a wiped release build through the system file picker |
@@ -140,12 +140,16 @@ What TuckCue does is verified with synthetic intents. The "typical payload" colu
 | Item edited, hidden or deleted while copying | The change is kept; a deleted item leaves no file |
 | Same file or link again | Not copied twice. A new note is added, and a privacy choice made on the new copy applies if it is stricter |
 | Process killed while opening or copying | On next start each unfinished row says to share again. A kill before the rows are written leaves no trace |
+| App that never answers | Delete the item, or press Stop on the share sheet: the wait ends, the provider is told to cancel, and the other files carry on |
+| App that stops sending mid-copy | Given up on after two minutes without a byte; Delete and Stop work sooner |
 
 Rows are written first, then every stream is opened before the first copy, because an open descriptor survives the end of the URI grant. Until then the share sheet cannot be closed with Back or a tap outside. Streams are closed and unfinished rows marked failed however the batch ends. Leaving with Home or a system kill can still end the grant; grants from a share cannot be persisted. The copy runs in the application scope, so closing the sheet afterwards does not cancel it.
 
-A provider that never answers leaves its rows "copying", which blocks export until you delete them or the app restarts. Up to 50 streams are open at once; that limit has not been stress-tested.
+**Stalled providers.** Queries and opens get a `CancellationSignal` and run on a pool capped at 32 threads that queues nothing. A provider that ignores the signal keeps its thread until the app restarts; the import stops waiting and closes anything that arrives late. After 32 such calls, new imports fail at once with a message. Pipes are read through `poll()`, which lets a quiet copy be stopped. A file descriptor served by a proxy or network file system can still block inside one read, which cannot be interrupted; Delete removes the row and unblocks backup, but the rest of that batch waits. There is no time limit on opening, because a cloud app may download the whole file before answering. Up to 50 streams are open at once; that limit has not been stress-tested.
 
-The share sheet's Private switch applies the latest choice even when writes finish out of order, also to duplicates, and reports a failure on the main screen. Turning it off restores what the item had before. Items that are already private show it locked on.
+Stop and Delete were tested with synthetic providers; no real cloud storage app was.
+
+The share sheet's Private switch and the privacy chips on an item apply the latest choice even when writes finish out of order. The switch also covers duplicates and reports a failure on the main screen. Turning it off restores what the item had before. Items that are already private show it locked on.
 
 ## 5. Database and encryption results
 
@@ -160,7 +164,7 @@ Emulator tests confirmed: no plaintext marker or SQLite header in database files
 
 **FTS4 and FTS5** are both compiled into the packaged SQLite, and FTS5 has the trigram tokenizer. With default unicode61 settings both split Hindi and Bengali words at vowel signs: searching the single consonant `क` matches `किताब`. FTS5 with `categories 'L* M* N* Co'` keeps words whole. Indexed text and queries are NFKC-normalised, zero-width joiners removed, and Indian digits converted to ASCII.
 
-**Backup** holds items (including failed captures, with their notes), extracted text, reminders and original files. Export is refused while any file is still importing. Otherwise items and reminders are copied out in one transaction into a scratch file encrypted with a throwaway key, so the archive is one consistent state and size is not bounded by memory. Edits made while it runs are not in it; items added meanwhile are counted in the result. It omits keys, facts and the index, which are rebuilt. The archive is built in app cache (already encrypted) and copied out only when complete. A file that cannot be read is exported as a failed item and counted in the result. Restore runs in one transaction that commits after the whole archive authenticates, never overwrites an existing item, and does not ring past one-off reminders. Wrong passphrase, truncation and tampering leave the library unchanged. Export asks for the passphrase twice.
+**Backup** holds items (including failed captures, with their notes), extracted text, reminders and original files. Export is refused while any file is still importing. It is also refused, with the reason, if one item's text or all reminders together exceed the 20 MiB that restore reads at once (estimated at roughly 28,000 reminders with the longest Indic text, over 100,000 short ones); the format is unchanged, and a backup made by an earlier build still restores (tested). Otherwise items and reminders are copied out in one transaction into a scratch file encrypted with a throwaway key, so the archive is one consistent state and size is not bounded by memory. Edits made while it runs are not in it; items added meanwhile are counted in the result. It omits keys, facts and the index, which are rebuilt. The archive is built in app cache (already encrypted) and copied out only when complete. A file that cannot be read is exported as a failed item and counted in the result. Restore runs in one transaction that commits after the whole archive authenticates, never overwrites an existing item, and does not ring past one-off reminders. Wrong passphrase, truncation and tampering leave the library unchanged. Export asks for the passphrase twice.
 
 **Recovery limits**
 
@@ -174,16 +178,16 @@ Emulator tests confirmed: no plaintext marker or SQLite header in database files
 
 ## 6. OCR comparison
 
-Emulator, API 28 and API 36, run 52639863077. 13 rendered samples per set: ten contents (dates, currency, deadlines, tasks, timetable, receipt, education, mixed scripts) plus small, large and low-contrast variants. CER is character error rate, lower is better.
+Emulator, API 28 and API 36, run 52682893007. 13 rendered samples per set: ten contents (dates, currency, deadlines, tasks, timetable, receipt, education, mixed scripts) plus small, large and low-contrast variants. CER is character error rate, lower is better.
 
 | Engine | English CER | Hindi CER | Bengali CER | Mixed CER | Median ms per image | Peak PSS |
 |---|---|---|---|---|---|---|
-| Tesseract, matching language only | 0.3% | 1.0% | 3.5% | – | 34–114 | 77–125 MB |
-| Tesseract `eng+hin+ben` (shipped) | 0.3% | 0.6–1.0% | 0.0–1.0% | 0.9% | 49–309 | 92–96 MB |
-| ML Kit Latin | 0.3% | – | – | – | 64–977 | 104–113 MB |
-| ML Kit Devanagari | 0.2% | 0.8–1.3% | 2.9–3.3% | 2.4–2.7% | 45–394 | 126–156 MB |
+| Tesseract, matching language only | 0.3% | 1.0% | 3.5% | – | 27–49 | 77–140 MB |
+| Tesseract `eng+hin+ben` (shipped) | 0.3% | 0.6–1.0% | 0.0–1.0% | 0.9% | 45–114 | 92–102 MB |
+| ML Kit Latin | 0.3% | – | – | – | 51–186 | 110–115 MB |
+| ML Kit Devanagari | 0.2% | 0.8–1.3% | 2.9–3.3% | 2.4–2.7% | 38–290 | 129–151 MB |
 
-PSS is for the whole test process and ML Kit ran after Tesseract, so its figure is inflated. Timings swing widely between runs (in earlier runs ML Kit took as long as 4.4 s per image), so this data does not rank speed. ML Kit used about 1.3 to 15 times the CPU time of the shipped Tesseract configuration.
+PSS is for the whole test process and ML Kit ran after Tesseract, so its figure is inflated. Timings swing widely between runs (in earlier runs ML Kit took as long as 4.4 s per image), so this data does not rank speed. ML Kit used about 1.4 to 12 times the CPU time of the shipped Tesseract configuration.
 
 | | Tesseract + tessdata_fast | ML Kit bundled |
 |---|---|---|
@@ -255,23 +259,25 @@ Expected recurring cost is ₹0 while billing stays off. Free quotas can change 
 
 ## 9. Search benchmarks
 
-Emulator, run 52639863077, 10,000 synthetic notes of about 65 words in English, Hindi and Bengali, 25% with a date and amount. 40 warm runs per query through the app's repository on the encrypted database. The test fails if a query that should match returns nothing.
+Emulator, run 52682893007, 10,000 synthetic notes of about 65 words in English, Hindi and Bengali, 25% with a date and amount. 40 warm runs per query through the app's repository on the encrypted database. The test fails if a query that should match returns nothing.
 
 | Measure | API 28 | API 36, 16 KB |
 |---|---|---|
-| Insert and index 10,000 records | 9.3 s | 7.5 s |
+| Insert and index 10,000 records | 9.2 s | 4.3 s |
 | Database size | 18.9 MB | 18.9 MB |
-| Index rebuild | 4.3 s | 4.1 s |
-| Common word, prefix, two words (p95) | 113–117 ms | 134–139 ms |
-| Hindi, Bengali (p95) | 113–114 ms | 132–167 ms |
-| Rare term (p95) | 4 ms | 6 ms |
-| Amount filter, date range (p95) | 77–109 ms | 70–103 ms |
-| Typo (p95) | 168 ms | 191 ms |
+| Index rebuild | 4.3 s | 2.6 s |
+| Common word, prefix, two words (p95) | 113–116 ms | 81–83 ms |
+| Hindi, Bengali (p95) | 113–117 ms | 82–84 ms |
+| Rare term (p95) | 5 ms | 3 ms |
+| Amount filter, date range (p95) | 76–112 ms | 66–70 ms |
+| Typo (p95) | 178 ms | 134 ms |
 
 Every query was under the 250 ms target in this run. Earlier runs of the same search code, kept as history, show how much emulator timings move:
 
 | Earlier run | Typo p95, API 28 / API 36 |
 |---|---|
+| 52643778923 | 93.7 ms / 136.4 ms |
+| 52639863077 | 168 ms / 191 ms |
 | 52563055756 | 178 ms / **265 ms**, over the target |
 | 52566874044 | 112.9 ms / 102.3 ms |
 | Before numeric terms were excluded from candidates | **303 ms** on API 28 |
@@ -327,6 +333,7 @@ Both are under the 150 MB target. All native libraries have 16 KB ELF alignment 
 
 ## 13. Known limitations
 
+- Unsaved edits are not reconciled with changes made underneath them. If a duplicate merge updates an item while you are typing, the editor reloads and the unsaved text is lost; an automatic title from analysis reloads the title field. In both cases the newer content is kept. M1 or M2 needs drafts and a conflict choice.
 - Prototype UI: one list, one detail screen. No folders, tags editor, archive, trash, undo for delete or drafts across restarts. Back discards unsaved edits.
 - The list loads the newest 200 items with their full text; very large libraries of long documents need a lighter query.
 - OCR misreads currency symbols and some Indic digits, so amounts and dates from images can be wrong ([section 6](#6-ocr-comparison)).
@@ -348,7 +355,7 @@ Install `app-debug.apk` from the latest CI run (artifact `tuckcue-debug-apk`). U
 2. Save a note, restart the phone, find it in airplane mode.
 3. Share into TuckCue from each app in [section 4](#4-share-payload-support). Record the "Received" line on each receipt and what was saved.
 4. Share ten photos at once and one large video; close the sheet immediately. Check each row's status.
-5. Share a large video and swipe TuckCue away mid-copy. The row should ask you to share again. While another large copy runs, try an export: it should refuse.
+5. Share a large file from a cloud storage app with the network off; press Stop, then check the list and try an export. Then share a large video and swipe TuckCue away mid-copy. The row should ask you to share again. While another large copy runs, try an export: it should refuse.
 6. Import ten real screenshots per script. Record wrong or missed dates and amounts.
 7. Import a scanned PDF and a password-protected PDF.
 8. Add a reminder with "Test: in 1 minute", both with and without exact-alarm access. Check sound, lock screen, Done and Snooze.
@@ -366,5 +373,5 @@ First close M0 with the checklist above; steps 3, 6, 9 and 14 can change the des
 1. A stable release signing key, stored outside Git, and a signed release build in place of the debug APK.
 2. Biometric app lock and the decision on locked background reading.
 3. Backup polish: readable export with a warning, restore conflict report, a reminder to export.
-4. Delete recovery (trash), drafts, storage-full handling and the SQLCipher notice.
+4. Delete recovery (trash), drafts with a choice when the item changed underneath, storage-full handling and the SQLCipher notice.
 5. Privacy boundaries as screens: privacy class defaults and what each allows.
