@@ -3,10 +3,22 @@
 # sharing, OCR, PDF reading, search, reminder, encrypted backup, restore into a wiped app, and the
 # restored reminder's notification with its Snooze and Done buttons. Missing keep rules fail here.
 set -euo pipefail
+. "$(dirname "$0")/disposable-device.sh"
 
 APP=dev.tuckcue.app
 tools="$ANDROID_HOME/build-tools/36.0.0"
 work=$(mktemp -d)
+# Every file this run creates on the device has this run's name and is listed in $work/created.
+run="tuckcue-smoke-$(date +%s)-$RANDOM"
+dir="/sdcard/Download/$run"
+: > "$work/created"
+created() { echo "$1" >> "$work/created"; }
+# Backups anywhere in shared storage, as "sha256  path" lines. Read only.
+backups() {
+    # The trailing slash makes find enter /sdcard, which is a symlink.
+    adb shell "find /sdcard/ -name '*.tcbk' -type f 2>/dev/null | while read -r f; do sha256sum \"\$f\"; done" |
+        tr -d '\r' | sed 's#/sdcard//#/sdcard/#' | sort
+}
 ui() { python3 scripts/ui.py "$@"; }
 say() { echo "EVIDENCE release smoke: $*"; }
 
@@ -17,6 +29,12 @@ cleanup() {
         adb shell cat /sdcard/ui.xml | grep -o 'text="[^"]\+"' | head -40 || true
     fi
     adb shell settings put global auto_time 1 >/dev/null 2>&1 || true
+    for ime in $(cat "$work/keyboards" 2>/dev/null); do adb shell ime enable "$ime" >/dev/null 2>&1 || true; done
+    # Exact paths this run created, never a pattern.
+    while read -r path; do
+        [ -n "$path" ] && adb shell "rm -f -- \"$path\"" < /dev/null >/dev/null 2>&1 || true
+    done < "$work/created"
+    adb shell "rmdir -- \"$dir\"" >/dev/null 2>&1 || true
     # The throwaway signature would block later debug installs.
     adb uninstall "$APP" >/dev/null 2>&1 || true
     rm -rf "$work"
@@ -33,12 +51,13 @@ open_app() {
     adb shell am force-stop "$APP"
     adb shell am start -W -n "$APP/.MainActivity" >/dev/null
 }
-# Puts a file in shared storage and prints its MediaStore URI.
+# Puts a file in this run's directory and prints its MediaStore URI.
 publish() { # local-path name
-    adb shell mkdir -p /sdcard/Download
-    [ -z "$1" ] || adb push "$1" "/sdcard/Download/$2" >/dev/null
-    adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file:///sdcard/Download/$2" >/dev/null
-    adb shell content call --uri content://media --method scan_file --arg "/sdcard/Download/$2" >/dev/null 2>&1 || true
+    adb shell mkdir -p "$dir"
+    [ -z "$1" ] || adb push "$1" "$dir/$2" >/dev/null
+    created "$dir/$2"
+    adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$dir/$2" >/dev/null
+    adb shell content call --uri content://media --method scan_file --arg "$dir/$2" >/dev/null 2>&1 || true
     sleep 5
     local id
     # Matched by path: Android 9 leaves the display name of a document empty.
@@ -73,13 +92,22 @@ keytool -genkeypair -keystore "$work/smoke.jks" -storepass smokepass -keypass sm
 "$tools/apksigner" sign --ks "$work/smoke.jks" --ks-pass pass:smokepass --out "$work/smoke.apk" \
     app/build/outputs/apk/release/app-release-unsigned.apk
 
-# Typed passphrases need no keyboard covering the dialogs.
-for ime in $(adb shell ime list -s); do adb shell ime disable "$ime" >/dev/null; done
+# Typed passphrases need no keyboard covering the dialogs; the keyboards come back at the end.
+adb shell ime list -s | tr -d '\r' > "$work/keyboards"
+for ime in $(cat "$work/keyboards"); do adb shell ime disable "$ime" >/dev/null; done
 # The reboot check leaves the screen off.
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
 adb uninstall "$APP" >/dev/null 2>&1 || true
-adb shell rm -f '/sdcard/Download/*.tcbk' '/sdcard/Download/smoke.*'
+# Stand-ins for backups the owner already has, one under the name the export will suggest, so the
+# check below proves the export neither deletes nor overwrites any of them.
+today=$(adb shell date +%Y-%m-%d | tr -d '\r')
+for decoy in "/sdcard/Download/tuckcue-$today.tcbk" "/sdcard/Download/$run-existing.tcbk"; do
+    if adb shell "[ -e \"$decoy\" ]"; then continue; fi
+    adb shell "echo 'not a backup: $run' > \"$decoy\""
+    created "$decoy"
+done
+backups > "$work/before"
 adb install -r "$work/smoke.apk" >/dev/null
 allow_alerts
 adb logcat -c
@@ -91,8 +119,9 @@ ui wait 'Done' 90
 ui tap 'Done'
 
 # A screenshot of the running app, shared back: only OCR can connect it to the word on screen.
-adb shell screencap -p /sdcard/Download/smoke.png
-uri=$(publish '' smoke.png)
+adb shell mkdir -p "$dir"
+adb shell screencap -p "$dir/$run.png"
+uri=$(publish '' "$run.png")
 share_file "$uri" image/png
 
 python3 - "$work/smoke.pdf" <<'PY'
@@ -115,7 +144,7 @@ pdf += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
 pdf += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, start)
 open(sys.argv[1], "wb").write(pdf)
 PY
-uri=$(publish "$work/smoke.pdf" smoke.pdf)
+uri=$(publish "$work/smoke.pdf" "$run.pdf")
 share_file "$uri" application/pdf
 
 search_finds SMOKETEXT 'Image · local complete' 'Pdf · local complete'
@@ -139,6 +168,11 @@ ui form smokepass123 'Export' 'Passphrase' 2
 ui tap 'Save'
 ui wait 'Encrypted backup written\..*' 180
 say "encrypted backup written"
+# The new backup is the one file that was not there before.
+new=$(comm -13 <(cut -d' ' -f3- "$work/before" | sort) <(backups | cut -d' ' -f3- | sort))
+[ "$(printf '%s\n' "$new" | grep -c .)" -eq 1 ] || { echo "expected one new backup, found: $new" >&2; exit 1; }
+created "$new"
+say "backup saved as $(basename "$new")"
 
 # Wiping the app removes the database, the files and the Keystore keys, as a reinstall would.
 adb shell pm clear "$APP" >/dev/null
@@ -147,7 +181,7 @@ open_app
 ui wait 'Nothing saved yet\.'
 ui tap 'Backup'
 ui tap 'Restore backup'
-ui tap 'tuckcue-.*\.tcbk.*' 90
+ui tap "$(python3 -c 'import re,sys; print(re.escape(sys.argv[1]))' "$(basename "$new")").*" 90
 ui form smokepass123 'Restore' 'Passphrase' 1
 ui wait 'Restored 3\. 0 already present\.' 180
 say "restored 3 items into a wiped app"
@@ -205,6 +239,14 @@ open_app
 ui tap 'SMOKETEXT'
 ui wait '.* none · done'
 say "Done completed the reminder"
+
+# Every backup that existed before the run is still there, byte for byte.
+missing=$(comm -23 "$work/before" <(backups))
+if [ -n "$missing" ]; then
+    echo "existing backups were changed or removed: $missing" >&2
+    exit 1
+fi
+say "$(grep -c . "$work/before") existing backup(s) untouched"
 
 fatal=$(adb logcat -d -b crash | grep -c "$APP" || true)
 say "crash lines=$fatal"

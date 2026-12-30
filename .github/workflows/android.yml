@@ -65,6 +65,9 @@ jobs:
     name: Emulator API ${{ matrix.api }} ${{ matrix.target }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      # The emulator is created for this job and discarded with it.
+      TUCKCUE_DISPOSABLE_DEVICE: "1"
     strategy:
       fail-fast: false
       matrix:

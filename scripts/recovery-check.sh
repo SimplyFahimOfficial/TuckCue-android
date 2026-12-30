@@ -2,6 +2,7 @@
 # Real process death during an import, and reminder delivery with notifications denied. Needs the
 # debug and androidTest APKs; the test APK provides a file that never finishes opening.
 set -euo pipefail
+. "$(dirname "$0")/disposable-device.sh"
 
 APP=dev.tuckcue.app
 ui() { python3 scripts/ui.py "$@"; }

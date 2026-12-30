@@ -2,6 +2,7 @@
 # Runs on a booted emulator: instrumentation tests, then the reboot check. Writes evidence.txt
 # containing only synthetic benchmark and verification lines.
 set -uo pipefail
+. "$(dirname "$0")/disposable-device.sh"
 
 # Fresh images can report boot complete and then restart system_server. Wait until the framework
 # has answered for 30 seconds in a row before installing anything.

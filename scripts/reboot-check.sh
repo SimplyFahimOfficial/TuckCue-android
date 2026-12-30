@@ -2,6 +2,7 @@
 # Emulator check: a confirmed reminder survives force-stop (after relaunch) and a reboot, and fires
 # while the device is forced into Doze. Needs a booted emulator and the debug + androidTest APKs.
 set -euo pipefail
+. "$(dirname "$0")/disposable-device.sh"
 
 APP=dev.tuckcue.app
 DELAY=${DELAY:-420}
@@ -57,6 +58,9 @@ posted() {
     grep -q REBOOTCHECK <<<"$out"
 }
 
+# Battery and idle overrides are undone however the check ends.
+trap 'adb shell dumpsys deviceidle unforce >/dev/null 2>&1 || true; adb shell dumpsys battery reset >/dev/null 2>&1 || true' EXIT
+
 # Deep Doze is disabled on some emulator images, and force-idle then only prints a complaint.
 adb shell dumpsys deviceidle enable >/dev/null
 adb shell dumpsys battery unplug
@@ -77,5 +81,3 @@ else
     echo "EVIDENCE reminder NOT delivered" >&2
     exit 1
 fi
-adb shell dumpsys deviceidle unforce >/dev/null
-adb shell dumpsys battery reset
