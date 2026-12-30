@@ -341,7 +341,8 @@ class ReminderTest {
         val snooze = button(reminder.id, "Snooze")
         val next = stored(reminder.id)
         app.reminders.deleteItem(item.id) { app.repository.delete(item.id) }
-        assertTrue(!shown(reminder.id))
+        // Cancelling is asynchronous in the notification service.
+        eventually { !shown(reminder.id) }
         assertTrue(!armed(reminder.id))
         snooze.press()
         done.press()
