@@ -1,0 +1,467 @@
+package dev.tuckcue.app.ui
+
+import android.Manifest
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.text.format.Formatter
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.tuckcue.app.BuildConfig
+import dev.tuckcue.app.R
+import dev.tuckcue.app.capture.SharedText
+import dev.tuckcue.app.extract.ActionHit
+import dev.tuckcue.app.storage.CaptureStatus
+import dev.tuckcue.app.storage.Kind
+import dev.tuckcue.app.storage.Privacy
+import dev.tuckcue.app.storage.Recurrence
+import dev.tuckcue.app.storage.ReminderState
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+
+private val inline = Regex("\\*\\*(.+?)\\*\\*|(?<![\\p{L}\\p{N}])_(.+?)_(?![\\p{L}\\p{N}])|(https?://[^\\s<>\"]+[^\\s<>\".,;:!?)\\]])")
+
+/** Bold, italic and web links. Links open in the browser only when tapped. */
+@Composable
+private fun styled(text: String): AnnotatedString {
+    val link = TextLinkStyles(SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline))
+    return buildAnnotatedString {
+        var at = 0
+        for (match in inline.findAll(text)) {
+            append(text.substring(at, match.range.first))
+            val (bold, italic, url) = match.destructured
+            when {
+                bold.isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(bold) }
+                italic.isNotEmpty() -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(italic) }
+                else -> withLink(LinkAnnotation.Url(url, link)) { append(url) }
+            }
+            at = match.range.last + 1
+        }
+        append(text.substring(at))
+    }
+}
+
+@Composable
+private fun NoteBody(body: String, onToggle: ((Int) -> Unit)?) {
+    // shortcut: every line is composed at once; split into a lazy list if very long notes scroll poorly.
+    val blocks = remember(body) { Markdown.parse(body.take(20_000)) }
+    SelectionContainer {
+        Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
+            blocks.forEach { block ->
+                when (block) {
+                    is Markdown.Block.Heading -> Text(
+                        styled(block.text),
+                        Modifier.semantics { heading() },
+                        style = when (block.level) {
+                            1 -> MaterialTheme.typography.headlineSmall
+                            2 -> MaterialTheme.typography.titleLarge
+                            else -> MaterialTheme.typography.titleMedium
+                        },
+                    )
+                    is Markdown.Block.Bullet -> Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                        Text(block.marker, style = MaterialTheme.typography.bodyLarge)
+                        Text(styled(block.text), style = MaterialTheme.typography.bodyLarge)
+                    }
+                    is Markdown.Block.Check -> Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .toggleable(block.done, enabled = onToggle != null, role = Role.Checkbox) { onToggle?.invoke(block.line) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Space.s),
+                    ) {
+                        Checkbox(block.done, null)
+                        Text(
+                            block.text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            textDecoration = if (block.done) TextDecoration.LineThrough else null,
+                        )
+                    }
+                    is Markdown.Block.Paragraph -> Text(styled(block.text), style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+        }
+    }
+    if (body.length > 20_000) Text("Only the first 20,000 characters are shown here. Edit to see the rest.")
+}
+
+private fun privacyMeaning(privacy: Privacy) = when (privacy) {
+    Privacy.PRIVATE -> "Never leaves this phone."
+    Privacy.PREVIEW -> "Would ask you before each AI request."
+    Privacy.PUBLIC -> "May be sent to an AI provider you have approved."
+}
+
+@Composable
+fun DetailScreen(viewModel: MainViewModel, id: Long, pickers: Pickers) {
+    val current by viewModel.detail.collectAsStateWithLifecycle()
+    val state = current?.takeIf { it.item.id == id }
+    TopBar("Saved item", onBack = viewModel::back) {
+        val item = state?.item ?: return@TopBar
+        if (item.deletedAt == null && item.captureStatus != CaptureStatus.COPYING) {
+            ActionIcon(R.drawable.ic_edit, "Edit") { viewModel.open(Route.edit(item.id)) }
+        }
+    }
+    if (state == null) Loading() else Detail(viewModel, state, pickers)
+}
+
+@Composable
+private fun Detail(viewModel: MainViewModel, state: DetailState, pickers: Pickers) {
+    val item = state.item
+    val context = LocalContext.current
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    var moving by rememberSaveable { mutableStateOf(false) }
+    var collecting by rememberSaveable { mutableStateOf(false) }
+    val folders by viewModel.folders.collectAsStateWithLifecycle()
+    val collections by viewModel.collections.collectAsStateWithLifecycle()
+    val trashed = item.deletedAt != null
+
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            Modifier.widthIn(max = Space.contentWidth).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(start = Space.m, end = Space.m, bottom = Space.xl),
+            verticalArrangement = Arrangement.spacedBy(Space.s),
+        ) {
+            Text(item.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+            Text(statusLine(item), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            val small = MaterialTheme.typography.bodySmall
+            if (item.analysisNote.isNotEmpty()) Text(item.analysisNote, style = small)
+            if (item.meta.isNotEmpty()) Text(item.meta, style = small)
+            Text("Saved ${format(item.createdAt)} · changed ${format(item.updatedAt)}", style = small)
+
+            if (trashed) {
+                Text("This item is in the trash.", color = MaterialTheme.colorScheme.error)
+                Button(onClick = { viewModel.restoreFromTrash(item.id) }) { Text("Restore") }
+                TextButton(onClick = { confirmDelete = true }) { Text("Delete for good") }
+            }
+            if (item.captureStatus == CaptureStatus.FAILED) {
+                // Nothing was saved, so there is nothing to read again; only the source has the file.
+                Text("The file was not saved. Pick it again to keep it, or share it again.", style = small)
+                OutlinedButton(onClick = { pickers.replace(item.id) }) { Text("Pick the file again") }
+            }
+            item.attachment?.let { Preview(it, item.mime, item.kind, item.sizeBytes, item.title) }
+            if (item.body.isNotEmpty()) NoteBody(item.body, if (trashed) null else { line -> viewModel.toggleCheck(item.id, line) })
+            if (item.summary.isNotEmpty()) {
+                SectionHeader("Summary")
+                Text(item.summary)
+            }
+
+            if (state.attachments.isNotEmpty()) SectionHeader("Attachments (${state.attachments.size})")
+            state.attachments.forEach { file ->
+                Panel(onClick = null) {
+                    Column(Modifier.padding(Space.m)) {
+                        Text(file.name, style = MaterialTheme.typography.titleSmall)
+                        Text(Formatter.formatShortFileSize(context, file.sizeBytes), style = small)
+                        Preview(file.file, file.mime, Kind.FILE, file.sizeBytes, file.name)
+                        if (!trashed) TextButton(onClick = { viewModel.detach(file.id) }) { Text("Remove") }
+                    }
+                }
+            }
+            if (item.extractedText.isNotEmpty()) ExtractedText(item.extractedText, state.searchTerms)
+
+            if (!trashed) {
+                if (item.completedAt == null) Reminders(viewModel, state)
+
+                SectionHeader("Organize")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    AssistChip(
+                        onClick = { moving = true },
+                        label = { Text(state.folder?.let { "Folder: ${it.name}" } ?: "Move to folder") },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_folder), null) },
+                    )
+                    AssistChip(
+                        onClick = { collecting = true },
+                        label = {
+                            Text(if (state.collections.isEmpty()) "Collections" else state.collections.joinToString { it.name })
+                        },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_collection), null) },
+                    )
+                    AssistChip(
+                        onClick = { pickers.attach(item.id) },
+                        label = { Text("Add files") },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_attach), null) },
+                    )
+                }
+                if (item.kind == Kind.TASK) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                        FilterChip(
+                            selected = item.completedAt != null,
+                            onClick = { viewModel.setDone(item.id, item.completedAt == null) },
+                            label = { Text(if (item.completedAt == null) "Mark done" else "Completed") },
+                        )
+                        AssistChip(
+                            onClick = {
+                                pickDate(context, item.dueDay?.let(LocalDate::ofEpochDay) ?: LocalDate.now()) {
+                                    viewModel.setDue(item.id, it)
+                                }
+                            },
+                            label = { Text(item.dueDay?.let { "Due ${formatDay(it)}" } ?: "Set due date") },
+                        )
+                        if (item.dueDay != null) TextButton(onClick = { viewModel.setDue(item.id, null) }) { Text("Clear date") }
+                    }
+                }
+
+                SectionHeader("Privacy")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    Privacy.entries.forEach { privacy ->
+                        FilterChip(
+                            selected = item.privacy == privacy,
+                            onClick = { viewModel.setPrivacy(item.id, privacy) },
+                            label = { Text(privacy.name.lowercase()) },
+                        )
+                    }
+                }
+                val forced = item.privacy != Privacy.PRIVATE &&
+                    (state.collections.any { it.isPrivate } || folderIsPrivate(state.folder?.id, folders))
+                Text(
+                    if (forced) "Treated as private because its folder or collection is private." else privacyMeaning(item.privacy),
+                    style = small,
+                )
+                Text("This version has no network access, so nothing can be sent.", style = small)
+
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    if (item.captureStatus == CaptureStatus.SAVED) {
+                        OutlinedButton(onClick = { viewModel.retryAnalysis(item.id) }) { Text("Read again") }
+                    }
+                    TextButton(onClick = { viewModel.trash(item.id) }) { Text("Move to trash") }
+                }
+            }
+        }
+    }
+
+    if (confirmDelete) {
+        ConfirmDialog(
+            "Delete for good?",
+            "The saved copy and its reminders are removed. Exported backups keep their own copy.",
+            "Delete",
+            onDismiss = { confirmDelete = false },
+        ) { viewModel.delete(item.id) }
+    }
+    if (moving) {
+        ChoiceDialog("Move to folder", onDismiss = { moving = false }) {
+            TextButton(onClick = { viewModel.move(item.id, null); moving = false }) { Text("No folder") }
+            folders.forEach { folder ->
+                TextButton(onClick = { viewModel.move(item.id, folder.id); moving = false }) {
+                    Text(folderPath(folder.id, folders))
+                }
+            }
+            if (folders.isEmpty()) Text("Create folders in the Library.")
+        }
+    }
+    if (collecting) {
+        var naming by rememberSaveable { mutableStateOf(false) }
+        ChoiceDialog("Collections", onDismiss = { collecting = false }) {
+            collections.forEach { collection ->
+                val member = state.collections.any { it.id == collection.id }
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .toggleable(member, role = Role.Checkbox) { viewModel.setMember(item.id, collection.id, it) },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space.s),
+                ) {
+                    Checkbox(member, null)
+                    Text(collection.name)
+                }
+            }
+            TextButton(onClick = { naming = true }) { Text("New collection") }
+        }
+        if (naming) NameDialog("New collection", onDismiss = { naming = false }) { name, _ -> viewModel.createCollection(name, item.id) }
+    }
+}
+
+@Composable
+private fun ExtractedText(text: String, terms: List<String>) {
+    var start by rememberSaveable(text, terms) { mutableIntStateOf(TextWindow.initialStart(text, terms)) }
+    val end = TextWindow.end(text, start)
+    SectionHeader("Text read from the file")
+    if (text.length > TextWindow.SIZE) {
+        Text(
+            "Showing characters ${start + 1}–$end of ${text.length}",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+    SelectionContainer { Text(text.substring(start, end)) }
+    if (text.length > TextWindow.SIZE) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(enabled = start > 0, onClick = { start = TextWindow.clamp(text, start - TextWindow.SIZE) }) {
+                Text("Earlier text")
+            }
+            TextButton(enabled = end < text.length, onClick = { start = TextWindow.clamp(text, end) }) {
+                Text("Later text")
+            }
+        }
+    }
+}
+
+private data class PendingReminder(
+    val itemId: Long,
+    val text: String,
+    val at: LocalDateTime,
+    val recurrence: Recurrence,
+) : java.io.Serializable
+
+@Composable
+private fun Reminders(viewModel: MainViewModel, state: DetailState) {
+    val context = LocalContext.current
+    var pending by rememberSaveable { mutableStateOf<PendingReminder?>(null) }
+    var recurrence by remember { mutableStateOf(Recurrence.NONE) }
+    // Asked only when the first reminder is confirmed. A denial still keeps the reminder listed.
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        pending?.let { viewModel.remind(it.itemId, it.text, it.at, it.recurrence) }
+        pending = null
+    }
+
+    fun confirm(text: String, at: LocalDateTime) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pending = PendingReminder(state.item.id, text, at, recurrence)
+            permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.remind(state.item.id, text, at, recurrence)
+        }
+    }
+
+    SectionHeader("Reminders")
+    if (state.reminders.isNotEmpty()) ReminderPermissions()
+    state.reminders.forEach { reminder ->
+        Panel(onClick = null) {
+            Column(Modifier.padding(12.dp)) {
+                Text(reminder.text)
+                Text(
+                    "${format(reminder.snoozedUntil ?: reminder.nextAt)} · " +
+                        "${reminder.recurrence.name.lowercase()} · ${reminder.state.name.lowercase()}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (reminder.state == ReminderState.SCHEDULED) {
+                    TextButton(onClick = { viewModel.cancelReminder(reminder.id) }) { Text("Cancel reminder") }
+                }
+            }
+        }
+    }
+
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Recurrence.entries.forEach {
+            FilterChip(selected = recurrence == it, onClick = { recurrence = it }, label = { Text("repeat ${it.name.lowercase()}") })
+        }
+    }
+    state.suggestions.forEach { suggestion ->
+        Panel(onClick = null) {
+            Column(Modifier.padding(12.dp)) {
+                Text("Suggested: ${suggestion.text}")
+                Text(describeDue(suggestion), style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(
+                    onClick = {
+                        pickDateTime(context, suggestion.due?.date, suggestion.time) { confirm(suggestion.text, it) }
+                    },
+                ) { Text("Choose time and confirm") }
+            }
+        }
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(
+            onClick = {
+                pickDateTime(context, null, null) { confirm(state.item.title, it) }
+            },
+        ) { Text("Add reminder") }
+        // Diagnostic shortcut for device testing; compiled out of release builds.
+        if (BuildConfig.DEBUG) {
+            TextButton(
+                onClick = {
+                    confirm(state.item.title, LocalDateTime.now().plusMinutes(1))
+                },
+            ) { Text("Test: in 1 minute") }
+        }
+    }
+}
+
+private fun describeDue(suggestion: ActionHit): String {
+    val due = suggestion.due ?: return "No date found"
+    val date = due.date?.toString() ?: "unresolved"
+    return "“${due.dateText}” → $date" + (due.note?.let { " ($it)" } ?: "")
+}
+
+/** Both pickers must be completed; nothing is scheduled from a suggestion alone. */
+private fun pickDateTime(context: Context, date: LocalDate?, time: LocalTime?, onPicked: (LocalDateTime) -> Unit) {
+    val initialDate = date ?: LocalDate.now().plusDays(1)
+    val initialTime = time ?: LocalTime.of(9, 0)
+    DatePickerDialog(
+        context,
+        { _, year, month, day ->
+            TimePickerDialog(
+                context,
+                { _, hour, minute -> onPicked(LocalDateTime.of(year, month + 1, day, hour, minute)) },
+                initialTime.hour,
+                initialTime.minute,
+                android.text.format.DateFormat.is24HourFormat(context),
+            ).show()
+        },
+        initialDate.year,
+        initialDate.monthValue - 1,
+        initialDate.dayOfMonth,
+    ).show()
+}
+
+/** "Parent / Child", stopping if a damaged library ever held a loop. */
+fun folderPath(id: Long, folders: List<dev.tuckcue.app.storage.Folder>): String =
+    folderChain(id, folders).asReversed().joinToString(" / ") { it.name }
+
+fun folderIsPrivate(id: Long?, folders: List<dev.tuckcue.app.storage.Folder>) =
+    id != null && folderChain(id, folders).any { it.isPrivate }
+
+private fun folderChain(id: Long, folders: List<dev.tuckcue.app.storage.Folder>): List<dev.tuckcue.app.storage.Folder> {
+    val byId = folders.associateBy { it.id }
+    return generateSequence(byId[id]) { byId[it.parentId] }.take(folders.size).toList()
+}

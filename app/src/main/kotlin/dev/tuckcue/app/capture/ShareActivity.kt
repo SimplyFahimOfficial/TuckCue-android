@@ -1,6 +1,37 @@
 package dev.tuckcue.app.capture
 
 import android.app.Application
+import dev.tuckcue.app.ui.iconFor
+import dev.tuckcue.app.ui.folderPath
+import dev.tuckcue.app.ui.Space
+import dev.tuckcue.app.storage.Folder
+import dev.tuckcue.app.analysis.AnalysisWorker
+import dev.tuckcue.app.R
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.res.painterResource
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Composable
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.Button
+import androidx.compose.material3.AssistChip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.Box
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.AnimatedVisibility
+import android.view.WindowManager
+import android.view.Gravity
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -48,6 +79,8 @@ data class ShareState(
     /** Every stream is open, so closing the sheet can no longer lose access to a file. */
     val opened: Boolean = false,
     val problem: String? = null,
+    val folderId: Long? = null,
+    val note: String = "",
 )
 
 /** Runs the import in the application scope so dismissing the sheet never cancels a copy. */
@@ -111,6 +144,41 @@ class ShareViewModel @JvmOverloads constructor(
         change { results.forEach { app.repository.writePrivacy(it.item.id) } }
     }
 
+    val folders = MutableStateFlow<List<Folder>>(emptyList())
+
+    fun loadFolders() = change {
+        app.ready.await()
+        folders.value = app.repository.library.folders()
+    }
+
+    /** Files everything this sheet saved; null takes it out again. */
+    fun setFolder(folderId: Long?) {
+        state.update { it.copy(folderId = folderId) }
+        val results = state.value.results
+        change { results.forEach { saved -> app.repository.modify(saved.item.id) { it.copy(folderId = folderId) } } }
+    }
+
+    fun setNote(note: String) = state.update { it.copy(note = note) }
+
+    /** Appends the typed note to what was saved. Safe to call again: the note is taken once. */
+    fun keepNote() {
+        var note = ""
+        state.update {
+            note = it.note.trim()
+            it.copy(note = "")
+        }
+        val results = state.value.results
+        if (note.isEmpty()) return
+        change {
+            results.forEach { saved ->
+                val edited = app.repository.edit(saved.item.id, System.currentTimeMillis()) {
+                    it.copy(body = if (it.body.isEmpty()) note else "${it.body}\n\n$note")
+                }
+                if (edited != null) AnalysisWorker.enqueue(app, saved.item.id)
+            }
+        }
+    }
+
     /** Removes what this share created; earlier duplicates stay. */
     fun undo() = change {
         state.value.results.filterNot { it.duplicate }.forEach { saved ->
@@ -139,65 +207,137 @@ class ShareActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val payload = SharePayload.from(this, intent)
         viewModel.start(payload)
+        viewModel.loadFolders()
         // Which fields another app supplied, for checking real shares on a device. Never logged.
         val received = "Received: ${intent.action?.substringAfterLast('.')} · ${intent.type} · " +
             "subject ${if (payload.subject == null) "no" else "yes"} · " +
             "${payload.text?.length ?: 0} characters · ${payload.uris.size} file(s)"
         // Closing the activity ends the URI grant, so it stays until every file is open.
         setFinishOnTouchOutside(false)
+        window.setGravity(Gravity.BOTTOM)
+        window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
+        val lock = (application as App).lock
+        if (lock.enabled) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setContent {
             TuckCueTheme {
                 val state by viewModel.state.collectAsStateWithLifecycle()
+                val folders by viewModel.folders.collectAsStateWithLifecycle()
                 BackHandler(enabled = !state.opened && !state.done) {}
-                Surface(shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()).padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        val saved = state.results.count { it.item.captureStatus == CaptureStatus.SAVED }
-                        Text(
-                            when {
-                                !state.done -> "Saving ${state.results.size + 1} of ${state.total}…"
-                                saved == 0 -> "Not saved"
-                                saved < state.results.size -> "Saved $saved of ${state.results.size}"
-                                state.results.all { it.duplicate } -> "Already in TuckCue"
-                                else -> "Saved to TuckCue"
-                            },
-                            style = MaterialTheme.typography.titleLarge,
-                        )
-                        state.problem?.let { Text(it) }
-                        if (BuildConfig.DEBUG) Text(received, style = MaterialTheme.typography.labelSmall)
-                        state.results.forEach {
-                            Text(it.item.title, maxLines = 1)
-                            Text(statusLine(it.item), style = MaterialTheme.typography.bodySmall)
-                        }
-                        if (state.done && saved > 0) {
-                            // Items that were already private stay so; the switch shows that and is locked.
-                            val canChange = state.results.any { it.item.privacy != Privacy.PRIVATE }
-                            val checked = state.private || !canChange
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .toggleable(checked, enabled = canChange, role = Role.Switch) { viewModel.setPrivate(it) },
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("Private: never send to AI")
-                                Switch(checked = checked, onCheckedChange = null, enabled = canChange)
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (state.done && state.results.any { !it.duplicate }) {
-                                TextButton(onClick = { viewModel.undo(); finish() }) { Text("Undo") }
-                            }
-                            if (state.opened || state.done) {
-                                TextButton(onClick = { finish() }) { Text(if (state.done) "Done" else "Hide") }
-                            } else {
-                                TextButton(onClick = { viewModel.stop() }) { Text("Stop") }
+                var shown by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) { shown = true }
+                AnimatedVisibility(shown, enter = slideInVertically { it / 3 } + fadeIn()) {
+                    Sheet(state, folders, lock.locked, if (BuildConfig.DEBUG) received else null)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun Sheet(state: ShareState, folders: List<Folder>, locked: Boolean, received: String?) {
+        var choosing by remember { mutableStateOf(false) }
+        Surface(
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()).padding(Space.l),
+                verticalArrangement = Arrangement.spacedBy(Space.s),
+            ) {
+                val saved = state.results.count { it.item.captureStatus == CaptureStatus.SAVED }
+                Text(
+                    when {
+                        !state.done -> "Saving ${state.results.size + 1} of ${state.total}…"
+                        saved == 0 -> "Not saved"
+                        saved < state.results.size -> "Saved $saved of ${state.results.size}"
+                        state.results.all { it.duplicate } -> "Already in TuckCue"
+                        else -> "Saved to TuckCue"
+                    },
+                    Modifier.semantics {
+                        heading()
+                        liveRegion = LiveRegionMode.Polite
+                    },
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                if (!state.done) LinearProgressIndicator(Modifier.fillMaxWidth())
+                state.problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                received?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
+                // Titles would show what is in the library to whoever holds a locked app.
+                if (!locked) {
+                    state.results.forEach {
+                        Row(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+                            Icon(painterResource(iconFor(it.item.kind)), null, tint = MaterialTheme.colorScheme.primary)
+                            Column {
+                                Text(it.item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(statusLine(it.item), style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
                 }
+                if (state.done && saved > 0) {
+                    OutlinedTextField(
+                        state.note,
+                        viewModel::setNote,
+                        label = { Text("Add a note (optional)") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (!locked && folders.isNotEmpty()) {
+                        Box {
+                            AssistChip(
+                                onClick = { choosing = true },
+                                label = { Text(state.folderId?.let { "Folder: ${folderPath(it, folders)}" } ?: "Choose folder") },
+                                leadingIcon = { Icon(painterResource(R.drawable.ic_folder), null) },
+                            )
+                            DropdownMenu(choosing, onDismissRequest = { choosing = false }) {
+                                DropdownMenuItem({ Text("No folder") }, onClick = { choosing = false; viewModel.setFolder(null) })
+                                folders.forEach { folder ->
+                                    DropdownMenuItem(
+                                        { Text(folderPath(folder.id, folders)) },
+                                        onClick = { choosing = false; viewModel.setFolder(folder.id) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    // Items that were already private stay so; the switch shows that and is locked.
+                    val canChange = state.results.any { it.item.privacy != Privacy.PRIVATE }
+                    val checked = state.private || !canChange
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .toggleable(checked, enabled = canChange, role = Role.Switch) { viewModel.setPrivate(it) },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Private: never send to AI")
+                        Switch(checked = checked, onCheckedChange = null, enabled = canChange)
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.End)) {
+                    if (state.done && state.results.any { !it.duplicate }) {
+                        TextButton(onClick = { viewModel.setNote(""); viewModel.undo(); finish() }) { Text("Undo") }
+                    }
+                    if (state.opened || state.done) {
+                        Button(onClick = { finish() }) { Text(if (state.done) "Done" else "Hide") }
+                    } else {
+                        TextButton(onClick = { viewModel.stop() }) { Text("Stop") }
+                    }
+                }
             }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        (application as App).lock.foreground()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // However the sheet is left, a typed note is not lost.
+        if (!isChangingConfigurations) {
+            viewModel.keepNote()
+            (application as App).lock.background()
         }
     }
 }

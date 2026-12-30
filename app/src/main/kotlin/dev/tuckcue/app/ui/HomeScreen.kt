@@ -1,0 +1,89 @@
+package dev.tuckcue.app.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.tuckcue.app.R
+import dev.tuckcue.app.storage.EditDraft
+import dev.tuckcue.app.storage.Kind
+import dev.tuckcue.app.tasks.TaskGroups
+import java.time.LocalDate
+
+@Composable
+fun HomeScreen(viewModel: MainViewModel, pickers: Pickers) {
+    val draft = viewModel.draft
+    val saving by viewModel.savingRevision.collectAsStateWithLifecycle()
+    val canSave = draft.text.isNotBlank() && saving != draft.revision
+    val recent by viewModel.recent.collectAsStateWithLifecycle()
+    val drafts by viewModel.drafts.collectAsStateWithLifecycle()
+    val tasks by viewModel.tasks.collectAsStateWithLifecycle()
+    val today = LocalDate.now().toEpochDay()
+    val due = tasks.filter { it.completedAt == null && it.dueDay != null && it.dueDay <= today }
+
+    TopBar("TuckCue") { SettingsAction(viewModel) }
+    Page {
+        item(key = "capture") {
+            Panel(onClick = null) {
+                Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+                    OutlinedTextField(
+                        draft.text,
+                        viewModel::setDraft,
+                        label = { Text("Write a note or paste a link") },
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 6,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                        Button(enabled = canSave, onClick = { viewModel.saveDraft(Kind.NOTE) }) { Text("Save note") }
+                        OutlinedButton(enabled = canSave, onClick = { viewModel.saveDraft(Kind.TASK) }) { Text("Save task") }
+                        TextButton(onClick = pickers.images) { Text("Import screenshot") }
+                        TextButton(onClick = pickers.files) { Text("Import file") }
+                    }
+                }
+            }
+        }
+        if (drafts.isNotEmpty()) {
+            item(key = "drafts") { SectionHeader("Unsaved edits") }
+            items(drafts, key = { "draft${it.itemId}" }) { kept ->
+                Panel(onClick = { viewModel.open(Route.edit(kept.itemId)) }) {
+                    Text(
+                        kept.title.ifBlank { kept.body.lineSequence().firstOrNull().orEmpty().ifBlank { "Untitled" } } +
+                            if (kept.itemId == EditDraft.NEW_NOTE) " · new note" else " · tap to continue",
+                        Modifier.padding(Space.m),
+                        maxLines = 2,
+                    )
+                }
+            }
+        }
+        if (due.isNotEmpty()) {
+            item(key = "due") { SectionHeader("Due now") }
+            items(due, key = { "due${it.id}" }) { task -> TaskRow(viewModel, task, Modifier.animateItem()) }
+        }
+        item(key = "recent") { SectionHeader("Recently saved") }
+        when {
+            recent.loading -> item { Loading() }
+            recent.items.isEmpty() -> item {
+                EmptyState(R.drawable.ic_add, "Nothing saved yet.", "Write a note above, or share something to TuckCue from another app.")
+            }
+            else -> items(recent.items, key = { it.id }) { item ->
+                ItemRow(
+                    item,
+                    onClick = { viewModel.open(Route.item(item.id)) },
+                    modifier = Modifier.animateItem(),
+                    onTrash = { viewModel.trash(item.id) },
+                )
+            }
+        }
+    }
+}
