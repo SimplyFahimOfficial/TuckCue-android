@@ -51,6 +51,13 @@ Example of a candidate before user confirmation
 }
 ```
 
+## As built in 0.2.0
+
+- An item keeps its captured original on the item row; files added later are `Attachment` rows. This left M0's capture and duplicate paths unchanged.
+- A folder is optional and nests; collections are many-to-many. Deleting either keeps the items.
+- Editors write to a `drafts` table while typing and apply on leaving with a three-way merge. A change on both sides asks the owner.
+- Navigation is a list of route strings in saved state. No navigation, image or biometric library is used.
+
 ## Failure cases to preserve
 
 | Situation | Expected outcome |

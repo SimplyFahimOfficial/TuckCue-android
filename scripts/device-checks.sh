@@ -29,11 +29,14 @@ adb logcat -c
 status=0
 # One module at a time: run together, the OCR benchmark skews the search timings and can starve
 # system_server until its watchdog kills it.
-./gradlew --no-parallel connectedDebugAndroidTest || status=1
-# Screenshots empty the library, so they run alone and only here, on the disposable emulator.
+# Screenshots empty the library, so they run alone and only here, on the disposable emulator. They go
+# first so the reports left behind are the full suite's.
 ./gradlew :app:connectedDebugAndroidTest \
     -Pandroid.testInstrumentationRunnerArguments.class=dev.tuckcue.app.ScreenshotTest \
     -Pandroid.testInstrumentationRunnerArguments.notAnnotation=dev.tuckcue.app.NothingExcluded || status=1
+mkdir -p screenshots
+find app/build/outputs/connected_android_test_additional_output -name '*.png' -exec cp {} screenshots/ \;
+./gradlew --no-parallel connectedDebugAndroidTest || status=1
 adb logcat -d -s TuckCueEvidence:I >> evidence.txt
 ./scripts/recovery-check.sh 2>&1 | tee recovery.txt || status=1
 grep EVIDENCE recovery.txt >> evidence.txt

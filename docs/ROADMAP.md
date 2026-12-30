@@ -1,6 +1,12 @@
 # TuckCue roadmap
 
-**Current stage** · M0 in progress (29 December 2026). The Android project and feasibility prototype exist and pass emulator checks. M0 stays open until the exit checks below marked pending are done. Details are in the [M0 report](M0_FEASIBILITY.md).
+**Current stage** · M1 and M2 implemented (30 December 2026), M0 still open. Neither M1 nor M2 has run on a phone. Details are in the [M0 report](M0_FEASIBILITY.md) and the [M1/M2 report](M1_M2_REPORT.md).
+
+| Milestone | State |
+|---|---|
+| M0 | Open: phone and live-provider checks below |
+| M1 | Implemented, emulator-checked. Real biometric prompt and a release signed with the owner's key are pending |
+| M2 | Implemented, emulator-checked. Real shares, pickers and a full phone disk are pending |
 
 | M0 exit check | State |
 |---|---|
