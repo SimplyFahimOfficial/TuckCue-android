@@ -202,6 +202,41 @@ class ImportRecoveryTest {
     }
 
     @Test
+    fun aDeclaredLengthEndsTheCopyEvenIfThePipeStaysOpen(): Unit = runBlocking {
+        TestLibrary().use { library ->
+            val importer = Importer(targetContext, library.repository, {}, stallMillis = 2_000)
+            try {
+                val job = CoroutineScope(Dispatchers.Default).async { importer.importUris(listOf(uri("bounded/${unique("mp4")}"))) }
+                val result = withTimeout(30_000) { job.await() }.single().item
+                assertEquals(result.analysisNote, CaptureStatus.SAVED, result.captureStatus)
+                assertEquals(3L, result.sizeBytes)
+            } finally {
+                releaseProvider()
+            }
+        }
+    }
+
+    @Test
+    fun providersThatNeverAnswerDoNotStopLaterImports(): Unit = runBlocking {
+        TestLibrary().use { library ->
+            val importer = Importer(targetContext, library.repository, {})
+            val scope = CoroutineScope(Dispatchers.Default)
+            try {
+                val stuck = List(5) { scope.async { importer.importUris(listOf(uri("stall/${unique("mp4")}"))) } }
+                eventually { library.rows().size == 5 }
+                delay(3_000)
+                library.rows().forEach { importer.stop(it.id) }
+                withTimeout(30_000) { stuck.forEach { it.await() } }
+                // Their threads are still blocked in the provider.
+                val later = scope.async { importer.importUris(listOf(uri("ok/${unique("png")}"))) }
+                assertEquals(CaptureStatus.SAVED, withTimeout(30_000) { later.await() }.single().item.captureStatus)
+            } finally {
+                releaseProvider()
+            }
+        }
+    }
+
+    @Test
     fun aQuietCopyCanBeStopped(): Unit = runBlocking {
         TestLibrary().use { library ->
             val importer = Importer(targetContext, library.repository, {})

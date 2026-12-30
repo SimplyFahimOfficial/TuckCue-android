@@ -1,6 +1,7 @@
 package dev.tuckcue.app.capture
 
 import android.content.Context
+import android.content.res.AssetFileDescriptor
 import android.net.Uri
 import android.os.CancellationSignal
 import android.os.SystemClock
@@ -20,7 +21,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -33,6 +33,10 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 data class Saved(val item: Item, val duplicate: Boolean = false)
 
@@ -101,10 +105,15 @@ class Importer(
     private suspend fun openOne(uri: Uri, fallbackMime: String?): OpenedSource = suspendCancellableCoroutine { continuation ->
         val signal = CancellationSignal()
         continuation.invokeOnCancellation { signal.cancel() }
-        providerCalls.execute {
+        val call = Runnable {
             if (continuation.isActive) {
                 continuation.resume(openBlocking(uri, fallbackMime, signal)) { _, late, _ -> runCatching { late.stream?.close() } }
             }
+        }
+        try {
+            providerCalls.execute(call)
+        } catch (_: RejectedExecutionException) {
+            continuation.resume(OpenedSource(UNNAMED, fallbackMime, null, null, TOO_MANY_HUNG)) { _, _, _ -> }
         }
     }
 
@@ -179,20 +188,23 @@ class Importer(
 
     suspend fun saveFile(source: OpenedSource, caption: String? = null): Saved = saveFiles(listOf(source), caption).single()
 
-    private suspend fun record(files: List<Pair<String, String?>>, caption: String?): List<Item> = repository.insertAll(
-        files.map { (name, mime) ->
-            val kind = kindFor(mime, name)
-            Item(
-                kind = kind,
-                title = titleFor(name, kind),
-                body = caption?.trim().orEmpty(),
-                sourceUrl = caption?.let { SharedText.urls(it).firstOrNull() },
-                mime = mime,
-                captureStatus = CaptureStatus.COPYING,
-                createdAt = now(),
-            )
-        },
-    )
+    /** Not cancellable: rows committed but never returned would stay COPYING until the next start. */
+    private suspend fun record(files: List<Pair<String, String?>>, caption: String?): List<Item> = withContext(NonCancellable) {
+        repository.insertAll(
+            files.map { (name, mime) ->
+                val kind = kindFor(mime, name)
+                Item(
+                    kind = kind,
+                    title = titleFor(name, kind),
+                    body = caption?.trim().orEmpty(),
+                    sourceUrl = caption?.let { SharedText.urls(it).firstOrNull() },
+                    mime = mime,
+                    captureStatus = CaptureStatus.COPYING,
+                    createdAt = now(),
+                )
+            },
+        )
+    }
 
     private suspend fun copyAll(sources: List<OpenedSource>, rows: List<Item>, onSaved: (Saved) -> Unit): List<Saved> =
         sources.zip(rows).map { (source, row) ->
@@ -307,8 +319,12 @@ class Importer(
     }
 
     companion object {
-        /** Few threads, shared by all imports, so providers that never answer cannot pile up workers. */
-        private val providerCalls = Dispatchers.IO.limitedParallelism(4).asExecutor()
+        /**
+         * A call to a provider that never answers keeps its thread until the process ends. The pool is
+         * capped and queues nothing, so hung calls neither delay healthy ones nor pile up without bound.
+         */
+        private val providerCalls = ThreadPoolExecutor(0, 32, 60, TimeUnit.SECONDS, SynchronousQueue())
+        private const val TOO_MANY_HUNG = "Too many apps are not responding. Restart TuckCue and share it again."
         private const val SPARE_BYTES = 50L shl 20
         private const val UNNAMED = "Shared file"
         private const val INTERRUPTED = "Copy was interrupted. Share it again."
@@ -341,6 +357,8 @@ private class PatientStream(private val input: FileInputStream, private val job:
     }
 
     private fun await() {
+        // With a declared length, available() is what remains of it, and the pipe may stay open after.
+        if (input is AssetFileDescriptor.AutoCloseInputStream && input.available() == 0) return
         val request = StructPollfd().apply {
             fd = input.fd
             events = OsConstants.POLLIN.toShort()

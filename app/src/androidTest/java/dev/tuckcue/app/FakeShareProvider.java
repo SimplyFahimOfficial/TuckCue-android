@@ -24,7 +24,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Stands in for another app:
- * {@code content://dev.tuckcue.testshare/<ok|denied|missing|slow|stall|cooperative|trickle>/<name>}.
+ * {@code content://dev.tuckcue.testshare/<ok|denied|missing|slow|stall|cooperative|trickle|bounded>/<name>}.
  * {@code getType(.../release/x)} lets stalled calls return; {@code .../signalled/x} reports whether a
  * cooperative open was told to cancel.
  * Java on purpose. It runs in the test APK's own process, which has no Kotlin runtime.
@@ -86,6 +86,8 @@ public class FakeShareProvider extends ContentProvider {
     @Override
     public AssetFileDescriptor openTypedAssetFile(Uri uri, String filter, Bundle options, CancellationSignal signal)
             throws FileNotFoundException {
+        // Declares three bytes, sends them and keeps the pipe open: the length marks the end.
+        if (uri.getPathSegments().get(0).equals("bounded")) return new AssetFileDescriptor(trickle(), 0, 3);
         if (!uri.getPathSegments().get(0).equals("cooperative")) return super.openTypedAssetFile(uri, filter, options, signal);
         signalled = false;
         for (int i = 0; i < 1800 && !signal.isCanceled(); i++) android.os.SystemClock.sleep(100);
