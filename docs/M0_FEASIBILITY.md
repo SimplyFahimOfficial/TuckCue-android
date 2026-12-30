@@ -88,7 +88,7 @@ Flow as built: capture → encrypted row and file → WorkManager job → local 
 - Room on SQLCipher's driver works, including an external `fts5vocab` table created in `onOpen`.
 - SQLCipher's default error handler **deletes** a database it cannot open. TuckCue passes a handler that does nothing and tests that a wrong key leaves the file intact.
 - A missing or unreadable wrapping key stops the app with a message. It never generates a new key over existing data.
-- Every analysis write is conditional on the item revision it read, so late results are dropped. An edit resets the item to pending. Unchanged revisions are not analysed again, and summaries are never fed back as input. Analysis starts on an explicit save, never per keystroke.
+- Every analysis write is conditional on the item revision it read, so late results are dropped. An edit resets the item to pending. When the body changes, the same transaction replaces its dates and amounts with ones read from the new text and clears the AI summary and tags, so search never matches the old wording, even if the new analysis fails or never runs. A title-only edit keeps them. Editing a failed capture keeps its failure reason. Unchanged revisions are not analysed again, and summaries are never fed back as input. Analysis starts on an explicit save, never per keystroke.
 - A file that kills the process while being read is retried once, then marked failed.
 - A second copy of a saved file is folded into it in one transaction: notes, a title you typed, reminders, privacy and the search entry move together or not at all.
 - Relative words such as "tomorrow" are dated only in the owner's own notes and tasks. Shared text, screenshots and files stay unresolved.
@@ -129,25 +129,36 @@ What TuckCue does is verified with synthetic intents. The "typical payload" colu
 
 | Case | Behaviour (emulator-tested) |
 |---|---|
-| Several files | Every file gets a row before any is opened, then its own saved or failed state |
+| Several files, any number | Every file gets a row before any is opened, then its own saved or failed state. Files are opened and copied 50 at a time (tested with 49, 50, 51, 60 and 130 files, mixed failures and cancellation) |
+| File that arrives shorter than its size | Not saved; the row says how much arrived and to share again. See below for which sizes are trusted |
+| Empty file | Not saved; the row says the app sent an empty file |
 | Denied or missing URI | Row marked "not saved" with the reason |
 | `file://` URI or TuckCue's own provider | Refused |
 | Wrong extra types, empty intent | "Nothing to save", no crash |
-| More than 50 files | Capped, refused count shown |
 | Text over 100,000 characters | Start kept, and the receipt says so |
 | Link shared with a preview thumbnail | Saved as a link, thumbnail ignored |
 | File over 256 MB | Refused (tested with a lowered limit) |
 | Item edited, hidden or deleted while copying | The change is kept; a deleted item leaves no file |
-| Same file or link again | Not copied twice. A new note is added, and a privacy choice made on the new copy applies if it is stricter |
+| Same file or link again | Not copied twice. Links count as the same only after changes that cannot point elsewhere: scheme and host case, an empty path written as `/`, and known tracking parameters removed (`utm_*`, `igsh`, `igshid`, `fbclid`, `gclid`, `mc_cid`, `mc_eid`, `ref_src`, and `si` only on YouTube and Spotify). Path case, trailing slashes, percent-encoding, parameter order and repeats, and fragments stay as written, so `/report` and `/report/` are kept apart. A new note is added, and a privacy choice made on the new copy applies if it is stricter |
 | Process killed while opening or copying | On next start each unfinished row says to share again. A kill before the rows are written leaves no trace |
-| App that never answers | Delete the item, or press Stop on the share sheet: the wait ends, the provider is told to cancel, and the other files carry on |
-| App that stops sending mid-copy | Given up on after two minutes without a byte; Delete and Stop work sooner |
+| App that never answers | Delete the stalled item in TuckCue: only that file is abandoned, its provider is told to cancel, and the rest of the batch carries on. Stop on the share sheet ends the whole share instead (below) |
+| App that stops sending mid-copy | Given up on after two minutes without a byte. Deleting the item stops waiting sooner |
 
-Rows are written first, then every stream is opened before the first copy, because an open descriptor survives the end of the URI grant. Until then the share sheet cannot be closed with Back or a tap outside. Streams are closed and unfinished rows marked failed however the batch ends. Leaving with Home or a system kill can still end the grant; grants from a share cannot be persisted. The copy runs in the application scope, so closing the sheet afterwards does not cancel it.
+Rows are written first. Files are then opened in groups of 50, and each group is copied before the next is opened, which bounds the open descriptors; an open descriptor survives the end of the URI grant. Until the last group is open the share sheet cannot be closed with Back or a tap outside.
 
-**Stalled providers.** Queries and opens get a `CancellationSignal` and run on a pool capped at 32 threads that queues nothing. A provider that ignores the signal keeps its thread until the app restarts; the import stops waiting and closes anything that arrives late. After 32 such calls, new imports fail at once with a message. Pipes are read through `poll()`, which lets a quiet copy be stopped. A file descriptor served by a proxy or network file system can still block inside one read, which cannot be interrupted; Delete removes the row and unblocks backup, but the rest of that batch waits. There is no time limit on opening, because a cloud app may download the whole file before answering. Up to 50 streams are open at once; that limit has not been stress-tested.
+The share sheet's buttons do different things:
 
-Stop and Delete were tested with synthetic providers; no real cloud storage app was.
+- **Stop** is shown until the last group of files is open. It cancels the whole share: files already saved stay saved, and every other row is marked "Copy was interrupted. Share it again." It does not skip a single file.
+- **Hide** replaces Stop once every file is open. It only closes the sheet; copying carries on in the background.
+- **Delete**, on an item in TuckCue, abandons that one file, whether it is opening or copying, and lets the others continue.
+
+For a picked set of files, TuckCue asks for a persistable read grant on each one for the length of the import, so later groups stay readable after the picker closes; sources that do not offer one can fail with "Access to the file was denied" if the import outlives the grant.
+
+**Incomplete files.** A copy is saved only if it is complete by the best measure available. The length of the file descriptor itself, or the size of a regular file reported by `fstat`, is trusted, and a copy shorter than that fails. For a pipe, only the app's own reported size is available; a pipe that ends before it fails too. This means a pipe from an app that overstates the size is refused even when it sent everything; no such app is known, and it can be relaxed if one appears. A pipe with no reported size is saved as it arrives. A zero-byte file is always refused, so a genuinely empty file cannot be imported. The stored file is deleted before the row is marked failed. Streams are closed and unfinished rows marked failed however the batch ends. Leaving with Home or a system kill can still end the grant; grants from a share cannot be persisted. The copy runs in the application scope, so closing the sheet afterwards does not cancel it.
+
+**Stalled providers.** Queries and opens get a `CancellationSignal` and run on a pool capped at 32 threads that queues nothing. A provider that ignores the signal keeps its thread until the app restarts; the import stops waiting and closes anything that arrives late. After 32 such calls, new imports fail at once with a message. Pipes are read through `poll()`, which lets a quiet copy be stopped. A file descriptor served by a proxy or network file system can still block inside one read, which cannot be interrupted; Delete removes the row and unblocks backup, but the rest of that batch waits. There is no time limit on opening, because a cloud app may download the whole file before answering. At most 50 streams are open at once, checked with synthetic batches of up to 130 files; a real gallery or cloud app has not been tried at that size.
+
+Stop, Hide and Delete were tested with synthetic providers; no real cloud storage app was.
 
 The share sheet's Private switch and the privacy chips on an item apply the latest choice even when writes finish out of order. The switch also covers duplicates and reports a failure on the main screen. Turning it off restores what the item had before. Items that are already private show it locked on.
 
@@ -164,7 +175,7 @@ Emulator tests confirmed: no plaintext marker or SQLite header in database files
 
 **FTS4 and FTS5** are both compiled into the packaged SQLite, and FTS5 has the trigram tokenizer. With default unicode61 settings both split Hindi and Bengali words at vowel signs: searching the single consonant `क` matches `किताब`. FTS5 with `categories 'L* M* N* Co'` keeps words whole. Indexed text and queries are NFKC-normalised, zero-width joiners removed, and Indian digits converted to ASCII.
 
-**Backup** holds items (including failed captures, with their notes), extracted text, reminders and original files. Export is refused while any file is still importing. It is also refused, with the reason, if one item's text or all reminders together exceed the 20 MiB that restore reads at once (estimated at roughly 28,000 reminders with the longest Indic text, over 100,000 short ones); the format is unchanged, and a backup made by an earlier build still restores (tested). Otherwise items and reminders are copied out in one transaction into a scratch file encrypted with a throwaway key, so the archive is one consistent state and size is not bounded by memory. Edits made while it runs are not in it; items added meanwhile are counted in the result. It omits keys, facts and the index, which are rebuilt. The archive is built in app cache (already encrypted) and copied out only when complete. A file that cannot be read is exported as a failed item and counted in the result. Restore runs in one transaction that commits after the whole archive authenticates, never overwrites an existing item, and does not ring past one-off reminders. Wrong passphrase, truncation and tampering leave the library unchanged. Export asks for the passphrase twice.
+**Backup** holds items (including failed captures, with their notes), extracted text, reminders and original files. Export is refused while any file is still importing. It is also refused, with the reason, if one item's text or all reminders together exceed the 20 MiB that restore reads at once (estimated at roughly 28,000 reminders with the longest Indic text, over 100,000 short ones); the format is unchanged, and a backup made by an earlier build still restores (tested). Otherwise items and reminders are copied out in one transaction into a scratch file encrypted with a throwaway key, so the archive is one consistent state and size is not bounded by memory. Edits made while it runs are not in it; items added meanwhile are counted in the result. It omits keys, facts and the index, which are rebuilt. The archive is built in app cache (already encrypted) and copied out only when complete. A file that cannot be read is exported as a failed item and counted in the result. Restore runs in one transaction that commits after the whole archive authenticates, never overwrites an existing item, and recomputes each reminder in the restoring phone's zone: a reminder without a fixed zone keeps its wall time, a fixed-zone one keeps its instant, a snooze keeps its moment, missed occurrences of a repeating reminder move to the next one, and a one-off reminder that is already past is marked fired without an alert. A restore that fails because the phone cannot unlock TuckCue's key, storage is full or a file is too large says so instead of blaming the passphrase. Wrong passphrase, truncation and tampering leave the library unchanged. Export asks for the passphrase twice.
 
 **Recovery limits**
 
@@ -304,7 +315,8 @@ Typo tolerance runs only when the exact prefix search finds nothing: it compares
 | Done and Snooze buttons | Tied to the alert they were posted with. A second press, or a button of an earlier or cancelled alert, does nothing |
 | Notification permission denied | The reminder is kept and marked fired, with no alert (API 36) |
 | Recurrence | Daily, weekly, monthly; month end anchored on the first date; daylight-saving gaps move forward |
-| Time zones | Reminders keep their wall time in the phone's current zone. Fixed-instant events need an editor option later |
+| Time zones | Reminders keep their wall time in the phone's current zone, also when restored from a backup made in another zone. Fixed-instant events need an editor option later |
+| Deleting an item | Runs under the same lock as alarms, Done and Snooze. An alarm or button already handling one of its reminders finishes first and its alert and alarm are then removed; anything arriving later finds nothing |
 | Lock screen | No reminder text |
 | Doze check | Until commit `75b7ede` the API 28 check reported forced Doze although that image had it disabled. The script now enables it and fails unless the device confirms deep idle |
 | Doze | Android limits `allow-while-idle` alarms to roughly one per nine minutes per app |
@@ -334,7 +346,8 @@ Both are under the 150 MB target. All native libraries have 16 KB ELF alignment 
 ## 13. Known limitations
 
 - Unsaved edits are not reconciled with changes made underneath them. If a duplicate merge updates an item while you are typing, the editor reloads and the unsaved text is lost; an automatic title from analysis reloads the title field. In both cases the newer content is kept. M1 or M2 needs drafts and a conflict choice.
-- Prototype UI: one list, one detail screen. No folders, tags editor, archive, trash, undo for delete or drafts across restarts. Back discards unsaved edits.
+- Prototype UI: one list, one detail screen. No folders, tags editor, archive, trash or undo for delete. The composer's text survives rotation and the system killing the app in the background, but not swiping the app away; the item editor keeps nothing, and Back discards unsaved edits.
+- Long extracted text is shown 4,000 characters at a time, with Earlier and Later buttons. Opened from a search, it starts 300 characters before the first match.
 - The list loads the newest 200 items with their full text; very large libraries of long documents need a lighter query.
 - OCR misreads currency symbols and some Indic digits, so amounts and dates from images can be wrong ([section 6](#6-ocr-comparison)).
 - No key entry, provider settings or consent screen, so no AI runs in the app.

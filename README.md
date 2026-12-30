@@ -47,6 +47,8 @@ Build with JDK 17 or newer and Android SDK platform 37.2:
 ./gradlew connectedDebugAndroidTest   # needs an emulator or device; uses synthetic data
 ```
 
+The scripts in `scripts/` uninstall TuckCue, clear its data, change the clock, disable keyboards and reboot. They run only on an emulator and only with `TUCKCUE_DISPOSABLE_DEVICE=1` set. The release smoke test deletes only the files it created, by exact path, and fails if any `.tcbk` file that existed before it ran was changed or removed.
+
 ## Project documentation
 
 - [Master plan](docs/MASTER_PLAN.md) covers the product and workflows.
