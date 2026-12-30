@@ -50,6 +50,22 @@ data class Draft(val text: String = "", val revision: Long = 0)
 private const val DRAFT_TEXT = "draftText"
 private const val DRAFT_REVISION = "draftRevision"
 
+/** Counts the imports using each key; [remove] returns the keys no import uses any more. */
+class Holders<T> {
+    private val users = HashMap<T, Int>()
+
+    @Synchronized fun add(keys: Collection<T>) = keys.forEach { users[it] = (users[it] ?: 0) + 1 }
+
+    @Synchronized fun remove(keys: Collection<T>): List<T> = keys.filter {
+        val left = (users[it] ?: 1) - 1
+        if (left > 0) users[it] = left else users.remove(it)
+        left <= 0
+    }
+}
+
+/** Process-wide: imports outlive the screen that started them. */
+private val importGrants = Holders<Uri>()
+
 private const val GONE = "This item no longer exists, so the change was not saved."
 
 data class DetailState(
@@ -187,7 +203,8 @@ class MainViewModel @JvmOverloads constructor(
         // groups readable. Released at the end, or by App's startup recovery after a process death.
         // shortcut: Android keeps 128 (API 29 and older) or 512 persisted grants and drops the oldest, upgrade by persisting per group if selections that large matter.
         val read = Intent.FLAG_GRANT_READ_URI_PERMISSION
-        val held = uris.filter { runCatching { app.contentResolver.takePersistableUriPermission(it, read) }.isSuccess }
+        val held = uris.distinct().filter { runCatching { app.contentResolver.takePersistableUriPermission(it, read) }.isSuccess }
+        importGrants.add(held)
         run {
             try {
                 val results = app.importer.importUris(uris)
@@ -198,7 +215,8 @@ class MainViewModel @JvmOverloads constructor(
                     "Saved ${results.size - failed} of ${uris.size}. $failed could not be saved; open them for the reason."
                 }
             } finally {
-                held.forEach { runCatching { app.contentResolver.releasePersistableUriPermission(it, read) } }
+                // A file picked again by an import still running keeps its grant until that one ends.
+                importGrants.remove(held).forEach { runCatching { app.contentResolver.releasePersistableUriPermission(it, read) } }
             }
         }
     }

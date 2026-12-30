@@ -47,6 +47,8 @@ class App : Application() {
         super.onCreate()
         val processStart = System.currentTimeMillis()
         scope.launch(Dispatchers.IO) {
+            // First, so it runs even when the library cannot be opened.
+            releaseAbandonedGrants(processStart)
             try {
                 val vault = Vault(File(noBackupFilesDir, "keys"))
                 val db = EncryptedDatabase.open(this@App, vault)
@@ -66,7 +68,6 @@ class App : Application() {
             }
             try {
                 importer.failInterrupted(processStart)
-                releaseAbandonedGrants(processStart)
                 repository.attachments.deleteLeftovers(repository.items.attachmentNames().toSet(), processStart)
                 repository.items.needingAnalysis().forEach { AnalysisWorker.enqueue(this@App, it) }
                 reminders.reconcile()
@@ -82,7 +83,8 @@ class App : Application() {
      * own length are left behind only if the process died, so any from before this start goes.
      */
     private fun releaseAbandonedGrants(processStart: Long) {
-        for (grant in contentResolver.persistedUriPermissions) {
+        val grants = runCatching { contentResolver.persistedUriPermissions }.getOrDefault(emptyList())
+        for (grant in grants) {
             if (grant.persistedTime >= processStart) continue
             val flags = (if (grant.isReadPermission) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
                 (if (grant.isWritePermission) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)

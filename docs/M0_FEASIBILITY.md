@@ -8,10 +8,10 @@ Numbers below come from three places, always named: **unit** (JVM tests), **emul
 
 | Check | Result |
 |---|---|
-| Unit tests | 54 passed, 2 live-provider tests skipped ([run 52716456069](https://github.com/SimplyFahimOfficial/TuckCue-android/actions/runs/52716456069), commit `c2ed4a1`) |
+| Unit tests | 55 passed, 2 live-provider tests skipped |
 | Android lint | No errors. Eight warnings: three deliberate version pins, three KTX style hints, no 32-bit x86 for ChromeOS, and a free-space API suggestion |
-| Instrumentation, API 28 | 118 of 118 passed in run 52716456069, plus the OCR benchmark, the process-death check, the reboot check and the release-build smoke test |
-| Instrumentation, API 36, 16 KB pages | 118 of 118 passed in run 52716456069, the same four checks, and delivery with notification permission denied |
+| Instrumentation, API 28 | 118 of 118 passed in [run 52726253431](https://github.com/SimplyFahimOfficial/TuckCue-android/actions/runs/52726253431) (commit `dfc6ca9`), plus the OCR benchmark, the process-death check, the reboot check and the release-build smoke test |
+| Instrumentation, API 36, 16 KB pages | 118 of 118 passed in run 52726253431, the same four checks, and delivery with notification permission denied |
 | Instrumentation, API 37.0, 16 KB pages | Not rerun since commit `56fa583`. That run passed 28 of 29 app tests and the reboot check; the UI test, the OCR benchmark and the release smoke test failed |
 
 The API 37.0 emulator image aborts `system_server` or `surfaceflinger` with `Assertion failed: !rcEnc->featureInfo()->hasReadColorBufferDma` in its graphics mapper. Which step is running when that happens varies, so API 37 is not in CI. Test the target release on the phone.
@@ -153,7 +153,7 @@ The share sheet's buttons do different things:
 - **Hide** replaces Stop once they are. It only closes the sheet; copying carries on in the background.
 - **Delete**, on an item in TuckCue, abandons that one file, whether it is opening or copying, and lets the others continue.
 
-For files picked inside TuckCue, a persistable read grant is taken on each one for the length of the import, so later groups stay readable even if the activity that received the picker result is gone, and released at the end. Grants left behind by a process that died during an import or export are released at the next start; TuckCue keeps no document access between runs. Android keeps at most 128 (Android 10 and older) or 512 persisted grants per app and drops the oldest, so very large selections rely on the picker's own grant for their first files. Not tested: a picker import whose activity is closed mid-import.
+For files picked inside TuckCue, a persistable read grant is taken on each one for the length of the import, so later groups stay readable even if the activity that received the picker result is gone, and released at the end. A file picked again by a second import keeps its grant until both have finished. Grants left behind by a process that died during an import or export are released at the next start, before the library is opened, so this happens even if it cannot be; TuckCue keeps no document access between runs. Android keeps at most 128 (Android 10 and older) or 512 persisted grants per app and drops the oldest, so very large selections rely on the picker's own grant for their first files. Not tested: a picker import whose activity is closed mid-import.
 
 **Incomplete files.** A copy is saved only if it is complete by the best measure available. The length of the file descriptor itself, or the size of a regular file reported by `fstat`, is trusted, and a copy shorter than that fails. For a pipe, only the app's own reported size is available; a pipe that ends before it fails too. This means a pipe from an app that overstates the size is refused even when it sent everything; no such app is known, and it can be relaxed if one appears. A pipe with no reported size is saved as it arrives. A zero-byte file is always refused, so a genuinely empty file cannot be imported. The stored file is deleted before the row is marked failed. Streams are closed and unfinished rows marked failed however the batch ends. Leaving with Home or a system kill can still end the grant; grants from a share cannot be persisted. The copy runs in the application scope, so closing the sheet afterwards does not cancel it.
 
