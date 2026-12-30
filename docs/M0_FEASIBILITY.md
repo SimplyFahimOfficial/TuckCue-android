@@ -152,7 +152,7 @@ The share sheet's buttons do different things:
 - **Hide** replaces Stop once every file is open. It only closes the sheet; copying carries on in the background.
 - **Delete**, on an item in TuckCue, abandons that one file, whether it is opening or copying, and lets the others continue.
 
-For a picked set of files, TuckCue asks for a persistable read grant on each one for the length of the import, so later groups stay readable after the picker closes; sources that do not offer one can fail with "Access to the file was denied" if the import outlives the grant.
+Files picked inside TuckCue stay readable until the phone restarts, so later groups do not depend on the picker staying open. No persistent grant is taken.
 
 **Incomplete files.** A copy is saved only if it is complete by the best measure available. The length of the file descriptor itself, or the size of a regular file reported by `fstat`, is trusted, and a copy shorter than that fails. For a pipe, only the app's own reported size is available; a pipe that ends before it fails too. This means a pipe from an app that overstates the size is refused even when it sent everything; no such app is known, and it can be relaxed if one appears. A pipe with no reported size is saved as it arrives. A zero-byte file is always refused, so a genuinely empty file cannot be imported. The stored file is deleted before the row is marked failed. Streams are closed and unfinished rows marked failed however the batch ends. Leaving with Home or a system kill can still end the grant; grants from a share cannot be persisted. The copy runs in the application scope, so closing the sheet afterwards does not cancel it.
 
@@ -347,7 +347,7 @@ Both are under the 150 MB target. All native libraries have 16 KB ELF alignment 
 
 - Unsaved edits are not reconciled with changes made underneath them. If a duplicate merge updates an item while you are typing, the editor reloads and the unsaved text is lost; an automatic title from analysis reloads the title field. In both cases the newer content is kept. M1 or M2 needs drafts and a conflict choice.
 - Prototype UI: one list, one detail screen. No folders, tags editor, archive, trash or undo for delete. The composer's text survives rotation and the system killing the app in the background, but not swiping the app away; the item editor keeps nothing, and Back discards unsaved edits.
-- Long extracted text is shown 4,000 characters at a time, with Earlier and Later buttons. Opened from a search, it starts 300 characters before the first match.
+- Long extracted text is shown 4,000 characters at a time, with Earlier and Later buttons. Opened from a search, it starts 300 characters before the first place a search word appears as typed; a match found only through typo correction or digit normalisation opens at the start.
 - The list loads the newest 200 items with their full text; very large libraries of long documents need a lighter query.
 - OCR misreads currency symbols and some Indic digits, so amounts and dates from images can be wrong ([section 6](#6-ocr-comparison)).
 - No key entry, provider settings or consent screen, so no AI runs in the app.

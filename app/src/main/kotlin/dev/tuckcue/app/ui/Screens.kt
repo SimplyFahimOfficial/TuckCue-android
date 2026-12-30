@@ -205,7 +205,7 @@ private fun PassphraseDialog(exporting: Boolean, onDismiss: () -> Unit, onConfir
 
 @Composable
 private fun Library(viewModel: MainViewModel, modifier: Modifier) {
-    val draft by viewModel.draft.collectAsStateWithLifecycle()
+    val draft = viewModel.draft
     val saving by viewModel.savingRevision.collectAsStateWithLifecycle()
     val canSave = draft.text.isNotBlank() && saving != draft.revision
     val state by viewModel.list.collectAsStateWithLifecycle()

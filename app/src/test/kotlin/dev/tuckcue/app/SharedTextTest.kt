@@ -83,6 +83,8 @@ class SharedTextTest {
         same("https://example.org:8080/a", "https://EXAMPLE.org:8080/a")
         apart("https://example.org:8080/a", "https://example.org/a")
         apart("https://User@example.org/a", "https://user@example.org/a")
+        // java.net.URI gives no host for "_" names; the authority is still compared and cleaned.
+        assertEquals("https://my_site.example.org/a", SharedText.comparisonUrl("https://My_Site.example.org/a?utm_source=x"))
         assertEquals("https://example.org/a?b=2&a=1", SharedText.comparisonUrl("https://example.org/a?utm_medium=m&b=2&gclid=g&a=1"))
     }
 }

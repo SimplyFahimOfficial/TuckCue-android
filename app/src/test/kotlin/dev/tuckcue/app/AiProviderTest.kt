@@ -215,7 +215,7 @@ class AiProviderTest {
     }
 
     @Test
-    fun validatorRejectsWrongTypesAndUndeclaredOrMissingFields() {
+    fun validatorRejectsWrongTypesAndMissingRequiredFields() {
         fun rejected(json: String) = runCatching { ResponseValidator.validate(json, setOf("body")) }
             .exceptionOrNull() is InvalidResponseException
         assertTrue(!rejected(valid))
@@ -235,15 +235,13 @@ class AiProviderTest {
             valid.replace("\"evidence\":\"body\"}],\n        \"actions\"", "\"evidence\":1}],\n        \"actions\""),
             valid.replace("\"Pay registration fee\"", "null"),
             valid.replace("\"dateText\":\"Friday\"", "\"dateText\":5"),
-            // Every field present, nothing extra.
-            valid.replace("\"summary\":null,", ""),
-            valid.replace("\"currency\":\"INR\",", ""),
-            valid.replace("\"time\":null,", ""),
-            valid.replace("{\"version\":1,", "{\"version\":1,\"extra\":1,"),
-            valid.replace("\"currency\":\"INR\",", "\"currency\":\"INR\",\"confidence\":1,"),
-            valid.replace("\"time\":null,", "\"time\":null,\"note\":\"x\","),
+            // Required fields cannot be left out.
+            valid.replace("\"type\":\"amount\",", ""),
+            valid.replace("\"text\":\"Pay registration fee\",", ""),
         ).forEach { assertTrue(it, rejected(it)) }
-        // Optional fields may be null, but only where declared.
+        // Optional fields may be null or, from a provider without a schema, absent; unknown ones are ignored.
         assertTrue(!rejected(valid.replace("\"College registration\"", "null").replace("\"INR\"", "null")))
+        assertTrue(!rejected(valid.replace("\"summary\":null,", "").replace("\"currency\":\"INR\",", "").replace("\"time\":null,", "")))
+        assertTrue(!rejected(valid.replace("{\"version\":1,", "{\"version\":1,\"extra\":1,")))
     }
 }

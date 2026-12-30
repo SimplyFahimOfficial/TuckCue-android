@@ -28,7 +28,8 @@ object SharedText {
      */
     fun comparisonUrl(url: String): String = runCatching {
         val uri = URI(url)
-        val host = uri.host ?: return@runCatching url
+        // java.net.URI leaves host null for names it rejects, such as ones with "_"; the authority is still there.
+        val host = uri.host ?: uri.rawAuthority ?: return@runCatching url
         val dropSi = SI_HOSTS.matches(host)
         val query = uri.rawQuery?.split('&')?.filterNot {
             val name = it.substringBefore('=')

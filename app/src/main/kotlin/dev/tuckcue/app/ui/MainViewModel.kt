@@ -4,6 +4,9 @@ import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -69,20 +72,23 @@ class MainViewModel @JvmOverloads constructor(
 
     val query = MutableStateFlow("")
 
-    /** The composer's text. Every change gets a new revision, so a save can tell if it was edited since. */
-    private val draftState = MutableStateFlow(Draft(saved[DRAFT_TEXT] ?: "", saved[DRAFT_REVISION] ?: 0L))
-    val draft: StateFlow<Draft> = draftState
+    /**
+     * The composer's text. Every change gets a new revision, so a save can tell if it was edited since.
+     * Snapshot state rather than a flow: a text field must read back its own edits at once.
+     */
+    var draft by mutableStateOf(Draft(saved[DRAFT_TEXT] ?: "", saved[DRAFT_REVISION] ?: 0L))
+        private set
 
     /** The revision being saved right now, so it cannot be submitted twice. */
     val savingRevision = MutableStateFlow<Long?>(null)
 
     fun setDraft(text: String) {
-        val current = draft.value
+        val current = draft
         if (text != current.text) storeDraft(Draft(text, current.revision + 1))
     }
 
     private fun storeDraft(value: Draft) {
-        draftState.value = value
+        draft = value
         saved[DRAFT_TEXT] = value.text
         saved[DRAFT_REVISION] = value.revision
     }
@@ -155,7 +161,7 @@ class MainViewModel @JvmOverloads constructor(
      * meanwhile; otherwise the newer text stays. A failed save leaves the draft untouched.
      */
     fun saveDraft(kind: Kind) {
-        val submitted = draft.value
+        val submitted = draft
         if (submitted.text.isBlank() || savingRevision.value == submitted.revision) return
         savingRevision.value = submitted.revision
         run {
@@ -167,7 +173,7 @@ class MainViewModel @JvmOverloads constructor(
                 val result = app.importer.saveText(text, kind = actual)
                 message.value = if (result.duplicate) "Already saved." else "Saved."
                 withContext(Dispatchers.Main) {
-                    if (draft.value.revision == submitted.revision) storeDraft(Draft("", submitted.revision + 1))
+                    if (draft.revision == submitted.revision) storeDraft(Draft("", submitted.revision + 1))
                 }
             } finally {
                 savingRevision.compareAndSet(submitted.revision, null)
@@ -175,24 +181,14 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Every selected file is imported, in groups that keep few streams open. */
-    fun import(uris: List<Uri>) {
-        // Picked documents are readable only while the picking screen lives; a persisted grant keeps
-        // later groups readable if it closes. Not every source offers one.
-        val read = Intent.FLAG_GRANT_READ_URI_PERMISSION
-        val held = uris.filter { runCatching { app.contentResolver.takePersistableUriPermission(it, read) }.isSuccess }
-        run {
-            try {
-                val results = app.importer.importUris(uris)
-                val failed = results.count { it.item.captureStatus == CaptureStatus.FAILED }
-                message.value = if (failed == 0) {
-                    "Saved ${results.size} of ${uris.size}."
-                } else {
-                    "Saved ${results.size - failed} of ${uris.size}. $failed could not be saved; open them for the reason."
-                }
-            } finally {
-                held.forEach { runCatching { app.contentResolver.releasePersistableUriPermission(it, read) } }
-            }
+    /** Every selected file is imported, in groups that keep few streams open. Picker grants last until reboot. */
+    fun import(uris: List<Uri>) = run {
+        val results = app.importer.importUris(uris)
+        val failed = results.count { it.item.captureStatus == CaptureStatus.FAILED }
+        message.value = if (failed == 0) {
+            "Saved ${results.size} of ${uris.size}."
+        } else {
+            "Saved ${results.size - failed} of ${uris.size}. $failed could not be saved; open them for the reason."
         }
     }
 

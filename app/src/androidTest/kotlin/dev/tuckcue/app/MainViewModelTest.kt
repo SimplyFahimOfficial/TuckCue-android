@@ -77,7 +77,7 @@ class MainViewModelTest {
         model.setDraft("typed while saving $run")
         gate.release()
         settle()
-        assertEquals("typed while saving $run", model.draft.value.text)
+        assertEquals("typed while saving $run", model.draft.text)
         assertEquals(listOf("first $run"), mine().map { it.body })
     }
 
@@ -88,7 +88,7 @@ class MainViewModelTest {
         model.setDraft("task $run")
         model.saveDraft(Kind.TASK)
         settle()
-        assertEquals("", model.draft.value.text)
+        assertEquals("", model.draft.text)
         assertEquals(listOf(Kind.TASK), mine().map { it.kind })
     }
 
@@ -99,7 +99,7 @@ class MainViewModelTest {
         model.setDraft("once $run")
         gate.holding = true
         model.saveDraft(Kind.NOTE)
-        assertEquals(model.draft.value.revision, model.savingRevision.value)
+        assertEquals(model.draft.revision, model.savingRevision.value)
         model.saveDraft(Kind.NOTE)
         model.saveDraft(Kind.TASK)
         gate.release()
@@ -116,7 +116,7 @@ class MainViewModelTest {
             model.setDraft("same $run")
             model.saveDraft(Kind.NOTE)
             settle()
-            assertEquals("", model.draft.value.text)
+            assertEquals("", model.draft.text)
         }
         assertEquals(2, mine().size)
     }
@@ -133,7 +133,7 @@ class MainViewModelTest {
         model.setDraft("draft $run")
         gate.release()
         settle()
-        assertEquals("draft $run", model.draft.value.text)
+        assertEquals("draft $run", model.draft.text)
     }
 
     @Test
@@ -145,10 +145,10 @@ class MainViewModelTest {
         // What the system restores into a new process: the saved values, nothing else.
         val restored = SavedStateHandle(saved.keys().associateWith { saved.get<Any>(it) })
         val second = model(restored)
-        assertEquals(first.draft.value, second.draft.value)
+        assertEquals(first.draft, second.draft)
         second.saveDraft(Kind.NOTE)
         settle()
-        assertEquals("", second.draft.value.text)
+        assertEquals("", second.draft.text)
         assertEquals(listOf("half written $run"), mine().map { it.body })
     }
 

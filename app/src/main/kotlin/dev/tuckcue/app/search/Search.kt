@@ -34,7 +34,9 @@ data class SearchQuery(
     ).joinToString(" · ")
 
     /** Minor units back to the exact value typed, without rounding: 1999 is 19.99, 50 is 0.5. */
-    private fun major(minor: Long) = BigDecimal.valueOf(minor, 2).stripTrailingZeros().toPlainString()
+    private fun major(minor: Long) =
+        // Older stripTrailingZeros implementations keep the scale of zero ("0.00").
+        if (minor == 0L) "0" else BigDecimal.valueOf(minor, 2).stripTrailingZeros().toPlainString()
 
     fun toSql(limit: Int, termGroups: List<List<String>> = terms.map { listOf(it) }): RoomRawQuery {
         val where = mutableListOf<String>()
