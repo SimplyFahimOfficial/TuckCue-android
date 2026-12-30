@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.tuckcue.app.storage.Folder
 import dev.tuckcue.app.storage.Item
@@ -22,9 +23,11 @@ import java.time.LocalDate
 
 /**
  * Pictures of the main screens with synthetic content, for review. It empties the library, so only
- * scripts/device-checks.sh runs it, on a disposable emulator.
+ * scripts/device-checks.sh runs it, on a disposable emulator. Android 9 has no night mode outside car
+ * mode and failed to run this, so the pictures come from newer releases.
  */
 @ScriptOnly
+@SdkSuppress(minSdkVersion = 29)
 @RunWith(AndroidJUnit4::class)
 class ScreenshotTest {
     private val directory = File(InstrumentationRegistry.getArguments().getString("additionalTestOutputDir")!!).apply {
@@ -87,7 +90,8 @@ class ScreenshotTest {
     private fun capture(name: String) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         instrumentation.waitForIdleSync()
-        Thread.sleep(1_500)
+        // Long enough for a slow emulator to finish loading a screen.
+        Thread.sleep(4_000)
         val bitmap = instrumentation.uiAutomation.takeScreenshot()
         File(directory, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 90, it) }
     }
