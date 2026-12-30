@@ -77,6 +77,7 @@ share_file() { # uri mime
 # lines are used because a document's title depends on what the Android release reports.
 search_finds() { # word expected-status excluded-status
     open_app
+    ui tap 'Library'
     ui wait "$3"
     ui tap 'Search'
     adb shell input text "$1"
@@ -162,7 +163,7 @@ ui wait '.* none · scheduled'
 say "reminder confirmed"
 
 open_app
-ui tap 'Backup'
+ui tap 'Settings'
 ui tap 'Export encrypted backup'
 ui form smokepass123 'Export' 'Passphrase' 2
 ui tap 'Save'
@@ -179,7 +180,7 @@ adb shell pm clear "$APP" >/dev/null
 allow_alerts
 open_app
 ui wait 'Nothing saved yet\.'
-ui tap 'Backup'
+ui tap 'Settings'
 ui tap 'Restore backup'
 ui tap "$(python3 -c 'import re,sys; print(re.escape(sys.argv[1]))' "$(basename "$new")").*" 90
 ui form smokepass123 'Restore' 'Passphrase' 1
