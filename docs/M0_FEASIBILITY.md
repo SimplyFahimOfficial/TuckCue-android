@@ -8,10 +8,10 @@ Numbers below come from three places, always named: **unit** (JVM tests), **emul
 
 | Check | Result |
 |---|---|
-| Unit tests | 44 passed, 2 live-provider tests skipped |
+| Unit tests | 54 passed, 2 live-provider tests skipped ([run 52716456069](https://github.com/SimplyFahimOfficial/TuckCue-android/actions/runs/52716456069), commit `c2ed4a1`) |
 | Android lint | No errors. Eight warnings: three deliberate version pins, three KTX style hints, no 32-bit x86 for ChromeOS, and a free-space API suggestion |
-| Instrumentation, API 28 | 81 of 81 passed, plus the OCR benchmark, the process-death check, the reboot check and the release-build smoke test |
-| Instrumentation, API 36, 16 KB pages | 81 of 81 passed, the same four checks, and delivery with notification permission denied |
+| Instrumentation, API 28 | 118 of 118 passed in run 52716456069, plus the OCR benchmark, the process-death check, the reboot check and the release-build smoke test |
+| Instrumentation, API 36, 16 KB pages | 118 of 118 passed in run 52716456069, the same four checks, and delivery with notification permission denied |
 | Instrumentation, API 37.0, 16 KB pages | Not rerun since commit `56fa583`. That run passed 28 of 29 app tests and the reboot check; the UI test, the OCR benchmark and the release smoke test failed |
 
 The API 37.0 emulator image aborts `system_server` or `surfaceflinger` with `Assertion failed: !rcEnc->featureInfo()->hasReadColorBufferDma` in its graphics mapper. Which step is running when that happens varies, so API 37 is not in CI. Test the target release on the phone.
