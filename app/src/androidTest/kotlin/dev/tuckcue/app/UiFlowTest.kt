@@ -64,6 +64,10 @@ class UiFlowTest {
         waitFor("cancelled")
 
         // Recoverable: the item goes to the trash rather than away.
+        // The "Reminder set" message covers the bottom buttons until it times out.
+        compose.waitUntil(30_000) {
+            compose.onAllNodesWithText("Reminder set", substring = true).fetchSemanticsNodes().isEmpty()
+        }
         compose.onNodeWithText("Move to trash").performScrollTo().performClick()
         compose.waitUntil(30_000) {
             runBlocking { app.repository.items.all().single { marker in it.body }.deletedAt != null }
