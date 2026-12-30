@@ -47,3 +47,30 @@ Everything in the [M0 device checklist](M0_FEASIBILITY.md#14-physical-device-tes
 7. Scrolling and battery use with a few thousand items. Lists still load the newest 200 with full text.
 
 Other limits: no tags, favourites, archive, bulk actions, manual ordering or bookmark import; the share sheet cannot create a folder; audio and video cannot be opened from TuckCue.
+
+## Verification results
+
+[CI run 52850538934](https://github.com/SimplyFahimOfficial/TuckCue-android/actions/runs/52850538934), commit `6c27233`, GitHub x86_64 emulators.
+
+| Check | Result |
+|---|---|
+| Unit tests | 68 run, no failures, 2 live-provider tests skipped |
+| Android lint | No errors |
+| Instrumentation | 134 of 134 on API 28 and on API 36 (16 KB pages) |
+| Process death during import, reboot, release-build smoke | Passed on both. The smoke test covers sharing, OCR, a PDF, search, a reminder with its buttons, backup and restore into a wiped app |
+| Screenshots | API 36 only. Android 9 has no night mode outside car mode and failed to run the screenshot test |
+| APK | Release, arm64, unsigned: 19.5 MB. Debug: 67.6 MB. No `INTERNET` permission |
+| Search at 10,000 records, p95 | At most 187 ms (API 28) and 185 ms (API 36). Date and amount filters took about 180 ms against 66–112 ms in the M0 run; cause not investigated |
+
+An independent code review of the finished change found seven defects (swipe Undo, permanent deletion of failed captures, share-sheet filing of duplicates, restore of trashed items, double save, lock grace period, lost keystrokes on navigation). All were fixed. Later small fixes (restore result dialog, ticked checklist lines in suggestions, screenshot test) were not reviewed again.
+
+Not reviewed or measured: scrolling frame times, animation smoothness, memory and battery. Rotation is covered by saved state but has no test of the new screens.
+
+## Screenshots
+
+Synthetic content.
+
+![Home, library, tasks and note, light](screenshots/light-1.png)
+![Image, editor and settings, light; home at large text](screenshots/light-2-large-text.png)
+![Home, library, tasks and note, dark](screenshots/dark-1.png)
+![Image, editor and settings, dark](screenshots/dark-2.png)
