@@ -1,6 +1,10 @@
 package dev.tuckcue.app
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.KSerializer
+import androidx.test.platform.app.InstrumentationRegistry
 import dev.tuckcue.app.capture.Importer
 import dev.tuckcue.app.storage.Backup
 import dev.tuckcue.app.storage.BackupException
@@ -122,6 +126,96 @@ class BackupTest {
         val out = Interfering { repository.delete(doomed.id) }
         assertEquals(0, backup().export(out, passphrase).unreadableFiles)
         assertEquals(listOf("stays") to emptyList<String>(), restoredContents(out.bytes.toByteArray()))
+    }
+
+    private val limit = Backup.MAX_RECORD_BYTES
+
+    private fun <T> size(serializer: KSerializer<T>, value: T) = Json.encodeToString(serializer, value).toByteArray().size
+
+    /** ASCII words, exactly [length] characters, so one character is one byte of the record. */
+    private fun filler(length: Int) = "word ".repeat(length / 5) + "w".repeat(length % 5)
+
+    /** An item whose exported record is exactly [bytes] long. */
+    private suspend fun itemOfSize(bytes: Int) {
+        val id = repository.items.insert(Item(kind = Kind.NOTE, title = "big note", createdAt = 1))
+        val empty = repository.items.get(id)!!
+        val overhead = size(Item.serializer(), empty.copy(body = "x")) - 1
+        repository.items.update(empty.copy(body = filler(bytes - overhead)))
+        assertEquals(bytes, size(Item.serializer(), repository.items.get(id)!!))
+    }
+
+    /** Many ordinary reminders whose single combined record is exactly [bytes] long. */
+    private suspend fun remindersOfSize(bytes: Int) {
+        val item = note("has many reminders")
+        fun reminder(text: String) =
+            Reminder(itemId = item.id, text = text, startLocal = "2099-01-01T09:00", nextAt = Long.MAX_VALUE / 2)
+        repeat(200) { repository.reminders.insert(reminder(filler(100_000))) }
+        val existing = repository.reminders.all()
+        val last = reminder("x").copy(id = existing.last().id + 1)
+        val serializer = ListSerializer(Reminder.serializer())
+        val overhead = size(serializer, existing + last) - 1
+        repository.reminders.insert(last.copy(text = filler(bytes - overhead)))
+        assertEquals(bytes, size(serializer, repository.reminders.all()))
+    }
+
+    /** Exports, and if that succeeds proves the result restores. Returns the refusal, if any. */
+    private suspend fun roundTrip(): String? {
+        val archive = ByteArrayOutputStream()
+        try {
+            backup().export(archive, passphrase)
+        } catch (e: BackupException) {
+            return e.message
+        }
+        TestLibrary().use { clean ->
+            Backup(clean.repository).restore(archive.toByteArray().inputStream(), passphrase)
+            assertEquals(repository.items.all().map { it.body.length }, clean.repository.items.all().map { it.body.length })
+            assertEquals(repository.reminders.all().size, clean.repository.reminders.all().size)
+        }
+        return null
+    }
+
+    @Test fun anItemJustBelowTheRecordLimitRoundTrips(): Unit = runBlocking {
+        itemOfSize(limit - 1)
+        assertEquals(null, roundTrip())
+    }
+
+    @Test fun anItemAtTheRecordLimitRoundTrips(): Unit = runBlocking {
+        itemOfSize(limit)
+        assertEquals(null, roundTrip())
+    }
+
+    @Test fun anItemAboveTheRecordLimitIsRefusedByExport(): Unit = runBlocking {
+        itemOfSize(limit + 1)
+        assertTrue(roundTrip()!!.contains("big note"))
+    }
+
+    @Test fun remindersJustBelowTheRecordLimitRoundTrip(): Unit = runBlocking {
+        remindersOfSize(limit - 1)
+        assertEquals(null, roundTrip())
+    }
+
+    @Test fun remindersAtTheRecordLimitRoundTrip(): Unit = runBlocking {
+        remindersOfSize(limit)
+        assertEquals(null, roundTrip())
+    }
+
+    @Test fun remindersAboveTheRecordLimitAreRefusedByExport(): Unit = runBlocking {
+        remindersOfSize(limit + 1)
+        assertTrue(roundTrip()!!.contains("too many reminders"))
+    }
+
+    /** Written by the build at commit 537c4a0, before export checked record sizes. */
+    @Test
+    fun aBackupFromAnEarlierBuildStillRestores(): Unit = runBlocking {
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        val report = assets.open("backup-537c4a0.tcbk").use {
+            backup().restore(it, "synthetic fixture passphrase".toCharArray())
+        }
+        assertEquals(2, report.added)
+        val (note, file) = repository.items.all()
+        assertEquals("written by 537c4a0 किताब", note.body)
+        assertEquals("fixture attachment bytes", repository.attachments.read(file.attachment!!).use { it.readBytes() }.decodeToString())
+        assertEquals("fixture reminder", repository.reminders.all().single().text)
     }
 
     @Test

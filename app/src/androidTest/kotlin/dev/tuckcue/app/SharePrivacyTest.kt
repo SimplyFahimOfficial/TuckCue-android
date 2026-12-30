@@ -1,6 +1,7 @@
 package dev.tuckcue.app
 
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -10,7 +11,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.tuckcue.app.capture.ShareActivity
 import dev.tuckcue.app.capture.SharePayload
 import dev.tuckcue.app.capture.ShareViewModel
+import dev.tuckcue.app.storage.CaptureStatus
+import dev.tuckcue.app.storage.Item
+import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Privacy
+import dev.tuckcue.app.ui.MainViewModel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,6 +77,24 @@ class SharePrivacyTest {
     }
 
     @Test
+    fun theDetailScreenKeepsTheLastChoiceWhateverOrderTheWritesRunIn(): Unit = runBlocking {
+        app.ready.await()
+        val gate = Gate()
+        val model = MainViewModel(app, CoroutineScope(gate))
+        for (choices in listOf(
+            listOf(Privacy.PRIVATE, Privacy.PREVIEW),
+            listOf(Privacy.PUBLIC, Privacy.PREVIEW, Privacy.PRIVATE),
+        )) {
+            val id = app.repository.insert(Item(kind = Kind.URL, title = "privacy", createdAt = 1)).id
+            gate.holding = true
+            choices.forEach { model.setPrivacy(id, it) }
+            gate.releaseReversed()
+            assertEquals(choices.toString(), choices.last(), privacyOf(id))
+            app.repository.delete(id)
+        }
+    }
+
+    @Test
     fun switchingOnAndOffRestoresAnEarlierChoiceOnADuplicate(): Unit = runBlocking {
         app.ready.await()
         val url = link()
@@ -85,6 +108,28 @@ class SharePrivacyTest {
         model.setPrivate(false)
         eventually { privacyOf(id) == Privacy.PUBLIC }
         app.repository.delete(id)
+    }
+
+    @Test
+    fun theStopButtonEndsAShareWhoseProviderNeverAnswers(): Unit = runBlocking {
+        app.ready.await()
+        val name = "stop-${UUID.randomUUID().toString().take(8)}.mp4"
+        val stalled = Uri.parse("content://dev.tuckcue.testshare/stall/$name")
+        val intent = Intent(Intent.ACTION_SEND).setType("video/mp4").setClass(targetContext, ShareActivity::class.java)
+            .putExtra(Intent.EXTRA_STREAM, stalled)
+        val started = System.currentTimeMillis()
+        try {
+            ActivityScenario.launch<ShareActivity>(intent).use {
+                compose.waitUntil(30_000) { compose.onAllNodesWithText("Stop").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("Stop").performClick()
+                compose.waitUntil(30_000) { compose.onAllNodesWithText("Done").fetchSemanticsNodes().isNotEmpty() }
+            }
+        } finally {
+            targetContext.contentResolver.getType(Uri.parse("content://dev.tuckcue.testshare/release/x"))
+        }
+        val rows = app.repository.items.all().filter { it.createdAt >= started }
+        assertEquals(listOf(CaptureStatus.FAILED), rows.map { it.captureStatus })
+        rows.forEach { app.repository.delete(it.id) }
     }
 
     @Test

@@ -16,6 +16,7 @@ import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.storage.Recurrence
 import dev.tuckcue.app.storage.Reminder
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,7 +44,11 @@ private const val GONE = "This item no longer exists, so the change was not save
 data class DetailState(val item: Item, val reminders: List<Reminder>, val suggestions: List<ActionHit>)
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class MainViewModel(application: Application) : AndroidViewModel(application) {
+class MainViewModel @JvmOverloads constructor(
+    application: Application,
+    /** The application scope; a test passes its own to control the order actions run in. */
+    private val actions: CoroutineScope = (application as App).scope,
+) : AndroidViewModel(application) {
     private val app = application as App
 
     val query = MutableStateFlow("")
@@ -98,7 +103,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // The application scope: leaving the screen must not abandon an import, export or restore.
     private fun run(block: suspend () -> Unit) {
-        app.scope.launch {
+        actions.launch {
             try {
                 app.ready.await()
                 block()
@@ -140,8 +145,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         message.value = "Saved."
     }
 
-    fun setPrivacy(id: Long, privacy: Privacy) = run {
-        if (app.repository.modify(id) { it.copy(privacy = privacy) } == null) message.value = GONE
+    fun setPrivacy(id: Long, privacy: Privacy) {
+        // Recorded on the tapping thread: the writes below may run in any order.
+        app.repository.choosePrivacy(id, privacy)
+        run { if (!app.repository.writePrivacy(id)) message.value = GONE }
     }
 
     fun retryAnalysis(id: Long) = run {
@@ -154,6 +161,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun delete(id: Long) = run {
         app.reminders.cancelForItem(id)
         app.repository.delete(id)
+        // If its file is still arriving, stop waiting for it so the rest of the batch continues.
+        app.importer.stop(id)
         selected.update { if (it == id) null else it }
     }
 

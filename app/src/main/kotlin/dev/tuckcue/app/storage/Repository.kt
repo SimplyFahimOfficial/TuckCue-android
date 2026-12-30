@@ -4,6 +4,9 @@ import androidx.room3.withWriteTransaction
 import dev.tuckcue.app.extract.LocalAnalyzer
 import dev.tuckcue.app.search.SearchQuery
 import dev.tuckcue.app.search.Search
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 
 /** How a finished file copy was recorded: as the item itself, or folded into an identical one. */
 data class Completed(val item: Item, val duplicate: Boolean)
@@ -12,6 +15,19 @@ data class Completed(val item: Item, val duplicate: Boolean)
 class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
     val items = db.items()
     val reminders = db.reminders()
+    private val wantedPrivacy = ConcurrentHashMap<Long, Privacy>()
+    private val privacyWrites = Mutex()
+
+    /** Call as the choice is made, so choices are recorded in order; then [writePrivacy] from anywhere. */
+    fun choosePrivacy(id: Long, privacy: Privacy) {
+        wantedPrivacy[id] = privacy
+    }
+
+    /** Writes the latest choice, however late this runs. False if the item no longer exists. */
+    suspend fun writePrivacy(id: Long): Boolean = privacyWrites.withLock {
+        val wanted = wantedPrivacy[id] ?: return@withLock true
+        modify(id) { it.copy(privacy = wanted) } != null
+    }
 
     suspend fun insert(item: Item): Item = db.withWriteTransaction {
         val id = items.insert(item)

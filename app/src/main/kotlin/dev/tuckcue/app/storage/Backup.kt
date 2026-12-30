@@ -57,7 +57,7 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
             var unreadable = 0
             DataInputStream(spoolAead.newDecryptingStream(spool.inputStream(), MAGIC)).use { records ->
                 ZipOutputStream(aead.newEncryptingStream(output, header)).use { zip ->
-                    zip.put(MANIFEST, Int.serializer(), VERSION)
+                    zip.entry(MANIFEST, Json.encodeToString(Int.serializer(), VERSION), "")
                     repeat(count) {
                         var item = Json.decodeFromString(Item.serializer(), records.record())
                         // Checked first: a read failing halfway through an entry would spoil the archive.
@@ -71,16 +71,22 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
                                 analysisNote = "The file could not be read when this backup was made.",
                             )
                         }
-                        zip.put("$ITEM${item.id}", Item.serializer(), item)
+                        zip.entry(
+                            "$ITEM${item.id}",
+                            Json.encodeToString(Item.serializer(), item),
+                            "“${item.title.take(60)}” has too much text to back up. Shorten it, then export again.",
+                        )
                         item.attachment?.let { name ->
                             zip.putNextEntry(ZipEntry(FILES + name))
                             repository.attachments.read(name).use { it.copyTo(zip) }
                             zip.closeEntry()
                         }
                     }
-                    zip.putNextEntry(ZipEntry(REMINDERS))
-                    zip.write(records.record().toByteArray())
-                    zip.closeEntry()
+                    zip.entry(
+                        REMINDERS,
+                        records.record(),
+                        "There are too many reminders to back up. Delete items with old reminders, then export again.",
+                    )
                 }
             }
             ExportReport(unreadable, repository.items.countAfter(lastId))
@@ -205,9 +211,12 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
         return RestoreReport(added, present)
     }
 
-    private fun <T> ZipOutputStream.put(name: String, serializer: KSerializer<T>, value: T) {
+    /** Restore reads each record whole and refuses larger ones, so export must not write them. */
+    private fun ZipOutputStream.entry(name: String, json: String, tooLarge: String) {
+        val bytes = json.toByteArray()
+        if (bytes.size > MAX_RECORD_BYTES) throw BackupException(tooLarge)
         putNextEntry(ZipEntry(name))
-        write(Json.encodeToString(serializer, value).toByteArray())
+        write(bytes)
         closeEntry()
     }
 
@@ -217,7 +226,7 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
         while (true) {
             val count = read(buffer)
             if (count < 0) break
-            if (out.size() + count > MAX_ENTRY_BYTES) throw BackupException("A backup record is too large.")
+            if (out.size() + count > MAX_RECORD_BYTES) throw BackupException("A backup record is too large.")
             out.write(buffer, 0, count)
         }
         return Json.decodeFromString(serializer, out.toByteArray().decodeToString())
@@ -247,7 +256,7 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
         private const val ITEM = "item/"
         private const val FILES = "files/"
         private const val REMINDERS = "reminders.json"
-        private const val MAX_ENTRY_BYTES = 20 shl 20
+        internal const val MAX_RECORD_BYTES = 20 shl 20
         private val MAGIC = "TCBK1".toByteArray()
         private val HEADER_BYTES = MAGIC.size + 16 + 4
     }

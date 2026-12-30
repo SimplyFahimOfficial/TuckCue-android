@@ -33,12 +33,12 @@ import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.ui.TuckCueTheme
 import dev.tuckcue.app.ui.statusLine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 data class ShareState(
     val total: Int = 0,
@@ -57,7 +57,7 @@ class ShareViewModel @JvmOverloads constructor(
     private val scope: CoroutineScope = (application as App).scope,
 ) : AndroidViewModel(application) {
     private val app = application as App
-    private val writes = Mutex()
+    private var importing: Job? = null
     val state = MutableStateFlow(ShareState())
     private var started = false
 
@@ -68,8 +68,9 @@ class ShareViewModel @JvmOverloads constructor(
             state.value = ShareState(done = true, problem = "There is nothing TuckCue can save from this share.")
             return
         }
-        state.value = ShareState(total = maxOf(payload.uris.size, 1))
-        scope.launch {
+        // With no files there is no grant to protect, so the sheet may close at once.
+        state.value = ShareState(total = maxOf(payload.uris.size, 1), opened = payload.uris.isEmpty())
+        importing = scope.launch {
             try {
                 app.ready.await()
                 if (payload.uris.isEmpty()) {
@@ -85,10 +86,18 @@ class ShareViewModel @JvmOverloads constructor(
                     "Only the first ${SharePayload.MAX_TEXT} characters of the text were kept.".takeIf { payload.truncated },
                 )
                 state.update { it.copy(done = true, problem = problems.joinToString(" ").ifEmpty { null }) }
+            } catch (e: CancellationException) {
+                state.update { it.copy(done = true, opened = true, problem = "Stopped. Share it again to retry.") }
+                throw e
             } catch (e: Exception) {
                 state.update { it.copy(done = true, problem = "Not saved (${e.javaClass.simpleName}). Try sharing again.") }
             }
         }
+    }
+
+    /** Gives up on apps that are not answering. */
+    fun stop() {
+        importing?.cancel()
     }
 
     private fun add(saved: Saved) = state.update { it.copy(results = it.results + saved) }
@@ -96,13 +105,10 @@ class ShareViewModel @JvmOverloads constructor(
     /** Applies to duplicates too; switching off restores what each item had when this sheet saved it. */
     fun setPrivate(private: Boolean) {
         state.update { it.copy(private = private) }
-        change {
-            // Read here, not captured: whichever write runs last applies the latest choice.
-            val wanted = state.value.private
-            state.value.results.forEach { saved ->
-                app.repository.modify(saved.item.id) { it.copy(privacy = if (wanted) Privacy.PRIVATE else saved.item.privacy) }
-            }
-        }
+        val results = state.value.results
+        // Recorded now, in tap order; the writes below may run in any order.
+        results.forEach { app.repository.choosePrivacy(it.item.id, if (private) Privacy.PRIVATE else it.item.privacy) }
+        change { results.forEach { app.repository.writePrivacy(it.item.id) } }
     }
 
     /** Removes what this share created; earlier duplicates stay. */
@@ -113,7 +119,7 @@ class ShareViewModel @JvmOverloads constructor(
     private fun change(block: suspend () -> Unit) {
         scope.launch {
             try {
-                writes.withLock { block() }
+                block()
             } catch (e: Exception) {
                 val problem = "That change failed (${e.javaClass.simpleName})."
                 state.update { it.copy(problem = problem) }
@@ -181,8 +187,10 @@ class ShareActivity : ComponentActivity() {
                             if (state.done && state.results.any { !it.duplicate }) {
                                 TextButton(onClick = { viewModel.undo(); finish() }) { Text("Undo") }
                             }
-                            TextButton(enabled = state.opened || state.done, onClick = { finish() }) {
-                                Text(if (state.done) "Done" else "Hide")
+                            if (state.opened || state.done) {
+                                TextButton(onClick = { finish() }) { Text(if (state.done) "Done" else "Hide") }
+                            } else {
+                                TextButton(onClick = { viewModel.stop() }) { Text("Stop") }
                             }
                         }
                     }

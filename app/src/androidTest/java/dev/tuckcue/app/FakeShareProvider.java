@@ -2,9 +2,13 @@ package dev.tuckcue.app;
 
 import android.content.ContentProvider;
 import android.content.ContentValues;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
+import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.OperationCanceledException;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 
@@ -13,12 +17,23 @@ import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
- * Stands in for another app: {@code content://dev.tuckcue.testshare/<ok|denied|missing|slow|stall>/<name>}.
+ * Stands in for another app:
+ * {@code content://dev.tuckcue.testshare/<ok|denied|missing|slow|stall|cooperative|trickle>/<name>}.
+ * {@code getType(.../release/x)} lets stalled calls return; {@code .../signalled/x} reports whether a
+ * cooperative open was told to cancel.
  * Java on purpose. It runs in the test APK's own process, which has no Kotlin runtime.
  */
 public class FakeShareProvider extends ContentProvider {
+    private static volatile CountDownLatch release = new CountDownLatch(1);
+    private static volatile boolean signalled;
+    private static final List<ParcelFileDescriptor> OPEN_WRITERS = new ArrayList<>();
+
     @Override
     public boolean onCreate() {
         return true;
@@ -26,6 +41,14 @@ public class FakeShareProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
+        String behaviour = uri.getPathSegments().get(0);
+        if (behaviour.equals("signalled")) return signalled ? "yes" : "no";
+        if (behaviour.equals("release")) {
+            release.countDown();
+            release = new CountDownLatch(1);
+            closeWriters();
+            return "released";
+        }
         String name = uri.getLastPathSegment();
         if (name.endsWith(".png")) return "image/png";
         if (name.endsWith(".pdf")) return "application/pdf";
@@ -48,7 +71,8 @@ public class FakeShareProvider extends ContentProvider {
         if (behaviour.equals("missing")) throw new FileNotFoundException("synthetic");
         if (behaviour.equals("slow")) android.os.SystemClock.sleep(15_000);
         // Long enough for a script to kill TuckCue while it is still opening this file.
-        if (behaviour.equals("stall")) android.os.SystemClock.sleep(180_000);
+        if (behaviour.equals("stall")) await();
+        if (behaviour.equals("trickle")) return trickle();
         File file = new File(getContext().getCacheDir(), uri.getLastPathSegment());
         try (FileOutputStream out = new FileOutputStream(file)) {
             out.write(content(uri));
@@ -56,6 +80,48 @@ public class FakeShareProvider extends ContentProvider {
             throw new FileNotFoundException(e.getMessage());
         }
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+    }
+
+    /** Honours cancellation the way a document provider does. */
+    @Override
+    public AssetFileDescriptor openTypedAssetFile(Uri uri, String filter, Bundle options, CancellationSignal signal)
+            throws FileNotFoundException {
+        if (!uri.getPathSegments().get(0).equals("cooperative")) return super.openTypedAssetFile(uri, filter, options, signal);
+        signalled = false;
+        for (int i = 0; i < 1800 && !signal.isCanceled(); i++) android.os.SystemClock.sleep(100);
+        signalled = signal.isCanceled();
+        throw new OperationCanceledException();
+    }
+
+    private static void await() {
+        try {
+            release.await(180, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** A pipe that delivers a few bytes and then stays open and silent. */
+    private static synchronized ParcelFileDescriptor trickle() throws FileNotFoundException {
+        try {
+            ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+            new FileOutputStream(pipe[1].getFileDescriptor()).write(new byte[] {1, 2, 3});
+            OPEN_WRITERS.add(pipe[1]);
+            return pipe[0];
+        } catch (IOException e) {
+            throw new FileNotFoundException(e.getMessage());
+        }
+    }
+
+    private static synchronized void closeWriters() {
+        for (ParcelFileDescriptor writer : OPEN_WRITERS) {
+            try {
+                writer.close();
+            } catch (IOException ignored) {
+                // Already gone.
+            }
+        }
+        OPEN_WRITERS.clear();
     }
 
     private static byte[] content(Uri uri) {

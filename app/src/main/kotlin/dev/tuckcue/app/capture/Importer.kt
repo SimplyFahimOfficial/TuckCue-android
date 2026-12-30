@@ -2,7 +2,12 @@ package dev.tuckcue.app.capture
 
 import android.content.Context
 import android.net.Uri
+import android.os.CancellationSignal
+import android.os.SystemClock
 import android.provider.OpenableColumns
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import dev.tuckcue.app.analysis.AnalysisPipeline
 import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.storage.CaptureStatus
@@ -10,11 +15,24 @@ import dev.tuckcue.app.storage.FileTooLargeException
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Repository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.FileInputStream
 import java.io.FileNotFoundException
+import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
 
 data class Saved(val item: Item, val duplicate: Boolean = false)
 
@@ -33,7 +51,17 @@ class Importer(
     private val repository: Repository,
     private val analyze: (Long) -> Unit,
     private val now: () -> Long = System::currentTimeMillis,
+    /** A copy gives up after this long without a single byte. */
+    private val stallMillis: Long = 120_000,
 ) {
+    /** Rows being opened or copied right now, so one can be abandoned without ending its batch. */
+    private val running = ConcurrentHashMap<Long, Job>()
+
+    /** Abandons the file of [rowId], if it is the one being opened or copied. */
+    fun stop(rowId: Long) {
+        running[rowId]?.cancel()
+    }
+
     suspend fun saveText(text: String, subject: String? = null, kind: Kind? = null): Saved = withContext(Dispatchers.IO) {
         val url = SharedText.urls(text).firstOrNull()
         val actualKind = kind ?: if (url != null) Kind.URL else Kind.TEXT
@@ -66,26 +94,42 @@ class Importer(
         uris.map { openOne(it, fallbackMime) }
     }
 
-    private fun openOne(uri: Uri, fallbackMime: String?): OpenedSource {
-            var name = UNNAMED
-            var size: Long? = null
-            var mime: String? = fallbackMime
-            return try {
-                mime = context.contentResolver.getType(uri) ?: fallbackMime
-                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
-                    ?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            val nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            val sizeColumn = cursor.getColumnIndex(OpenableColumns.SIZE)
-                            if (nameColumn >= 0) cursor.getString(nameColumn)?.let { name = it.take(200) }
-                            if (sizeColumn >= 0 && !cursor.isNull(sizeColumn)) size = cursor.getLong(sizeColumn)
-                        }
-                    }
-                val stream = context.contentResolver.openInputStream(uri) ?: throw FileNotFoundException()
-                OpenedSource(name, mime, size, stream, null)
-            } catch (e: Exception) {
-                OpenedSource(name, mime, size, null, reason(e))
+    /**
+     * Provider calls block, and one that never returns cannot be interrupted. Cancelling ends the wait
+     * and tells the provider through its CancellationSignal; a stream that arrives late is closed.
+     */
+    private suspend fun openOne(uri: Uri, fallbackMime: String?): OpenedSource = suspendCancellableCoroutine { continuation ->
+        val signal = CancellationSignal()
+        continuation.invokeOnCancellation { signal.cancel() }
+        providerCalls.execute {
+            if (continuation.isActive) {
+                continuation.resume(openBlocking(uri, fallbackMime, signal)) { _, late, _ -> runCatching { late.stream?.close() } }
             }
+        }
+    }
+
+    private fun openBlocking(uri: Uri, fallbackMime: String?, signal: CancellationSignal): OpenedSource {
+        var name = UNNAMED
+        var size: Long? = null
+        var mime: String? = fallbackMime
+        return try {
+            val resolver = context.contentResolver
+            mime = resolver.getType(uri) ?: fallbackMime
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null, signal)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeColumn = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (nameColumn >= 0) cursor.getString(nameColumn)?.let { name = it.take(200) }
+                        if (sizeColumn >= 0 && !cursor.isNull(sizeColumn)) size = cursor.getLong(sizeColumn)
+                    }
+                }
+            signal.throwIfCanceled()
+            val stream = resolver.openAssetFileDescriptor(uri, "r", signal)?.createInputStream() ?: throw FileNotFoundException()
+            OpenedSource(name, mime, size, stream, null)
+        } catch (e: Exception) {
+            OpenedSource(name, mime, size, null, reason(e))
+        }
     }
 
     /**
@@ -101,13 +145,22 @@ class Importer(
         onSaved: (Saved) -> Unit = {},
     ): List<Saved> = withContext(Dispatchers.IO) {
         val rows = record(List(uris.size) { UNNAMED to fallbackMime }, caption)
-        val sources = mutableListOf<OpenedSource>()
-        finishing(sources, rows) {
-            uris.zip(rows).forEach { (uri, row) ->
-                sources += openOne(uri, fallbackMime).also { describe(row.id, it) }
+        val owned = mutableListOf<OpenedSource>()
+        finishing(owned, rows) {
+            val sources = uris.zip(rows).map { (uri, row) ->
+                var source: OpenedSource? = null
+                val opened = stoppable(row.id) {
+                    // Deleted meanwhile: its provider is not asked for anything.
+                    if (repository.items.get(row.id) != null) {
+                        // Owned the moment it exists, so a failure below still closes it.
+                        source = openOne(uri, fallbackMime).also { owned += it }
+                        describe(row.id, source!!)
+                    }
+                }
+                source?.takeIf { opened != null } ?: OpenedSource(UNNAMED, fallbackMime, null, null, INTERRUPTED)
             }
             onOpened()
-            sources.zip(rows).map { (source, row) -> copy(source, row).also(onSaved) }
+            copyAll(sources, rows, onSaved)
         }
     }
 
@@ -120,7 +173,7 @@ class Importer(
         val rows = mutableListOf<Item>()
         finishing(sources, rows) {
             rows += record(sources.map { it.name to it.mime }, caption)
-            sources.zip(rows).map { (source, row) -> copy(source, row).also(onSaved) }
+            copyAll(sources, rows, onSaved)
         }
     }
 
@@ -140,6 +193,26 @@ class Importer(
             )
         },
     )
+
+    private suspend fun copyAll(sources: List<OpenedSource>, rows: List<Item>, onSaved: (Saved) -> Unit): List<Saved> =
+        sources.zip(rows).map { (source, row) ->
+            (stoppable(row.id) { copy(source, row) } ?: Saved(row.interrupted())).also(onSaved)
+        }
+
+    /** Runs [block] as the work of one row. Returns null if only that row was stopped. */
+    private suspend fun <T : Any> stoppable(rowId: Long, block: suspend () -> T): T? = supervisorScope {
+        val work = async(start = CoroutineStart.LAZY) { block() }
+        running[rowId] = work
+        try {
+            work.await()
+        } catch (e: CancellationException) {
+            // Throws if it was the whole batch that was cancelled.
+            ensureActive()
+            null
+        } finally {
+            running.remove(rowId)
+        }
+    }
 
     /**
      * However a batch ends, its streams are closed and no row is left COPYING in a living process,
@@ -189,8 +262,10 @@ class Importer(
             return Saved(failed ?: row.copy(captureStatus = CaptureStatus.FAILED, analysisNote = reason))
         }
         val stream = source.stream ?: return fail(source.error ?: "Could not open the file.")
+        val job = currentCoroutineContext().job
         val done = try {
-            stream.use { input ->
+            stream.use { opened ->
+                val input = if (opened is FileInputStream) PatientStream(opened, job, stallMillis) else opened
                 val declared = source.declaredSize
                 if (declared != null && declared > context.filesDir.usableSpace - SPARE_BYTES) {
                     return fail("Not enough free storage.")
@@ -204,7 +279,7 @@ class Importer(
                     withContext(NonCancellable) { repository.discardIfUnused(stored.name) }
                 }
             }
-        } catch (e: kotlinx.coroutines.CancellationException) {
+        } catch (e: CancellationException) {
             withContext(NonCancellable) { fail(INTERRUPTED) }
             throw e
         } catch (e: Exception) {
@@ -226,11 +301,14 @@ class Importer(
         is SecurityException -> "Access to the file was denied or has expired. Share it again."
         is FileNotFoundException -> "The file is no longer available."
         is FileTooLargeException -> e.message!!
+        is SourceStalledException -> e.message!!
         // Exception messages can contain paths or provider data, so only the type is kept.
         else -> "Copy failed (${e.javaClass.simpleName}). Share it again."
     }
 
     companion object {
+        /** Few threads, shared by all imports, so providers that never answer cannot pile up workers. */
+        private val providerCalls = Dispatchers.IO.limitedParallelism(4).asExecutor()
         private const val SPARE_BYTES = 50L shl 20
         private const val UNNAMED = "Shared file"
         private const val INTERRUPTED = "Copy was interrupted. Share it again."
@@ -241,6 +319,38 @@ class Importer(
             mime?.startsWith("video/") == true -> Kind.VIDEO
             mime == "application/pdf" || name.endsWith(".pdf", ignoreCase = true) -> Kind.PDF
             else -> Kind.FILE
+        }
+    }
+}
+
+private class SourceStalledException : IOException("The source stopped sending data. Share it again.")
+
+/**
+ * A provider that streams through a pipe can go quiet for ever. Waiting in poll() rather than in a
+ * blocking read lets the copy be stopped, and lets it give up when no byte arrives.
+ */
+private class PatientStream(private val input: FileInputStream, private val job: Job, private val stallMillis: Long) : InputStream() {
+    override fun read(): Int {
+        await()
+        return input.read()
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        await()
+        return input.read(buffer, offset, length)
+    }
+
+    private fun await() {
+        val request = StructPollfd().apply {
+            fd = input.fd
+            events = OsConstants.POLLIN.toShort()
+        }
+        val deadline = SystemClock.elapsedRealtime() + stallMillis
+        while (true) {
+            job.ensureActive()
+            // A regular file is always ready; only pipes and sockets wait here.
+            if (Os.poll(arrayOf(request), 250) != 0) return
+            if (SystemClock.elapsedRealtime() > deadline) throw SourceStalledException()
         }
     }
 }
