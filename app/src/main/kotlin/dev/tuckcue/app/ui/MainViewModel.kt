@@ -181,14 +181,25 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Every selected file is imported, in groups that keep few streams open. Picker grants last until reboot. */
-    fun import(uris: List<Uri>) = run {
-        val results = app.importer.importUris(uris)
-        val failed = results.count { it.item.captureStatus == CaptureStatus.FAILED }
-        message.value = if (failed == 0) {
-            "Saved ${results.size} of ${uris.size}."
-        } else {
-            "Saved ${results.size - failed} of ${uris.size}. $failed could not be saved; open them for the reason."
+    /** Every selected file is imported, in groups that keep few streams open. */
+    fun import(uris: List<Uri>) {
+        // A picker's grant can end with the activity that received it; a persisted one keeps later
+        // groups readable. Released at the end, or by App's startup recovery after a process death.
+        // shortcut: Android keeps 128 (API 29 and older) or 512 persisted grants and drops the oldest, upgrade by persisting per group if selections that large matter.
+        val read = Intent.FLAG_GRANT_READ_URI_PERMISSION
+        val held = uris.filter { runCatching { app.contentResolver.takePersistableUriPermission(it, read) }.isSuccess }
+        run {
+            try {
+                val results = app.importer.importUris(uris)
+                val failed = results.count { it.item.captureStatus == CaptureStatus.FAILED }
+                message.value = if (failed == 0) {
+                    "Saved ${results.size} of ${uris.size}."
+                } else {
+                    "Saved ${results.size - failed} of ${uris.size}. $failed could not be saved; open them for the reason."
+                }
+            } finally {
+                held.forEach { runCatching { app.contentResolver.releasePersistableUriPermission(it, read) } }
+            }
         }
     }
 

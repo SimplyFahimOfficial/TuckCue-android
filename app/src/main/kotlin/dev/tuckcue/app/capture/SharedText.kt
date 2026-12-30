@@ -28,19 +28,19 @@ object SharedText {
      */
     fun comparisonUrl(url: String): String = runCatching {
         val uri = URI(url)
-        // java.net.URI leaves host null for names it rejects, such as ones with "_"; the authority is still there.
-        val host = uri.host ?: uri.rawAuthority ?: return@runCatching url
-        val dropSi = SI_HOSTS.matches(host)
+        val authority = uri.rawAuthority ?: return@runCatching url
+        // User info is case-sensitive; only what follows it is not. java.net.URI gives no host for
+        // names it rejects, such as ones with "_", so the authority is split here instead.
+        val at = authority.lastIndexOf('@')
+        val hostAndPort = authority.substring(at + 1).lowercase()
+        val dropSi = SI_HOSTS.matches(uri.host ?: hostAndPort.substringBefore(':'))
         val query = uri.rawQuery?.split('&')?.filterNot {
             val name = it.substringBefore('=')
             TRACKING.matches(name) || (dropSi && name == "si")
         }
         buildString {
             append(uri.scheme.lowercase()).append("://")
-            // User info is case-sensitive; only the host is not.
-            uri.rawUserInfo?.let { append(it).append('@') }
-            append(host.lowercase())
-            if (uri.port != -1) append(':').append(uri.port)
+            append(authority, 0, at + 1).append(hostAndPort)
             append(uri.rawPath.orEmpty().ifEmpty { "/" })
             // An empty query is kept apart from no query; one left empty by removed trackers is not.
             when {

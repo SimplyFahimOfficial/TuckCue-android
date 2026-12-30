@@ -243,5 +243,23 @@ class AiProviderTest {
         assertTrue(!rejected(valid.replace("\"College registration\"", "null").replace("\"INR\"", "null")))
         assertTrue(!rejected(valid.replace("\"summary\":null,", "").replace("\"currency\":\"INR\",", "").replace("\"time\":null,", "")))
         assertTrue(!rejected(valid.replace("{\"version\":1,", "{\"version\":1,\"extra\":1,")))
+        // A reply to a strict-schema request must have exactly the schema's keys.
+        fun strictRejected(json: String) = runCatching { ResponseValidator.validate(json, setOf("body"), strict = true) }
+            .exceptionOrNull() is InvalidResponseException
+        assertTrue(!strictRejected(valid))
+        listOf(
+            valid.replace("\"summary\":null,", ""),
+            valid.replace("\"currency\":\"INR\",", ""),
+            valid.replace("\"time\":null,", ""),
+            valid.replace("{\"version\":1,", "{\"version\":1,\"extra\":1,"),
+            valid.replace("\"currency\":\"INR\",", "\"currency\":\"INR\",\"confidence\":1,"),
+            valid.replace("\"time\":null,", "\"time\":null,\"note\":\"x\","),
+        ).forEach { assertTrue(it, strictRejected(it)) }
+        // The provider applies the strict rules only to the request that carried the schema.
+        val missingSummary = valid.replace("\"summary\":null,", "")
+        fun prompted(transport: HttpTransport) =
+            ChatCompletionsProvider("p", "https://example.invalid", "m", "k", OutputMode.PROMPT, transport, { 1_000L }) { waits += it }
+        assertTrue(extract(prompted(Script(HttpReply(200, completion(missingSummary))))) is AiOutcome.Success)
+        assertTrue(extract(provider(Script(HttpReply(200, completion(missingSummary))))) is AiOutcome.Rejected)
     }
 }

@@ -27,8 +27,12 @@ class InvalidResponseException(reason: String) : Exception(reason)
 object ResponseValidator {
     val ENTITY_TYPES = listOf("person", "organization", "location", "product", "recipe", "amount", "date", "url")
 
-    fun validate(content: String, segmentIds: Set<String>): AiExtraction = try {
-        parse(content, segmentIds)
+    /**
+     * [strict] is for replies to a request that carried the schema: every key present, none extra.
+     * A prompt-only provider is never told that, so it may leave out null keys or add others.
+     */
+    fun validate(content: String, segmentIds: Set<String>, strict: Boolean = false): AiExtraction = try {
+        parse(content, segmentIds, strict)
     } catch (e: InvalidResponseException) {
         throw e
     } catch (e: Exception) {
@@ -36,10 +40,12 @@ object ResponseValidator {
         throw InvalidResponseException("Response is not the expected JSON (${e.javaClass.simpleName})")
     }
 
-    private fun parse(content: String, segmentIds: Set<String>): AiExtraction {
+    private fun parse(content: String, segmentIds: Set<String>, strict: Boolean): AiExtraction {
+        fun JsonObject.keys(expected: Set<String>, what: String) = require(!strict || keys == expected, "$what fields")
         require(content.length <= 20_000, "response too large")
         val json = content.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
         val root = Json.parseToJsonElement(json) as? JsonObject ?: fail("not an object")
+        root.keys(setOf("version", "title", "summary", "tags", "entities", "actions"), "response")
         // A number 1, not "1", 1.0 or true.
         val version = root["version"] as? JsonPrimitive
         require(version != null && !version.isString && version !is JsonNull && version.content == "1", "unsupported version")
@@ -48,6 +54,7 @@ object ResponseValidator {
 
         val entities = root.list("entities", 50).map { element ->
             val o = element as? JsonObject ?: fail("entity")
+            o.keys(setOf("type", "value", "currency", "evidence"), "entity")
             val type = o.text("type", 20)!!
             require(type in ENTITY_TYPES, "unknown entity type")
             // Declared as a string: a number, boolean or null is not silently turned into text.
@@ -61,6 +68,7 @@ object ResponseValidator {
         }
         val actions = root.list("actions", 20).map { element ->
             val o = element as? JsonObject ?: fail("action")
+            o.keys(setOf("text", "dateText", "date", "time", "evidence"), "action")
             AiAction(
                 text = o.text("text", 300)!!,
                 dateText = o.text("dateText", 100, optional = true),

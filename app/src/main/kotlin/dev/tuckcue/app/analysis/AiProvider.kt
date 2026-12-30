@@ -108,7 +108,7 @@ class ChatCompletionsProvider(
         val usage = root["usage"]?.jsonObject
         fun tokens(key: String) = usage?.get(key)?.jsonPrimitive?.content?.toLongOrNull() ?: 0
         AiOutcome.Success(
-            ResponseValidator.validate(content, segments.map { it.id }.toSet()),
+            ResponseValidator.validate(content, segments.map { it.id }.toSet(), strict = mode == OutputMode.STRICT),
             AiUsage(tokens("prompt_tokens"), tokens("completion_tokens")),
         )
     } catch (e: InvalidResponseException) {

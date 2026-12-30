@@ -1,6 +1,7 @@
 package dev.tuckcue.app
 
 import android.app.Application
+import android.content.Intent
 import android.util.Log
 import dev.tuckcue.app.analysis.AnalysisPipeline
 import dev.tuckcue.app.analysis.AnalysisWorker
@@ -65,6 +66,7 @@ class App : Application() {
             }
             try {
                 importer.failInterrupted(processStart)
+                releaseAbandonedGrants(processStart)
                 repository.attachments.deleteLeftovers(repository.items.attachmentNames().toSet(), processStart)
                 repository.items.needingAnalysis().forEach { AnalysisWorker.enqueue(this@App, it) }
                 reminders.reconcile()
@@ -72,6 +74,19 @@ class App : Application() {
                 // Recovery runs again next launch; a failure here must not crash the app.
                 Log.e("TuckCue", "Startup recovery failed: ${e.javaClass.simpleName}")
             }
+        }
+    }
+
+    /**
+     * TuckCue keeps no document access between runs. Grants an import or export persisted for its
+     * own length are left behind only if the process died, so any from before this start goes.
+     */
+    private fun releaseAbandonedGrants(processStart: Long) {
+        for (grant in contentResolver.persistedUriPermissions) {
+            if (grant.persistedTime >= processStart) continue
+            val flags = (if (grant.isReadPermission) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
+                (if (grant.isWritePermission) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+            runCatching { contentResolver.releasePersistableUriPermission(grant.uri, flags) }
         }
     }
 }
