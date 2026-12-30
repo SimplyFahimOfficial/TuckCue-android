@@ -4,6 +4,7 @@ import androidx.room3.withWriteTransaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -29,7 +30,16 @@ import javax.crypto.spec.PBEKeySpec
 
 class BackupException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
-data class RestoreReport(val added: Int, val alreadyPresent: Int)
+/** [conflicts] names items that were already present but differ from the backup; the phone's copy was kept. */
+data class RestoreReport(val added: Int, val alreadyPresent: Int, val conflicts: List<String> = emptyList())
+
+@Serializable
+private data class LibraryRecord(
+    val folders: List<Folder>,
+    val collections: List<ItemCollection>,
+    /** Item uuid to collection uuid. */
+    val memberships: List<Pair<String, String>>,
+)
 
 /** What an export could not include, so it is never reported as complete when it is not. */
 data class ExportReport(val unreadableFiles: Int, val addedSinceStart: Int)
@@ -64,8 +74,10 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
             DataInputStream(spoolAead.newDecryptingStream(spool.inputStream(), MAGIC)).use { records ->
                 ZipOutputStream(aead.newEncryptingStream(output, header)).use { zip ->
                     zip.entry(MANIFEST, Json.encodeToString(Int.serializer(), VERSION), "")
+                    zip.entry(LIBRARY, records.record(), "There are too many folders and collections to back up.")
                     repeat(count) {
                         var item = Json.decodeFromString(Item.serializer(), records.record())
+                        val added = Json.decodeFromString(ListSerializer(Attachment.serializer()), records.record())
                         // Checked first: a read failing halfway through an entry would spoil the archive.
                         if (item.attachment != null && !readable(item.attachment!!)) {
                             // Deleted since the snapshot: leave it out rather than restore it broken.
@@ -85,6 +97,17 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
                         item.attachment?.let { name ->
                             zip.putNextEntry(ZipEntry(FILES + name))
                             repository.attachments.read(name).use { it.copyTo(zip) }
+                            zip.closeEntry()
+                        }
+                        for (file in added) {
+                            if (!readable(file.file)) {
+                                // Removed since the snapshot is not a loss; anything else is.
+                                if (repository.library.attachment(file.id) != null) unreadable++
+                                continue
+                            }
+                            zip.entry("$ADDED${file.id}", Json.encodeToString(Attachment.serializer(), file), "An added file has too much text to back up.")
+                            zip.putNextEntry(ZipEntry(FILES + file.file))
+                            repository.attachments.read(file.file).use { it.copyTo(zip) }
                             zip.closeEntry()
                         }
                     }
@@ -110,13 +133,21 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
             )
         }
         val ids = repository.items.backupIds()
+        val collections = repository.library.collections()
+        val included = ids.toSet()
+        val memberships = mutableListOf<Pair<String, String>>()
+        for (id in ids) {
+            val uuid = repository.items.get(id)?.uuid ?: continue
+            repository.library.collectionsOf(id).forEach { memberships += uuid to it.uuid }
+        }
+        out.record(Json.encodeToString(LibraryRecord.serializer(), LibraryRecord(repository.library.folders(), collections, memberships)))
         var count = 0
         for (id in ids) {
             val item = repository.items.get(id) ?: continue
             out.record(Json.encodeToString(Item.serializer(), item))
+            out.record(Json.encodeToString(ListSerializer(Attachment.serializer()), repository.library.attachments(id)))
             count++
         }
-        val included = ids.toSet()
         val reminders = repository.reminders.all().filter { it.itemId in included }
         out.record(Json.encodeToString(ListSerializer(Reminder.serializer()), reminders))
         count to (ids.lastOrNull() ?: 0L)
@@ -193,28 +224,53 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
         val zip = ZipInputStream(plain)
         if (zip.nextEntry?.name != MANIFEST) throw BackupException("Backup has no version entry.")
         val version = zip.decode(Int.serializer())
-        if (version != VERSION) throw BackupException("Backup version $version is not supported.")
+        // Version 1 had no folders, collections or added files; everything else reads the same.
+        if (version !in 1..VERSION) throw BackupException("Backup version $version is not supported.")
+
+        var library = LibraryRecord(emptyList(), emptyList(), emptyList())
+        var entry = zip.nextEntry
+        if (entry?.name == LIBRARY) {
+            library = zip.decode(LibraryRecord.serializer())
+            entry = zip.nextEntry
+        }
+        val folderIds = restoreFolders(library.folders)
+        val collectionIds = restoreCollections(library.collections)
 
         var added = 0
         var present = 0
+        val conflicts = mutableListOf<String>()
         val ids = mutableMapOf<Long, Long>()
-        var entry = zip.nextEntry
-        while (entry != null && entry.name.startsWith(ITEM)) {
+        /** The new row the added files that follow belong to; null if their item was already here. */
+        var owner: Long? = null
+        while (entry != null && (entry.name.startsWith(ITEM) || entry.name.startsWith(ADDED))) {
+            if (entry.name.startsWith(ADDED)) {
+                val file = zip.decode(Attachment.serializer())
+                if (zip.nextEntry?.name != FILES + file.file) throw BackupException("Backup is missing files.")
+                owner?.let { itemId ->
+                    val stored = stage(zip, file.sha256, staged)
+                    repository.attach(itemId, stored, file.name, file.mime)
+                        ?.let { row -> file.extractedText?.let { repository.setAttachmentText(row.id, it) } }
+                }
+                entry = zip.nextEntry
+                continue
+            }
             var item = zip.decode(Item.serializer())
-            val exists = repository.items.byUuid(item.uuid) != null
+            val existing = repository.items.byUuid(item.uuid)
             item.attachment?.let { name ->
                 if (zip.nextEntry?.name != FILES + name) throw BackupException("Backup is missing files.")
-                if (!exists) {
-                    val stored = repository.attachments.write(zip)
-                    staged += stored.name
-                    if (stored.sha256 != item.sha256) throw BackupException("A file in the backup is damaged.")
-                    item = item.copy(attachment = stored.name)
-                }
+                if (existing == null) item = item.copy(attachment = stage(zip, item.sha256, staged).name)
             }
-            if (exists) {
+            if (existing != null) {
                 present++
+                owner = null
+                if (existing.title != item.title || existing.body != item.body) conflicts += existing.title
             } else {
-                ids[item.id] = repository.insert(item.copy(id = 0, analyzedRevision = 0)).id
+                val row = item.copy(id = 0, analyzedRevision = 0, folderId = item.folderId?.let(folderIds::get))
+                owner = repository.insert(row).id
+                ids[item.id] = owner
+                library.memberships.filter { it.first == item.uuid }.forEach { (_, uuid) ->
+                    collectionIds[uuid]?.let { repository.library.join(it, ids.getValue(item.id)) }
+                }
                 added++
             }
             entry = zip.nextEntry
@@ -230,7 +286,32 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
         // The ZIP reader stops early; draining verifies the final segment and detects truncation.
         val sink = ByteArray(8192)
         while (plain.read(sink) != -1) Unit
-        return RestoreReport(added, present)
+        return RestoreReport(added, present, conflicts)
+    }
+
+    private fun stage(zip: InputStream, sha256: String?, staged: MutableList<String>): StoredFile {
+        val stored = repository.attachments.write(zip)
+        staged += stored.name
+        if (stored.sha256 != sha256) throw BackupException("A file in the backup is damaged.")
+        return stored
+    }
+
+    /** Folders already here are kept as they are. Returns backup ids mapped to ids on this phone. */
+    private suspend fun restoreFolders(folders: List<Folder>): Map<Long, Long> {
+        val byUuid = repository.library.folders().associateBy { it.uuid }
+        val ids = folders.associate { folder ->
+            folder.id to (byUuid[folder.uuid]?.id ?: repository.library.insert(folder.copy(id = 0, parentId = null)))
+        }
+        // Parents are linked once every folder has its new id.
+        folders.filter { it.uuid !in byUuid && it.parentId != null }.forEach {
+            repository.library.update(it.copy(id = ids.getValue(it.id), parentId = ids[it.parentId]))
+        }
+        return ids
+    }
+
+    private suspend fun restoreCollections(collections: List<ItemCollection>): Map<String, Long> {
+        val byUuid = repository.library.collections().associateBy { it.uuid }
+        return collections.associate { it.uuid to (byUuid[it.uuid]?.id ?: repository.library.insert(it.copy(id = 0))) }
     }
 
     /** Restore reads each record whole and refuses larger ones, so export must not write them. */
@@ -278,7 +359,9 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
 
     companion object {
         const val MIN_PASSPHRASE = 10
-        private const val VERSION = 1
+        private const val VERSION = 2
+        private const val LIBRARY = "library.json"
+        private const val ADDED = "added/"
         private const val MANIFEST = "version.json"
         private const val ITEM = "item/"
         private const val FILES = "files/"

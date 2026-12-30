@@ -16,6 +16,7 @@ import dev.tuckcue.app.storage.FileTooLargeException
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Repository
+import dev.tuckcue.app.storage.StoredFile
 import dev.tuckcue.app.storage.isOutOfSpace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -285,36 +286,16 @@ class Importer(
             val failed = repository.modify(row.id) { it.interrupted(reason) }
             return Saved(failed ?: row.copy(captureStatus = CaptureStatus.FAILED, analysisNote = reason))
         }
-        val stream = source.stream ?: return fail(source.error ?: "Could not open the file.")
         val job = currentCoroutineContext().job
         val done = try {
-            stream.use { opened ->
-                // A length the descriptor guarantees, or the size of a regular file, can be trusted.
-                val expected = source.exactSize ?: (opened as? FileInputStream)?.let(::regularFileRemaining)
-                val input = if (opened is FileInputStream) PatientStream(opened, job, stallMillis, source.exactSize) else opened
-                val needed = expected ?: source.declaredSize
-                if (needed != null && needed > context.filesDir.usableSpace - SPARE_BYTES) {
-                    return fail(NO_SPACE)
-                }
-                if (repository.items.get(row.id) == null) return deleted(row)
-                val stored = repository.attachments.write(input)
-                // Only the app's metadata is left to compare with when the source is a pipe.
-                val promised = expected ?: source.declaredSize
-                val incomplete = when {
-                    stored.size == 0L -> "The app sent an empty file. Share it again."
-                    promised != null && stored.size < promised ->
-                        "Only ${size(stored.size)} of ${size(promised)} arrived. Share it again."
-                    else -> null
-                }
-                if (incomplete != null) {
-                    repository.attachments.delete(stored.name)
-                    return fail(incomplete)
-                }
-                try {
-                    repository.completeCopy(row.id, stored, now()) ?: return deleted(row)
+            when (val received = receive(source, job) { repository.items.get(row.id) != null }) {
+                null -> return deleted(row)
+                is Received.Refused -> return fail(received.reason)
+                is Received.Stored -> try {
+                    repository.completeCopy(row.id, received.file, now()) ?: return deleted(row)
                 } finally {
                     // Asks the database rather than trusting how the call above ended.
-                    withContext(NonCancellable) { repository.discardIfUnused(stored.name) }
+                    withContext(NonCancellable) { repository.discardIfUnused(received.file.name) }
                 }
             }
         } catch (e: CancellationException) {
@@ -325,6 +306,74 @@ class Importer(
         }
         if (done.item.analyzedRevision < done.item.revision) analyze(done.item.id)
         return Saved(done.item, done.duplicate)
+    }
+
+    private sealed interface Received {
+        data class Stored(val file: StoredFile) : Received
+        data class Refused(val reason: String) : Received
+    }
+
+    /**
+     * Copies an open source into the encrypted store, refusing empty, short and oversized input.
+     * Null when [wanted] says nothing is waiting for the file any more.
+     */
+    private suspend fun receive(source: OpenedSource, job: Job, wanted: suspend () -> Boolean): Received? {
+        val stream = source.stream ?: return Received.Refused(source.error ?: "Could not open the file.")
+        return stream.use { opened ->
+            // A length the descriptor guarantees, or the size of a regular file, can be trusted.
+            val expected = source.exactSize ?: (opened as? FileInputStream)?.let(::regularFileRemaining)
+            val input = if (opened is FileInputStream) PatientStream(opened, job, stallMillis, source.exactSize) else opened
+            val needed = expected ?: source.declaredSize
+            if (needed != null && needed > context.filesDir.usableSpace - SPARE_BYTES) {
+                return Received.Refused(NO_SPACE)
+            }
+            if (!wanted()) return null
+            val stored = repository.attachments.write(input)
+            // Only the app's metadata is left to compare with when the source is a pipe.
+            val promised = expected ?: source.declaredSize
+            val incomplete = when {
+                stored.size == 0L -> "The app sent an empty file. Share it again."
+                promised != null && stored.size < promised ->
+                    "Only ${size(stored.size)} of ${size(promised)} arrived. Share it again."
+                else -> null
+            }
+            if (incomplete != null) {
+                repository.attachments.delete(stored.name)
+                Received.Refused(incomplete)
+            } else {
+                Received.Stored(stored)
+            }
+        }
+    }
+
+    /**
+     * Adds files to an existing item, one at a time. Returns a reason for each file that was not
+     * added; the item itself is never changed by a failure.
+     */
+    suspend fun attach(itemId: Long, uris: List<Uri>): List<String> = withContext(Dispatchers.IO) {
+        val problems = uris.mapNotNull { uri ->
+            val source = openOne(uri, null)
+            try {
+                when (val received = receive(source, currentCoroutineContext().job) { repository.items.get(itemId) != null }) {
+                    null -> "The item was deleted."
+                    is Received.Refused -> "${source.name}: ${received.reason}"
+                    is Received.Stored -> try {
+                        val row = repository.attach(itemId, received.file, source.name, source.mime)
+                        if (row == null) "The item was deleted." else null
+                    } finally {
+                        withContext(NonCancellable) { repository.discardIfUnused(received.file.name) }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "${source.name}: ${reason(e)}"
+            } finally {
+                runCatching { source.stream?.close() }
+            }
+        }
+        analyze(itemId)
+        problems
     }
 
     private fun deleted(row: Item) =

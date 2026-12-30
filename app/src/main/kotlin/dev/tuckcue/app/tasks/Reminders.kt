@@ -14,6 +14,7 @@ import android.util.Log
 import dev.tuckcue.app.App
 import dev.tuckcue.app.MainActivity
 import dev.tuckcue.app.R
+import dev.tuckcue.app.security.AppLock
 import dev.tuckcue.app.storage.Recurrence
 import dev.tuckcue.app.storage.Reminder
 import dev.tuckcue.app.storage.ReminderDao
@@ -73,6 +74,8 @@ class ReminderScheduler(
     private val dao: ReminderDao,
     private val now: () -> Long = System::currentTimeMillis,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
+    /** True for an item that is trashed or completed, whose reminders must stay silent. */
+    private val quiet: suspend (Long) -> Boolean = { false },
 ) {
     private val alarms = context.getSystemService(AlarmManager::class.java)
     private val notifications = context.getSystemService(NotificationManager::class.java)
@@ -104,7 +107,7 @@ class ReminderScheduler(
      * or belongs to an earlier or cancelled alert, matches nothing and is ignored.
      */
     private suspend fun delivered(id: Long, delivery: Long): Reminder? =
-        dao.get(id)?.takeIf { it.deliveredAt == delivery && it.state != ReminderState.CANCELLED }
+        dao.get(id)?.takeIf { it.deliveredAt == delivery && it.state != ReminderState.CANCELLED && !quiet(it.itemId) }
 
     /** Done on a recurring reminder dismisses this alert and keeps the series. */
     suspend fun done(id: Long, delivery: Long) = mutex.withLock {
@@ -126,7 +129,7 @@ class ReminderScheduler(
     }
 
     /**
-     * Deletes an item and its reminders under the same lock alarms, Done and Snooze take. An alarm
+     * Deletes, trashes or completes an item, silencing its reminders under the same lock alarms, Done and Snooze take. An alarm
      * that already read its row therefore finishes first, and its alert and alarm are removed here,
      * or it runs afterwards and finds nothing.
      */
@@ -136,6 +139,20 @@ class ReminderScheduler(
         ids.forEach {
             disarm(it)
             notifications.cancel(it.toInt())
+        }
+    }
+
+    /**
+     * Schedules an item's reminders again after it left the trash or was reopened. Occurrences that
+     * passed meanwhile are skipped without an alert, as after a backup restore.
+     */
+    suspend fun rearm(itemId: Long) = mutex.withLock {
+        if (quiet(itemId)) return@withLock
+        for (stored in dao.forItem(itemId)) {
+            if (stored.state != ReminderState.SCHEDULED) continue
+            val reminder = Schedule.restored(stored, now(), zone())
+            save(reminder)
+            if (reminder.state == ReminderState.SCHEDULED) arm(reminder)
         }
     }
 
@@ -153,7 +170,7 @@ class ReminderScheduler(
     suspend fun onAlarm(id: Long, expectedAt: Long) = mutex.withLock {
         val reminder = dao.get(id) ?: return@withLock
         // Duplicate or superseded alarms carry a time that no longer matches.
-        if (reminder.state != ReminderState.SCHEDULED || due(reminder) != expectedAt) return@withLock
+        if (reminder.state != ReminderState.SCHEDULED || due(reminder) != expectedAt || quiet(reminder.itemId)) return@withLock
         deliver(reminder)
     }
 
@@ -233,9 +250,11 @@ class ReminderScheduler(
         createChannel()
         val open = PendingIntent.getActivity(
             context,
-            0,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE,
+            // One per reminder, so each alert opens its own item.
+            reminder.id.toInt(),
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(MainActivity.EXTRA_ITEM, reminder.itemId),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         fun base() = Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
@@ -246,9 +265,11 @@ class ReminderScheduler(
             null, context.getString(label), broadcast(name, reminder.id, delivery, "/$delivery"),
         ).build()
 
+        // With app lock on, the alert says nothing about the item.
+        val text = if (AppLock.isEnabled(context)) context.getString(R.string.reminder_locked) else reminder.text
         val notification = base()
-            .setContentText(reminder.text)
-            .setStyle(Notification.BigTextStyle().bigText(reminder.text))
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
             .setCategory(Notification.CATEGORY_REMINDER)
             .setAutoCancel(true)
             // The lock screen shows no reminder text.

@@ -1,9 +1,11 @@
 package dev.tuckcue.app.analysis
 
+import android.util.Log
 import dev.tuckcue.app.extract.ContentExtractor
 import dev.tuckcue.app.extract.LocalFacts
 import dev.tuckcue.app.policy.Consent
 import dev.tuckcue.app.policy.Dispatch
+import dev.tuckcue.app.capture.Importer
 import dev.tuckcue.app.policy.Policy
 import dev.tuckcue.app.policy.UsageLedger
 import dev.tuckcue.app.storage.AnalysisStatus
@@ -29,7 +31,26 @@ class AnalysisPipeline(
         val item = repository.items.get(itemId) ?: return
         if (item.captureStatus != CaptureStatus.SAVED) return
         if (item.analyzedRevision < item.revision) local(item)
+        readAttachments(itemId)
         provider?.let { remote(it, itemId) }
+    }
+
+    private suspend fun readAttachments(itemId: Long) {
+        val item = repository.items.get(itemId) ?: return
+        for (file in repository.library.attachments(itemId).filter { it.extractedText == null }) {
+            // Marked before reading, so a file that crashes a native parser is tried only once.
+            repository.setAttachmentText(file.id, "")
+            val asItem = item.copy(
+                kind = Importer.kindFor(file.mime, file.name), attachment = file.file, mime = file.mime, sizeBytes = file.sizeBytes,
+            )
+            try {
+                repository.setAttachmentText(file.id, extractor.extract(asItem).text)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.e("TuckCue", "Attachment reading failed: ${e.javaClass.simpleName}")
+            }
+        }
     }
 
     private suspend fun local(item: Item) {
@@ -80,7 +101,10 @@ class AnalysisPipeline(
     }
 
     private suspend fun remote(provider: AiProvider, itemId: Long) {
-        val item = repository.items.get(itemId) ?: return
+        val stored = repository.items.get(itemId) ?: return
+        if (stored.deletedAt != null) return
+        // Folders and collections can only make an item stricter.
+        val item = stored.copy(privacy = repository.effectivePrivacy(stored))
         if (item.aiRevision >= item.revision || item.analysisStatus == AnalysisStatus.FAILED) return
         // Source text only: earlier AI summaries are never fed back in.
         val source = listOf("body" to item.body, "extracted" to item.extractedText)
@@ -106,7 +130,7 @@ class AnalysisPipeline(
         when (outcome) {
             is AiOutcome.Success -> repository.applyAnalysis(item.id, item.revision, null) { current ->
                 // Privacy may have changed while the request was in flight.
-                if (current.privacy != item.privacy) {
+                if (repository.effectivePrivacy(current) != item.privacy) {
                     current
                 } else {
                     current.copy(

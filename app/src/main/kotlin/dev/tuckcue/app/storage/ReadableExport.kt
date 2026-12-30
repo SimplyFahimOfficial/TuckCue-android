@@ -1,0 +1,95 @@
+package dev.tuckcue.app.storage
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.put
+import java.io.OutputStream
+import java.time.Instant
+import java.time.LocalDate
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+/**
+ * An UNENCRYPTED copy for reading outside TuckCue: one Markdown file per item, the original files,
+ * and an index in JSON. It cannot be restored; only the encrypted backup can. Trash is left out.
+ */
+class ReadableExport(private val repository: Repository) {
+
+    /** Returns how many files could not be read and are missing. */
+    suspend fun export(output: OutputStream): Int = withContext(Dispatchers.IO) {
+        var unreadable = 0
+        ZipOutputStream(output).use { zip ->
+            val folders = repository.library.folders().associateBy { it.id }
+            val items = repository.items.all().filter { it.deletedAt == null }
+            val index = buildJsonArray {
+                for (item in items) {
+                    val collections = repository.library.collectionsOf(item.id).map { it.name }
+                    val reminders = repository.reminders.forItem(item.id)
+                    val base = "items/${item.id}-${safeName(item.title)}"
+                    val text = buildString {
+                        appendLine("# ${item.title}\n")
+                        if (item.body.isNotEmpty()) appendLine(item.body)
+                        item.sourceUrl?.let { appendLine("\nSource: $it") }
+                        if (item.extractedText.isNotEmpty()) appendLine("\n## Text read from the file\n\n${item.extractedText}")
+                        reminders.forEach { appendLine("\nReminder: ${it.text} at ${Instant.ofEpochMilli(it.nextAt)} (${it.state.name.lowercase()})") }
+                    }
+                    zip.putNextEntry(ZipEntry("$base.md"))
+                    zip.write(text.toByteArray())
+                    zip.closeEntry()
+                    val files = listOfNotNull(item.attachment?.let { it to safeName(item.title) + extension(item.mime) }) +
+                        repository.library.attachments(item.id).map { it.file to safeName(it.name) }
+                    files.forEachIndexed { number, (stored, name) ->
+                        // Opened and fully read first, so a damaged file leaves no half entry behind.
+                        val readable = runCatching { repository.attachments.read(stored).use { it.copyTo(Discard) } }
+                        if (readable.isFailure) {
+                            unreadable++
+                        } else {
+                            zip.putNextEntry(ZipEntry("$base-files/${number + 1}-$name"))
+                            repository.attachments.read(stored).use { it.copyTo(zip) }
+                            zip.closeEntry()
+                        }
+                    }
+                    addJsonObject {
+                        put("id", item.id)
+                        put("kind", item.kind.name)
+                        put("title", item.title)
+                        put("created", Instant.ofEpochMilli(item.createdAt).toString())
+                        put("folder", item.folderId?.let { folders[it]?.name })
+                        put("collections", collections.joinToString(", "))
+                        put("private", repository.effectivePrivacy(item) == Privacy.PRIVATE)
+                        put("done", item.completedAt != null)
+                        put("due", item.dueDay?.let { LocalDate.ofEpochDay(it).toString() })
+                        put("file", "$base.md")
+                    }
+                }
+            }
+            zip.putNextEntry(ZipEntry("index.json"))
+            zip.write(index.toString().toByteArray())
+            zip.closeEntry()
+        }
+        unreadable
+    }
+
+    companion object {
+        /** No separators or control characters, so an entry can never escape the folder it is unzipped into. */
+        fun safeName(name: String): String =
+            name.replace(Regex("[^\\p{L}\\p{M}\\p{N} ._-]+"), "_").trim(' ', '.').take(60).ifEmpty { "item" }
+
+        private fun extension(mime: String?) = when (mime) {
+            "image/png" -> ".png"
+            "image/jpeg" -> ".jpg"
+            "application/pdf" -> ".pdf"
+            "text/plain" -> ".txt"
+            "video/mp4" -> ".mp4"
+            else -> ""
+        }
+    }
+}
+
+/** OutputStream.nullOutputStream() is not available on every supported release. */
+private object Discard : OutputStream() {
+    override fun write(b: Int) = Unit
+    override fun write(b: ByteArray, off: Int, len: Int) = Unit
+}

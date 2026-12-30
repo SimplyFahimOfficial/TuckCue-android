@@ -39,7 +39,7 @@ data class SearchQuery(
         if (minor == 0L) "0" else BigDecimal.valueOf(minor, 2).stripTrailingZeros().toPlainString()
 
     fun toSql(limit: Int, termGroups: List<List<String>> = terms.map { listOf(it) }): RoomRawQuery {
-        val where = mutableListOf<String>()
+        val where = mutableListOf("items.deletedAt IS NULL")
         val args = mutableListOf<Any>()
         if (termGroups.isNotEmpty()) {
             where += "search_doc MATCH ?"
@@ -60,7 +60,7 @@ data class SearchQuery(
 
         val from = if (termGroups.isEmpty()) "items" else "search_doc JOIN items ON items.id = search_doc.rowid"
         val order = if (termGroups.isEmpty()) "items.createdAt DESC" else "bm25(search_doc), items.createdAt DESC"
-        val condition = if (where.isEmpty()) "" else " WHERE ${where.joinToString(" AND ")}"
+        val condition = " WHERE ${where.joinToString(" AND ")}"
         return RoomRawQuery("SELECT items.* FROM $from$condition ORDER BY $order LIMIT $limit") { statement ->
             args.forEachIndexed { i, arg ->
                 if (arg is Long) statement.bindLong(i + 1, arg) else statement.bindText(i + 1, arg as String)
