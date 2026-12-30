@@ -60,6 +60,9 @@ import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 
+/** [conflicts] are items that differ from the backup; the phone's copy was kept. */
+data class RestoreResult(val summary: String, val conflicts: List<String> = emptyList())
+
 data class ListState(
     val items: List<Item> = emptyList(),
     val filters: String = "",
@@ -323,14 +326,14 @@ class MainViewModel @JvmOverloads constructor(
         } else {
             null
         }
-        return LocalAnalyzer.analyze(item.body + "\n" + item.extractedText, reference).actions.take(10)
+        return LocalAnalyzer.analyze(Markdown.openText(item.body) + "\n" + item.extractedText, reference).actions.take(10)
     }
 
     /** Held in memory only, so it survives rotation but is never written to saved instance state. */
     private var exportPassphrase: CharArray? = null
 
-    /** Items the last restore found changed on this phone. */
-    val conflicts = MutableStateFlow<List<String>>(emptyList())
+    /** How the last restore ended, shown until dismissed: it is too important for a passing message. */
+    val restored = MutableStateFlow<RestoreResult?>(null)
 
     private val prefs = application.getSharedPreferences("app", Context.MODE_PRIVATE)
     val lastBackup = MutableStateFlow(prefs.getLong(LAST_BACKUP, 0))
@@ -776,8 +779,9 @@ class MainViewModel @JvmOverloads constructor(
             val report = input.use { app.backup.restore(it, passphrase) }
             app.repository.items.needingAnalysis().forEach { AnalysisWorker.enqueue(app, it) }
             app.reminders.reconcile()
-            message.value = "Restored ${report.added}. ${report.alreadyPresent} already present."
-            conflicts.value = report.conflicts
+            restored.value = RestoreResult("Restored ${report.added}. ${report.alreadyPresent} already present.", report.conflicts)
+        } catch (e: BackupException) {
+            restored.value = RestoreResult(e.message!!)
         } finally {
             passphrase.fill('\u0000')
         }

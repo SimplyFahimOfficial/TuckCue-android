@@ -39,6 +39,11 @@ class LibraryLogicTest {
         assertEquals("a line without a box is left alone", body, Markdown.toggle(body, 0))
     }
 
+    @Test
+    fun finishedChecklistLinesAreNotSuggestedAndMarkersAreDropped() {
+        assertEquals("Trip\nbuy film\ncall", Markdown.openText("## Trip\n- [x] book tickets\n- [ ] buy film\n- call"))
+    }
+
     private fun Markdown.Change.on(text: String) = text.replaceRange(from, to, this.text)
 
     @Test

@@ -145,12 +145,16 @@ fun TuckCueScreen(viewModel: MainViewModel) {
                     restoreFrom = null
                 }
             }
-            val conflicts by viewModel.conflicts.collectAsStateWithLifecycle()
-            if (conflicts.isNotEmpty()) {
-                ChoiceDialog("Changed since the backup", onDismiss = { viewModel.conflicts.value = emptyList() }) {
-                    Text("${conflicts.size} item(s) differ from the backup. The copy on this phone was kept.")
-                    conflicts.take(50).forEach { Text("• $it", maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                    if (conflicts.size > 50) Text("and ${conflicts.size - 50} more")
+            val restored by viewModel.restored.collectAsStateWithLifecycle()
+            restored?.let { result ->
+                ChoiceDialog("Restore", onDismiss = { viewModel.restored.value = null }) {
+                    Text(result.summary)
+                    val conflicts = result.conflicts
+                    if (conflicts.isNotEmpty()) {
+                        Text("${conflicts.size} item(s) differ from the backup. The copy on this phone was kept.")
+                        conflicts.take(50).forEach { Text("• $it", maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                        if (conflicts.size > 50) Text("and ${conflicts.size - 50} more")
+                    }
                 }
             }
         }

@@ -23,6 +23,16 @@ object Markdown {
         line.takeIf { it.isNotBlank() }?.let { Block.Paragraph(it) }
     }
 
+    /** The body as sentences, for finding actions: markers removed and ticked boxes left out. */
+    fun openText(body: String): String = parse(body).mapNotNull {
+        when (it) {
+            is Block.Heading -> it.text
+            is Block.Bullet -> it.text
+            is Block.Check -> it.text.takeUnless { _ -> it.done }
+            is Block.Paragraph -> it.text
+        }
+    }.joinToString("\n")
+
     /** Ticks or unticks the checkbox on [line]. */
     fun toggle(body: String, line: Int): String = body.lines().mapIndexed { index, text ->
         if (index != line || check.find(text) == null) {

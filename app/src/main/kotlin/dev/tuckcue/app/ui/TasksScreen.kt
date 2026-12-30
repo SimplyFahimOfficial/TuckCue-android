@@ -105,23 +105,25 @@ fun ReminderPermissions() {
         onPauseOrDispose {}
     }
     fun open(intent: Intent) = context.startActivity(intent)
-    if (!notifications) {
-        Panel(onClick = null) {
-            Column(Modifier.padding(Space.m)) {
-                Text("Notifications are off, so reminders cannot alert you. They stay listed here.")
-                TextButton(onClick = {
-                    open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-                }) { Text("Notification settings") }
+    Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
+        if (!notifications) {
+            Panel(onClick = null) {
+                Column(Modifier.padding(Space.m)) {
+                    Text("Notifications are off, so reminders cannot alert you. They stay listed here.")
+                    TextButton(onClick = {
+                        open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                    }) { Text("Notification settings") }
+                }
             }
         }
-    }
-    if (!exact && Build.VERSION.SDK_INT >= 31) {
-        Panel(onClick = null) {
-            Column(Modifier.padding(Space.m)) {
-                Text("Exact alarms are not allowed, so reminders may arrive late.")
-                TextButton(onClick = {
-                    open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")))
-                }) { Text("Exact alarm setting") }
+        if (!exact && Build.VERSION.SDK_INT >= 31) {
+            Panel(onClick = null) {
+                Column(Modifier.padding(Space.m)) {
+                    Text("Exact alarms are not allowed, so reminders may arrive late.")
+                    TextButton(onClick = {
+                        open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")))
+                    }) { Text("Exact alarm setting") }
+                }
             }
         }
     }

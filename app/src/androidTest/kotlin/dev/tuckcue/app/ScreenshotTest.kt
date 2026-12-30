@@ -27,7 +27,11 @@ import java.time.LocalDate
 @ScriptOnly
 @RunWith(AndroidJUnit4::class)
 class ScreenshotTest {
-    private val directory = File(InstrumentationRegistry.getArguments().getString("additionalTestOutputDir")!!).apply { mkdirs() }
+    private val directory = File(InstrumentationRegistry.getArguments().getString("additionalTestOutputDir")!!).apply {
+        // Android 9 does not let a test create the app's external directory until the app has asked for it.
+        targetContext.getExternalFilesDir(null)
+        check(isDirectory || mkdirs()) { "Cannot create $this" }
+    }
 
     private fun picture(): ByteArray {
         val bitmap = Bitmap.createBitmap(900, 500, Bitmap.Config.ARGB_8888)
