@@ -4,6 +4,7 @@ import dev.tuckcue.app.storage.Recurrence
 import dev.tuckcue.app.storage.Reminder
 import dev.tuckcue.app.tasks.Schedule
 import org.junit.Assert.assertEquals
+import dev.tuckcue.app.storage.ReminderState
 import org.junit.Test
 import java.time.Instant
 import java.time.LocalDateTime
@@ -47,5 +48,66 @@ class ScheduleTest {
         val weekly = reminder("2027-01-01T09:00", Recurrence.WEEKLY)
         val after = Schedule.instant(weekly, 3, kolkata) + 1
         assertEquals(4, Schedule.nextIndex(weekly, 0, after, kolkata))
+    }
+
+    private fun millis(local: String, zone: ZoneId) = LocalDateTime.parse(local).atZone(zone).toInstant().toEpochMilli()
+
+    @Test
+    fun aFutureFloatingReminderStaysScheduledWhenRestoredInAnotherZone() {
+        // Made in Kolkata for 09:00, restored at 08:00 New York time: still four hours away there.
+        val newYork = ZoneId.of("America/New_York")
+        val once = reminder("2027-06-01T09:00", Recurrence.NONE).copy(nextAt = millis("2027-06-01T09:00", kolkata))
+        val restored = Schedule.restored(once, millis("2027-06-01T08:00", newYork), newYork)
+        assertEquals(ReminderState.SCHEDULED, restored.state)
+        assertEquals(millis("2027-06-01T09:00", newYork), restored.nextAt)
+        // Restored east of where it was made, the same wall time can already be past.
+        val tokyo = ZoneId.of("Asia/Tokyo")
+        val late = Schedule.restored(once, millis("2027-06-01T10:00", tokyo), tokyo)
+        assertEquals(ReminderState.FIRED, late.state)
+        assertEquals(null, late.deliveredAt)
+    }
+
+    @Test
+    fun aFixedZoneReminderKeepsItsInstantWherever() {
+        val fixed = reminder("2027-06-01T09:00", Recurrence.NONE, zone = "Asia/Kolkata")
+        val due = millis("2027-06-01T09:00", kolkata)
+        val newYork = ZoneId.of("America/New_York")
+        assertEquals(due, Schedule.restored(fixed, due - 60_000, newYork).nextAt)
+        assertEquals(ReminderState.SCHEDULED, Schedule.restored(fixed, due - 60_000, newYork).state)
+        assertEquals(ReminderState.FIRED, Schedule.restored(fixed, due + 60_000, newYork).state)
+    }
+
+    @Test
+    fun missedRepeatsMoveToTheNextOccurrenceWithoutAnAlert() {
+        val london = ZoneId.of("Europe/London")
+        val daily = reminder("2027-03-20T23:59", Recurrence.DAILY)
+        // Restored a week later just after midnight: the next is tonight 23:59, across the DST change.
+        val restored = Schedule.restored(daily, millis("2027-03-28T00:01", london), london)
+        assertEquals(ReminderState.SCHEDULED, restored.state)
+        assertEquals(millis("2027-03-28T23:59", london), restored.nextAt)
+        assertEquals(8, restored.occurrence)
+        // Restored exactly at an occurrence: that one counts as missed.
+        val atDue = Schedule.restored(daily, millis("2027-03-21T23:59", london), london)
+        assertEquals(millis("2027-03-22T23:59", london), atDue.nextAt)
+    }
+
+    @Test
+    fun aSnoozeKeepsItsMomentAndAnExpiredOneIsDropped() {
+        val newYork = ZoneId.of("America/New_York")
+        val due = millis("2027-06-01T09:00", newYork)
+        val snoozed = reminder("2027-06-01T09:00", Recurrence.NONE).copy(snoozedUntil = due + 600_000, deliveredAt = due)
+        val pending = Schedule.restored(snoozed, due + 60_000, newYork)
+        assertEquals(ReminderState.SCHEDULED, pending.state)
+        assertEquals(due + 600_000, pending.snoozedUntil)
+        assertEquals(null, pending.deliveredAt)
+        val expired = Schedule.restored(snoozed, due + 700_000, newYork)
+        assertEquals(ReminderState.FIRED, expired.state)
+        assertEquals(null, expired.snoozedUntil)
+    }
+
+    @Test
+    fun finishedRemindersStayFinished() {
+        val done = reminder("2027-06-01T09:00", Recurrence.DAILY).copy(state = ReminderState.DONE, deliveredAt = 5)
+        assertEquals(done.copy(deliveredAt = null), Schedule.restored(done, millis("2028-01-01T00:00", kolkata), kolkata))
     }
 }

@@ -12,6 +12,7 @@ import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Reminder
+import dev.tuckcue.app.storage.isOutOfSpace
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.Job
@@ -252,5 +253,60 @@ class BackupTest {
             assertEquals(0, clean.repository.items.all().size)
             assertTrue(clean.attachmentDir.listFiles().orEmpty().isEmpty())
         }
+    }
+
+    @Test
+    fun aFutureFloatingReminderStaysScheduledWhenRestoredInAnotherZone(): Unit = runBlocking {
+        val zone = java.time.ZoneId.systemDefault()
+        val start = java.time.LocalDateTime.now(zone).plusHours(2).withNano(0)
+        // Stored as a phone 5:30 ahead of this one computed it: already past here.
+        val draft = Reminder(itemId = 0, text = "floating", startLocal = start.toString(), nextAt = 0)
+        val ahead = java.time.ZoneOffset.ofTotalSeconds(zone.rules.getOffset(java.time.Instant.now()).totalSeconds + 19_800)
+        val storedAt = dev.tuckcue.app.tasks.Schedule.instant(draft, 0, ahead)
+        assertTrue(storedAt < System.currentTimeMillis())
+        val item = note("trip")
+        repository.reminders.insert(draft.copy(itemId = item.id, nextAt = storedAt))
+        // And one genuinely past here, which must not ring after the restore.
+        repository.reminders.insert(draft.copy(uuid = java.util.UUID.randomUUID().toString(), itemId = item.id, text = "past", startLocal = start.minusHours(4).toString(), nextAt = 1))
+        val archive = ByteArrayOutputStream().also { backup().export(it, passphrase) }.toByteArray()
+        TestLibrary().use { clean ->
+            Backup(clean.repository).restore(archive.inputStream(), passphrase)
+            val restored = clean.repository.reminders.all().associateBy { it.text }
+            assertEquals(dev.tuckcue.app.storage.ReminderState.SCHEDULED, restored.getValue("floating").state)
+            assertEquals(start.atZone(zone).toInstant().toEpochMilli(), restored.getValue("floating").nextAt)
+            assertEquals(dev.tuckcue.app.storage.ReminderState.FIRED, restored.getValue("past").state)
+        }
+    }
+
+    @Test
+    fun aKeyThatCannotBeUnlockedIsNotReportedAsAWrongPassphrase(): Unit = runBlocking {
+        val stored = repository.attachments.write("bytes".byteInputStream())
+        repository.insert(Item(kind = Kind.FILE, title = "f", attachment = stored.name, sha256 = stored.sha256, createdAt = 1))
+        val archive = ByteArrayOutputStream().also { backup().export(it, passphrase) }.toByteArray()
+        TestLibrary().use { target ->
+            // Files exist but the key that encrypts them is gone, as after a Keystore failure.
+            target.attachmentDir.mkdirs()
+            java.io.File(target.attachmentDir, "existing").writeText("x")
+            val failure = assertThrows(BackupException::class.java) {
+                runBlocking { Backup(target.repository).restore(archive.inputStream(), passphrase) }
+            }
+            assertTrue(failure.message, "cannot unlock" in failure.message!!)
+            assertEquals(0, target.repository.items.all().size)
+        }
+        // A wrong passphrase still says so.
+        TestLibrary().use { clean ->
+            val failure = assertThrows(BackupException::class.java) {
+                runBlocking { Backup(clean.repository).restore(archive.inputStream(), "not it".toCharArray()) }
+            }
+            assertTrue(failure.message, "Wrong passphrase" in failure.message!!)
+        }
+    }
+
+    @Test
+    fun storageFullIsRecognisedThroughWrappedErrors() {
+        val full = android.system.ErrnoException("write", android.system.OsConstants.ENOSPC)
+        assertTrue(IOException("write failed", full).isOutOfSpace())
+        assertTrue(IOException("write failed: ENOSPC (No space left on device)").isOutOfSpace())
+        assertTrue(!IOException("Tag mismatch").isOutOfSpace())
     }
 }

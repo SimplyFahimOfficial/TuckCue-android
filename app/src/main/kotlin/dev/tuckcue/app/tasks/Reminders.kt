@@ -39,6 +39,26 @@ object Schedule {
             .atZone(reminder.zone?.let(ZoneId::of) ?: currentZone)
             .toInstant().toEpochMilli()
 
+    /**
+     * A reminder as it should stand after a restore at [now] in [zone]. Times follow the reminder's
+     * own zone if it has one, else the restoring phone's. Missed occurrences are skipped without an
+     * alert, a snooze keeps its exact moment, and finished reminders stay finished.
+     */
+    fun restored(reminder: Reminder, now: Long, zone: ZoneId): Reminder {
+        if (reminder.state != ReminderState.SCHEDULED) return reminder.copy(deliveredAt = null)
+        val snooze = reminder.snoozedUntil?.takeIf { it > now }
+        var index = reminder.occurrence
+        if (instant(reminder, index, zone) <= now && reminder.recurrence != Recurrence.NONE) {
+            index = nextIndex(reminder, index, now, zone)
+        }
+        val next = instant(reminder, index, zone)
+        return if (next <= now && snooze == null) {
+            reminder.copy(state = ReminderState.FIRED, nextAt = next, occurrence = index, snoozedUntil = null, deliveredAt = null)
+        } else {
+            reminder.copy(nextAt = next, occurrence = index, snoozedUntil = snooze, deliveredAt = null)
+        }
+    }
+
     /** First occurrence index after [n] that is later than [after]. */
     fun nextIndex(reminder: Reminder, n: Int, after: Long, zone: ZoneId): Int {
         var index = n + 1
@@ -105,11 +125,17 @@ class ReminderScheduler(
         save(reminder.copy(state = state, snoozedUntil = null, deliveredAt = null))
     }
 
-    /** Removes alarms and visible alerts; the caller deletes the rows with their item. */
-    suspend fun cancelForItem(itemId: Long) {
-        dao.forItem(itemId).forEach {
-            disarm(it.id)
-            notifications.cancel(it.id.toInt())
+    /**
+     * Deletes an item and its reminders under the same lock alarms, Done and Snooze take. An alarm
+     * that already read its row therefore finishes first, and its alert and alarm are removed here,
+     * or it runs afterwards and finds nothing.
+     */
+    suspend fun deleteItem(itemId: Long, delete: suspend () -> Unit) = mutex.withLock {
+        val ids = dao.forItem(itemId).map { it.id }
+        delete()
+        ids.forEach {
+            disarm(it)
+            notifications.cancel(it.toInt())
         }
     }
 

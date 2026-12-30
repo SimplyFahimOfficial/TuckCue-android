@@ -15,6 +15,11 @@ import dev.tuckcue.app.storage.Reminder
 import dev.tuckcue.app.storage.ReminderState
 import dev.tuckcue.app.tasks.ReminderReceiver
 import dev.tuckcue.app.tasks.ReminderScheduler
+import dev.tuckcue.app.storage.ReminderDao
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -264,5 +269,88 @@ class ReminderTest {
         val item = newItem()
         app.reminders.create(item.id, "REBOOTCHECK", soon(seconds), Recurrence.NONE)!!
         Unit
+    }
+
+    /**
+     * A scheduler whose next read of a reminder waits until [proceed], after signalling [read], so an
+     * alarm, button press or reconcile can be caught holding a row that is about to be deleted.
+     */
+    private class Stalled(val real: ReminderDao) : ReminderDao by real {
+        val read = CompletableDeferred<Unit>()
+        val proceed = CompletableDeferred<Unit>()
+        @Volatile var armed = false
+
+        private suspend fun hold() {
+            if (armed && !read.isCompleted) {
+                read.complete(Unit)
+                proceed.await()
+            }
+        }
+
+        override suspend fun get(id: Long): Reminder? = real.get(id).also { hold() }
+        override suspend fun scheduled(): List<Reminder> = real.scheduled().also { hold() }
+    }
+
+    /** Runs [action] on [recurrence]'s reminder, deletes the item while the action holds its row, and checks nothing is left. */
+    private fun deletionWinsOver(recurrence: Recurrence, deliveredFirst: Boolean, action: suspend ReminderScheduler.(Reminder) -> Unit) = runBlocking {
+        val item = newItem()
+        val dao = Stalled(app.repository.reminders)
+        val scheduler = ReminderScheduler(targetContext, dao)
+        var reminder = scheduler.create(item.id, "race", soon(3_600), recurrence)!!
+        if (deliveredFirst) {
+            scheduler.onAlarm(reminder.id, reminder.nextAt)
+            eventually { shown(reminder.id) }
+            reminder = stored(reminder.id)
+        }
+        dao.armed = true
+        val racing = launch(Dispatchers.Default) { scheduler.action(reminder) }
+        dao.read.await()
+        val deletion = launch(Dispatchers.Default) { scheduler.deleteItem(item.id) { app.repository.delete(item.id) } }
+        delay(1_000)
+        dao.proceed.complete(Unit)
+        racing.join()
+        deletion.join()
+        Thread.sleep(2_000)
+        val left = shown(reminder.id)
+        notifications.cancel(reminder.id.toInt())
+        assertTrue("alert left behind", !left)
+        assertTrue("alarm left armed", !armed(reminder.id))
+        assertNull(app.repository.items.get(item.id))
+        assertEquals(emptyList<Reminder>(), app.repository.reminders.forItem(item.id))
+    }
+
+    @Test
+    fun deletingWhileAOneOffAlarmFiresLeavesNothing() = deletionWinsOver(Recurrence.NONE, false) { onAlarm(it.id, it.nextAt) }
+
+    @Test
+    fun deletingWhileARepeatingAlarmReschedulesLeavesNothing() = deletionWinsOver(Recurrence.DAILY, false) { onAlarm(it.id, it.nextAt) }
+
+    @Test
+    fun deletingWhileSnoozeIsPressedLeavesNothing() = deletionWinsOver(Recurrence.DAILY, true) { snooze(it.id, it.deliveredAt!!) }
+
+    @Test
+    fun deletingWhileDoneIsPressedLeavesNothing() = deletionWinsOver(Recurrence.WEEKLY, true) { done(it.id, it.deliveredAt!!) }
+
+    @Test
+    fun deletingWhileRemindersAreReconciledLeavesNothing() = deletionWinsOver(Recurrence.DAILY, false) { reconcile() }
+
+    @Test
+    fun alarmsAndButtonsArrivingAfterADeletionDoNothing(): Unit = runBlocking {
+        val (item, reminder) = delivered(Recurrence.DAILY)
+        val done = button(reminder.id, "Done")
+        val snooze = button(reminder.id, "Snooze")
+        val next = stored(reminder.id)
+        app.reminders.deleteItem(item.id) { app.repository.delete(item.id) }
+        assertTrue(!shown(reminder.id))
+        assertTrue(!armed(reminder.id))
+        snooze.press()
+        done.press()
+        app.reminders.onAlarm(reminder.id, next.nextAt)
+        app.reminders.reconcile()
+        staysHidden(reminder.id)
+        assertTrue(!armed(reminder.id))
+        assertNull(app.repository.reminders.get(reminder.id))
+        // Deleting again is harmless.
+        app.reminders.deleteItem(item.id) { app.repository.delete(item.id) }
     }
 }

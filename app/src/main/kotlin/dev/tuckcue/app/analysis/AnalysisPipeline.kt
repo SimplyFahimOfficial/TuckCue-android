@@ -1,22 +1,17 @@
 package dev.tuckcue.app.analysis
 
 import dev.tuckcue.app.extract.ContentExtractor
-import dev.tuckcue.app.extract.LocalAnalyzer
+import dev.tuckcue.app.extract.LocalFacts
 import dev.tuckcue.app.policy.Consent
 import dev.tuckcue.app.policy.Dispatch
 import dev.tuckcue.app.policy.Policy
 import dev.tuckcue.app.policy.UsageLedger
 import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.storage.CaptureStatus
-import dev.tuckcue.app.storage.Fact
-import dev.tuckcue.app.storage.FactType
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Repository
 import kotlinx.coroutines.CancellationException
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
 
 /**
  * Saved item → local extraction → facts and index → optional approved AI → validated metadata.
@@ -58,7 +53,7 @@ class AnalysisPipeline(
         if (!started) return
         try {
             val result = extractor.extract(item)
-            val facts = facts(item.id, item.body + "\n" + result.text, referenceDate(item))
+            val facts = LocalFacts.of(item, result.text)
             repository.applyAnalysis(item.id, item.revision, facts) { current ->
                 val firstLine = result.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(80)
                 current.copy(
@@ -128,23 +123,6 @@ class AnalysisPipeline(
             AiOutcome.AuthFailed -> status(AnalysisStatus.QUEUED, "Provider rejected the key.")
             is AiOutcome.Retryable -> status(AnalysisStatus.QUEUED, outcome.reason)
             is AiOutcome.Rejected -> status(AnalysisStatus.PARTIAL, "AI result discarded. Local results are kept.")
-        }
-    }
-
-    private fun referenceDate(item: Item): LocalDate? =
-        // Only the owner's own writing is safely dated by its creation time.
-        if (item.kind == Kind.NOTE || item.kind == Kind.TASK) {
-            Instant.ofEpochMilli(item.createdAt).atZone(ZoneId.systemDefault()).toLocalDate()
-        } else {
-            null
-        }
-
-    private fun facts(itemId: Long, text: String, reference: LocalDate?): List<Fact> {
-        val analysis = LocalAnalyzer.analyze(text, reference)
-        return analysis.dates.mapNotNull { hit ->
-            hit.date?.let { Fact(itemId = itemId, type = FactType.DATE, value = it.toEpochDay(), quote = hit.dateText) }
-        } + analysis.amounts.map {
-            Fact(itemId = itemId, type = FactType.AMOUNT, value = it.minor, currency = it.currency, quote = it.quote)
         }
     }
 

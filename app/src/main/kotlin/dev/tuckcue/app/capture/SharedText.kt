@@ -20,18 +20,33 @@ object SharedText {
         .distinct()
         .toList()
 
-    /** For duplicate detection only. The original URL is stored and never rewritten. */
+    /**
+     * For duplicate detection only; the original URL is stored and never rewritten. Only changes that
+     * cannot name a different resource are made: scheme and host case, an empty path as "/", and
+     * removing known tracking parameters. Paths, slashes, percent-encoding, parameter order and
+     * repeats stay exactly as written, so links that might differ are kept apart.
+     */
     fun comparisonUrl(url: String): String = runCatching {
         val uri = URI(url)
-        val dropSi = SI_HOSTS.matches(uri.host.orEmpty())
+        val host = uri.host ?: return@runCatching url
+        val dropSi = SI_HOSTS.matches(host)
         val query = uri.rawQuery?.split('&')?.filterNot {
             val name = it.substringBefore('=')
             TRACKING.matches(name) || (dropSi && name == "si")
-        }?.joinToString("&")
+        }
         buildString {
-            append(uri.scheme.lowercase()).append("://").append(uri.rawAuthority.lowercase())
-            append(uri.rawPath.orEmpty().trimEnd('/'))
-            if (!query.isNullOrEmpty()) append('?').append(query)
+            append(uri.scheme.lowercase()).append("://")
+            // User info is case-sensitive; only the host is not.
+            uri.rawUserInfo?.let { append(it).append('@') }
+            append(host.lowercase())
+            if (uri.port != -1) append(':').append(uri.port)
+            append(uri.rawPath.orEmpty().ifEmpty { "/" })
+            // An empty query is kept apart from no query; one left empty by removed trackers is not.
+            when {
+                query == null -> Unit
+                query.isEmpty() || query.all(String::isEmpty) -> if (uri.rawQuery.isEmpty()) append('?')
+                else -> append('?').append(query.joinToString("&"))
+            }
             uri.rawFragment?.let { append('#').append(it) }
         }
     }.getOrDefault(url)

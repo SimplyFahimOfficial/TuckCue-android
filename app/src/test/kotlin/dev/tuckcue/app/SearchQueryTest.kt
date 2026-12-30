@@ -50,4 +50,17 @@ class SearchQueryTest {
         assertEquals(3, SearchQuery.editDistance("potato", "banana", 2))
         assertEquals(1, SearchQuery.editDistance("किताब", "कितब", 1))
     }
+
+    @Test
+    fun describedAmountsAreTheExactValuesTyped() {
+        assertEquals("amount ≤ 19.99 USD", SearchQuery.parse("amount<19.99usd").describe())
+        assertEquals("amount ≥ 0.5 INR", SearchQuery.parse("amount>0.5").describe())
+        assertEquals("amount ≥ 0.05 INR", SearchQuery.parse("amount>0.05").describe())
+        assertEquals("amount ≤ 0 INR", SearchQuery.parse("amount<0").describe())
+        assertEquals("amount ≤ 1000 INR", SearchQuery.parse("amount<1000.00").describe())
+        assertEquals("amount ≥ 12345678.9 INR", SearchQuery.parse("amount>12,345,678.90").describe())
+        val base = SearchQuery.parse("x")
+        assertEquals("amount ≤ 92233720368547758.07 INR", base.copy(maxAmount = Long.MAX_VALUE).describe())
+        assertEquals("amount ≥ -92233720368547758.08 INR", base.copy(minAmount = Long.MIN_VALUE).describe())
+    }
 }

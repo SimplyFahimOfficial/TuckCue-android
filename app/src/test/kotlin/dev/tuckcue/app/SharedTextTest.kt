@@ -2,6 +2,7 @@ package dev.tuckcue.app
 
 import dev.tuckcue.app.capture.SharedText
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
 /** Synthetic payloads shaped like common share text. Not captured from real apps. */
@@ -48,7 +49,7 @@ class SharedTextTest {
     fun comparisonDropsTrackingButKeepsMeaningfulParameters() {
         assertEquals(
             SharedText.comparisonUrl("https://YouTu.be/x?si=1"),
-            SharedText.comparisonUrl("https://youtu.be/x/?utm_source=a&si=2"),
+            SharedText.comparisonUrl("HTTPS://youtu.be/x?utm_source=a&si=2"),
         )
         assertEquals("https://example.org/w?v=1#t", SharedText.comparisonUrl("https://example.org/w?v=1&fbclid=z#t"))
         assertEquals("not a url", SharedText.comparisonUrl("not a url"))
@@ -60,5 +61,28 @@ class SharedTextTest {
         assertEquals("Page title", SharedText.title("https://example.org", "Page title"))
         assertEquals("Synthetic Cafe", SharedText.title(payloads.getValue("Google Maps"), null))
         assertEquals("pin.it", SharedText.title(payloads.getValue("Pinterest"), "  "))
+    }
+
+    @Test
+    fun comparisonKeepsApartLinksThatMayNameDifferentPages() {
+        fun same(a: String, b: String) = assertEquals(SharedText.comparisonUrl(a), SharedText.comparisonUrl(b))
+        fun apart(a: String, b: String) = assertNotEquals(SharedText.comparisonUrl(a), SharedText.comparisonUrl(b))
+        // A server may serve /report and /report/ differently.
+        apart("https://example.org/report", "https://example.org/report/")
+        apart("https://youtu.be/x", "https://youtu.be/x/")
+        // An empty path and "/" are the same request.
+        same("https://example.org", "https://example.org/")
+        same("https://Example.ORG/a", "https://example.org/a")
+        apart("https://example.org/A", "https://example.org/a")
+        apart("https://example.org/a%2Fb", "https://example.org/a/b")
+        apart("https://example.org/?a=1&b=2", "https://example.org/?b=2&a=1")
+        apart("https://example.org/?a=1", "https://example.org/?a=1&a=1")
+        apart("https://example.org/a#one", "https://example.org/a#two")
+        apart("https://example.org/a?", "https://example.org/a")
+        same("https://example.org/a?utm_source=x", "https://example.org/a")
+        same("https://example.org:8080/a", "https://EXAMPLE.org:8080/a")
+        apart("https://example.org:8080/a", "https://example.org/a")
+        apart("https://User@example.org/a", "https://user@example.org/a")
+        assertEquals("https://example.org/a?b=2&a=1", SharedText.comparisonUrl("https://example.org/a?utm_medium=m&b=2&gclid=g&a=1"))
     }
 }

@@ -1,10 +1,10 @@
 package dev.tuckcue.app.capture
 
 import android.content.Context
-import android.content.res.AssetFileDescriptor
 import android.net.Uri
 import android.os.CancellationSignal
 import android.os.SystemClock
+import android.text.format.Formatter
 import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
@@ -16,6 +16,7 @@ import dev.tuckcue.app.storage.FileTooLargeException
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Repository
+import dev.tuckcue.app.storage.isOutOfSpace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -44,9 +45,12 @@ data class Saved(val item: Item, val duplicate: Boolean = false)
 class OpenedSource(
     val name: String,
     val mime: String?,
+    /** What the app reported in its metadata, which can be wrong. */
     val declaredSize: Long?,
     val stream: InputStream?,
     val error: String?,
+    /** A length the descriptor itself guarantees; the stream is incomplete if it ends sooner. */
+    val exactSize: Long? = null,
 )
 
 /** Saves originals durably first, then queues analysis. */
@@ -134,8 +138,9 @@ class Importer(
                     }
                 }
             signal.throwIfCanceled()
-            val stream = resolver.openAssetFileDescriptor(uri, "r", signal)?.createInputStream() ?: throw FileNotFoundException()
-            OpenedSource(name, mime, size, stream, null)
+            val descriptor = resolver.openAssetFileDescriptor(uri, "r", signal) ?: throw FileNotFoundException()
+            val exact = descriptor.length.takeIf { it >= 0 }
+            OpenedSource(name, mime, size, descriptor.createInputStream(), null, exact)
         } catch (e: Exception) {
             OpenedSource(name, mime, size, null, reason(e))
         }
@@ -153,23 +158,30 @@ class Importer(
         onOpened: () -> Unit = {},
         onSaved: (Saved) -> Unit = {},
     ): List<Saved> = withContext(Dispatchers.IO) {
+        // Every file is recorded before any is opened, however many there are.
         val rows = record(List(uris.size) { UNNAMED to fallbackMime }, caption)
-        val owned = mutableListOf<OpenedSource>()
-        finishing(owned, rows) {
-            val sources = uris.zip(rows).map { (uri, row) ->
-                var source: OpenedSource? = null
-                val opened = stoppable(row.id) {
-                    // Deleted meanwhile: its provider is not asked for anything.
-                    if (repository.items.get(row.id) != null) {
-                        // Owned the moment it exists, so a failure below still closes it.
-                        source = openOne(uri, fallbackMime).also { owned += it }
-                        describe(row.id, source!!)
+        val groups = uris.zip(rows).chunked(OPEN_AT_ONCE)
+        finishing(emptyList(), rows) {
+            groups.flatMapIndexed { index, group ->
+                // At most OPEN_AT_ONCE streams are open at a time.
+                val owned = mutableListOf<OpenedSource>()
+                finishing(owned, group.map { it.second }) {
+                    val sources = group.map { (uri, row) ->
+                        var source: OpenedSource? = null
+                        val opened = stoppable(row.id) {
+                            // Deleted meanwhile: its provider is not asked for anything.
+                            if (repository.items.get(row.id) != null) {
+                                // Owned the moment it exists, so a failure below still closes it.
+                                source = openOne(uri, fallbackMime).also { owned += it }
+                                describe(row.id, source!!)
+                            }
+                        }
+                        source?.takeIf { opened != null } ?: OpenedSource(UNNAMED, fallbackMime, null, null, INTERRUPTED)
                     }
+                    if (index == groups.lastIndex) onOpened()
+                    copyAll(sources, group.map { it.second }, onSaved)
                 }
-                source?.takeIf { opened != null } ?: OpenedSource(UNNAMED, fallbackMime, null, null, INTERRUPTED)
             }
-            onOpened()
-            copyAll(sources, rows, onSaved)
         }
     }
 
@@ -277,13 +289,27 @@ class Importer(
         val job = currentCoroutineContext().job
         val done = try {
             stream.use { opened ->
-                val input = if (opened is FileInputStream) PatientStream(opened, job, stallMillis) else opened
-                val declared = source.declaredSize
-                if (declared != null && declared > context.filesDir.usableSpace - SPARE_BYTES) {
-                    return fail("Not enough free storage.")
+                // A length the descriptor guarantees, or the size of a regular file, can be trusted.
+                val expected = source.exactSize ?: (opened as? FileInputStream)?.let(::regularFileRemaining)
+                val input = if (opened is FileInputStream) PatientStream(opened, job, stallMillis, source.exactSize) else opened
+                val needed = expected ?: source.declaredSize
+                if (needed != null && needed > context.filesDir.usableSpace - SPARE_BYTES) {
+                    return fail(NO_SPACE)
                 }
                 if (repository.items.get(row.id) == null) return deleted(row)
                 val stored = repository.attachments.write(input)
+                // Only the app's metadata is left to compare with when the source is a pipe.
+                val promised = expected ?: source.declaredSize
+                val incomplete = when {
+                    stored.size == 0L -> "The app sent an empty file. Share it again."
+                    promised != null && stored.size < promised ->
+                        "Only ${size(stored.size)} of ${size(promised)} arrived. Share it again."
+                    else -> null
+                }
+                if (incomplete != null) {
+                    repository.attachments.delete(stored.name)
+                    return fail(incomplete)
+                }
                 try {
                     repository.completeCopy(row.id, stored, now()) ?: return deleted(row)
                 } finally {
@@ -309,7 +335,20 @@ class Importer(
         repository.items.interrupted(processStart).forEach { repository.update(it.interrupted()) }
     }
 
-    private fun reason(e: Exception) = when (e) {
+    private fun size(bytes: Long) = Formatter.formatShortFileSize(context, bytes)
+
+    /** Bytes left in a regular file, which its size describes reliably. Null for pipes and sockets. */
+    private fun regularFileRemaining(input: FileInputStream): Long? = runCatching {
+        val stat = Os.fstat(input.fd)
+        if (OsConstants.S_ISREG(stat.st_mode)) stat.st_size - input.channel.position() else null
+    }.getOrNull()
+
+    private fun reason(e: Exception) = when {
+        e.isOutOfSpace() -> NO_SPACE
+        else -> reasonFor(e)
+    }
+
+    private fun reasonFor(e: Exception) = when (e) {
         is SecurityException -> "Access to the file was denied or has expired. Share it again."
         is FileNotFoundException -> "The file is no longer available."
         is FileTooLargeException -> e.message!!
@@ -326,6 +365,8 @@ class Importer(
         private val providerCalls = ThreadPoolExecutor(0, 32, 60, TimeUnit.SECONDS, SynchronousQueue())
         private const val TOO_MANY_HUNG = "Too many apps are not responding. Restart TuckCue and share it again."
         private const val SPARE_BYTES = 50L shl 20
+        private const val OPEN_AT_ONCE = 50
+        private const val NO_SPACE = "Not enough free storage. Free some space and share it again."
         private const val UNNAMED = "Shared file"
         private const val INTERRUPTED = "Copy was interrupted. Share it again."
 
@@ -345,20 +386,28 @@ private class SourceStalledException : IOException("The source stopped sending d
  * A provider that streams through a pipe can go quiet for ever. Waiting in poll() rather than in a
  * blocking read lets the copy be stopped, and lets it give up when no byte arrives.
  */
-private class PatientStream(private val input: FileInputStream, private val job: Job, private val stallMillis: Long) : InputStream() {
+private class PatientStream(
+    private val input: FileInputStream,
+    private val job: Job,
+    private val stallMillis: Long,
+    /** The descriptor's own length. Once it is reached the stream ends, even if the pipe stays open. */
+    private val exactSize: Long?,
+) : InputStream() {
+    private var consumed = 0L
+
     override fun read(): Int {
-        await()
-        return input.read()
+        if (await()) return -1
+        return input.read().also { if (it >= 0) consumed++ }
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-        await()
-        return input.read(buffer, offset, length)
+        if (await()) return -1
+        return input.read(buffer, offset, length).also { if (it > 0) consumed += it }
     }
 
-    private fun await() {
-        // With a declared length, available() is what remains of it, and the pipe may stay open after.
-        if (input is AssetFileDescriptor.AutoCloseInputStream && input.available() == 0) return
+    /** Waits for data. Returns true when the guaranteed length has been read. */
+    private fun await(): Boolean {
+        if (exactSize != null && consumed >= exactSize) return true
         val request = StructPollfd().apply {
             fd = input.fd
             events = OsConstants.POLLIN.toShort()
@@ -367,7 +416,7 @@ private class PatientStream(private val input: FileInputStream, private val job:
         while (true) {
             job.ensureActive()
             // A regular file is always ready; only pipes and sockets wait here.
-            if (Os.poll(arrayOf(request), 250) != 0) return
+            if (Os.poll(arrayOf(request), 250) != 0) return false
             if (SystemClock.elapsedRealtime() > deadline) throw SourceStalledException()
         }
     }

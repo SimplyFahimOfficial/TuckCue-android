@@ -6,6 +6,7 @@ import dev.tuckcue.app.extract.LocalAnalyzer
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.TuckCueDatabase
+import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.format.DateTimeParseException
 
@@ -26,11 +27,14 @@ data class SearchQuery(
     /** Human-readable filters so a misread filter is visible to the user. */
     fun describe(): String = listOfNotNull(
         kind?.let { "type ${it.name.lowercase()}" },
-        minAmount?.let { "amount ≥ ${it / 100} $currency" },
-        maxAmount?.let { "amount ≤ ${it / 100} $currency" },
+        minAmount?.let { "amount ≥ ${major(it)} $currency" },
+        maxAmount?.let { "amount ≤ ${major(it)} $currency" },
         fromDay?.let { "date from ${LocalDate.ofEpochDay(it)}" },
         toDay?.let { "date to ${LocalDate.ofEpochDay(it)}" },
     ).joinToString(" · ")
+
+    /** Minor units back to the exact value typed, without rounding: 1999 is 19.99, 50 is 0.5. */
+    private fun major(minor: Long) = BigDecimal.valueOf(minor, 2).stripTrailingZeros().toPlainString()
 
     fun toSql(limit: Int, termGroups: List<List<String>> = terms.map { listOf(it) }): RoomRawQuery {
         val where = mutableListOf<String>()

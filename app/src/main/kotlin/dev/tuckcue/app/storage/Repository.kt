@@ -2,6 +2,7 @@ package dev.tuckcue.app.storage
 
 import androidx.room3.withWriteTransaction
 import dev.tuckcue.app.extract.LocalAnalyzer
+import dev.tuckcue.app.extract.LocalFacts
 import dev.tuckcue.app.search.SearchQuery
 import dev.tuckcue.app.search.Search
 import kotlinx.coroutines.sync.Mutex
@@ -76,6 +77,7 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
         )
         if (kept.title != twin.title || kept.body != twin.body) {
             kept = kept.copy(revision = twin.revision + 1, updatedAt = now, analysisStatus = AnalysisStatus.PENDING, analysisNote = "")
+            kept = sourceChanged(twin, kept)
         }
         reminders.move(row.id, twin.id)
         items.unindex(row.id)
@@ -106,11 +108,34 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
     }
 
     /**
-     * A user edit: bumps the revision so older analysis results are discarded. Resetting the status
-     * stops a discarded run from being mistaken for one that crashed.
+     * A user edit: bumps the revision so older analysis results are discarded, and replaces what was
+     * derived from the old text in the same transaction, so search never matches the old wording.
+     * Resetting the status stops a discarded run from being mistaken for one that crashed. A failed
+     * capture keeps its reason: editing a note does not bring the file back.
      */
-    suspend fun edit(id: Long, now: Long, change: (Item) -> Item): Item? = modify(id) { old ->
-        change(old).copy(revision = old.revision + 1, updatedAt = now, analysisStatus = AnalysisStatus.PENDING, analysisNote = "")
+    suspend fun edit(id: Long, now: Long, change: (Item) -> Item): Item? = db.withWriteTransaction {
+        val old = items.get(id) ?: return@withWriteTransaction null
+        var edited = change(old).copy(revision = old.revision + 1, updatedAt = now)
+        if (old.captureStatus == CaptureStatus.SAVED) {
+            edited = edited.copy(analysisStatus = AnalysisStatus.PENDING, analysisNote = "")
+        }
+        items.update(sourceChanged(old, edited))
+        val saved = items.get(id)!!
+        reindex(saved)
+        saved
+    }
+
+    /**
+     * When the owner's text changes, AI output about the old text is dropped and dates and amounts
+     * are derived again, all inside the caller's transaction.
+     */
+    private suspend fun sourceChanged(old: Item, new: Item): Item {
+        // Facts and AI output come from the body and the file, never the title.
+        if (old.body == new.body) return new
+        val fresh = new.copy(summary = "", tags = "", aiRevision = 0)
+        items.clearFacts(new.id)
+        items.addFacts(LocalFacts.of(fresh))
+        return fresh
     }
 
     /**

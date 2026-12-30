@@ -7,6 +7,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import dev.tuckcue.app.tasks.Schedule
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -15,6 +16,7 @@ import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.SecureRandom
+import java.time.ZoneId
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -159,7 +161,14 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
             throw e
         } catch (e: CancellationException) {
             throw e
+        } catch (e: VaultUnavailableException) {
+            throw BackupException(
+                "This phone cannot unlock TuckCue's file key, so nothing was restored. Restart the phone and try again.", e,
+            )
+        } catch (e: FileTooLargeException) {
+            throw BackupException("A file in the backup is larger than TuckCue accepts. Nothing was changed.", e)
         } catch (e: Exception) {
+            if (e.isOutOfSpace()) throw BackupException("Not enough free storage to restore. Free some space and try again. Nothing was changed.", e)
             throw BackupException("Wrong passphrase or damaged backup. Nothing was changed.", e)
         } finally {
             if (!committed) staged.forEach(repository.attachments::delete)
@@ -197,13 +206,12 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
             entry = zip.nextEntry
         }
         if (entry?.name != REMINDERS) throw BackupException("Backup is incomplete.")
+        val now = System.currentTimeMillis()
+        val zone = ZoneId.systemDefault()
         for (reminder in zip.decode(ListSerializer(Reminder.serializer()))) {
             val itemId = ids[reminder.itemId] ?: continue
-            // A one-off reminder that is already past must not ring again after a restore.
-            val past = reminder.recurrence == Recurrence.NONE && reminder.state == ReminderState.SCHEDULED &&
-                (reminder.snoozedUntil ?: reminder.nextAt) <= System.currentTimeMillis()
-            val state = if (past) ReminderState.FIRED else reminder.state
-            repository.reminders.insert(reminder.copy(id = 0, itemId = itemId, state = state))
+            // Recomputed here, in this phone's zone: the stored instant was right only where it was made.
+            repository.reminders.insert(Schedule.restored(reminder, now, zone).copy(id = 0, itemId = itemId))
         }
         // The ZIP reader stops early; draining verifies the final segment and detects truncation.
         val sink = ByteArray(8192)

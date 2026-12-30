@@ -6,6 +6,8 @@ import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.os.ProxyFileDescriptorCallback
 import android.os.storage.StorageManager
+import android.system.ErrnoException
+import android.system.OsConstants
 import com.google.crypto.tink.subtle.AesGcmHkdfStreaming
 import java.io.File
 import java.io.FileOutputStream
@@ -17,6 +19,11 @@ import java.util.UUID
 
 /** Tink streaming AEAD: chunked, authenticated, usable for large files. */
 fun streamingAead(keyMaterial: ByteArray) = AesGcmHkdfStreaming(keyMaterial, "HmacSha256", 32, 1 shl 16, 0)
+
+/** Whether [this] or one of its causes is the storage-full error. */
+fun Throwable.isOutOfSpace(): Boolean = generateSequence(this) { it.cause }.take(8).any {
+    (it is ErrnoException && it.errno == OsConstants.ENOSPC) || it.message?.contains("ENOSPC") == true
+}
 
 class FileTooLargeException(val limit: Long) : IOException("File exceeds the ${limit / (1 shl 20)} MB import limit")
 

@@ -213,4 +213,37 @@ class AiProviderTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun validatorRejectsWrongTypesAndUndeclaredOrMissingFields() {
+        fun rejected(json: String) = runCatching { ResponseValidator.validate(json, setOf("body")) }
+            .exceptionOrNull() is InvalidResponseException
+        assertTrue(!rejected(valid))
+        listOf(
+            // Version must be the number 1.
+            valid.replace("\"version\":1", "\"version\":\"1\""),
+            valid.replace("\"version\":1", "\"version\":true"),
+            valid.replace("\"version\":1", "\"version\":null"),
+            valid.replace("\"version\":1", "\"version\":1.0"),
+            valid.replace("\"version\":1,", ""),
+            // Strings stay strings.
+            valid.replace("\"2500\"", "2500"),
+            valid.replace("\"2500\"", "true"),
+            valid.replace("\"2500\"", "null"),
+            valid.replace("\"College registration\"", "7"),
+            valid.replace("\"INR\"", "false"),
+            valid.replace("\"evidence\":\"body\"}],\n        \"actions\"", "\"evidence\":1}],\n        \"actions\""),
+            valid.replace("\"Pay registration fee\"", "null"),
+            valid.replace("\"dateText\":\"Friday\"", "\"dateText\":5"),
+            // Every field present, nothing extra.
+            valid.replace("\"summary\":null,", ""),
+            valid.replace("\"currency\":\"INR\",", ""),
+            valid.replace("\"time\":null,", ""),
+            valid.replace("{\"version\":1,", "{\"version\":1,\"extra\":1,"),
+            valid.replace("\"currency\":\"INR\",", "\"currency\":\"INR\",\"confidence\":1,"),
+            valid.replace("\"time\":null,", "\"time\":null,\"note\":\"x\","),
+        ).forEach { assertTrue(it, rejected(it)) }
+        // Optional fields may be null, but only where declared.
+        assertTrue(!rejected(valid.replace("\"College registration\"", "null").replace("\"INR\"", "null")))
+    }
 }

@@ -46,6 +46,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -100,8 +101,6 @@ fun TuckCueScreen(viewModel: MainViewModel) {
     val message by viewModel.message.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var menu by remember { mutableStateOf(false) }
-    // Held here so opening an item does not discard a half-written note.
-    var draft by rememberSaveable { mutableStateOf("") }
     // Export asks for the passphrase before creating a file; restore asks after picking one.
     var exporting by remember { mutableStateOf(false) }
     var restoreFrom by remember { mutableStateOf<Uri?>(null) }
@@ -149,7 +148,7 @@ fun TuckCueScreen(viewModel: MainViewModel) {
         when {
             error != null -> Text(error!!, modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
             current != null -> Detail(viewModel, current, modifier)
-            else -> Library(viewModel, draft, { draft = it }, modifier)
+            else -> Library(viewModel, modifier)
         }
     }
 
@@ -205,7 +204,10 @@ private fun PassphraseDialog(exporting: Boolean, onDismiss: () -> Unit, onConfir
 }
 
 @Composable
-private fun Library(viewModel: MainViewModel, draft: String, onDraft: (String) -> Unit, modifier: Modifier) {
+private fun Library(viewModel: MainViewModel, modifier: Modifier) {
+    val draft by viewModel.draft.collectAsStateWithLifecycle()
+    val saving by viewModel.savingRevision.collectAsStateWithLifecycle()
+    val canSave = draft.text.isNotBlank() && saving != draft.revision
     val state by viewModel.list.collectAsStateWithLifecycle()
     val query by viewModel.query.collectAsStateWithLifecycle()
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) {
@@ -218,17 +220,17 @@ private fun Library(viewModel: MainViewModel, draft: String, onDraft: (String) -
     LazyColumn(modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             OutlinedTextField(
-                draft,
-                onDraft,
+                draft.text,
+                viewModel::setDraft,
                 label = { Text("Write a note or paste a link") },
                 modifier = Modifier.fillMaxWidth(),
                 maxLines = 6,
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = draft.isNotBlank(), onClick = { viewModel.save(draft, Kind.NOTE) { onDraft("") } }) {
+                Button(enabled = canSave, onClick = { viewModel.saveDraft(Kind.NOTE) }) {
                     Text("Save note")
                 }
-                OutlinedButton(enabled = draft.isNotBlank(), onClick = { viewModel.save(draft, Kind.TASK) { onDraft("") } }) {
+                OutlinedButton(enabled = canSave, onClick = { viewModel.saveDraft(Kind.TASK) }) {
                     Text("Save task")
                 }
                 OutlinedButton(
@@ -279,8 +281,7 @@ private fun Detail(viewModel: MainViewModel, state: DetailState, modifier: Modif
             Text("Save changes")
         }
         if (item.extractedText.isNotEmpty()) {
-            Text("Text read from the file", style = MaterialTheme.typography.titleSmall)
-            SelectionContainer { Text(item.extractedText.take(4000)) }
+            ExtractedText(item.extractedText, state.searchTerms)
         }
 
         Text("Privacy", style = MaterialTheme.typography.titleSmall)
@@ -296,8 +297,14 @@ private fun Detail(viewModel: MainViewModel, state: DetailState, modifier: Modif
 
         Reminders(viewModel, state)
 
+        if (item.captureStatus == CaptureStatus.FAILED) {
+            // Nothing was saved, so there is nothing to read again; only the source has the file.
+            Text("The file was not saved. Share or import it again to keep it.", style = MaterialTheme.typography.bodySmall)
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { viewModel.retryAnalysis(item.id) }) { Text("Read again") }
+            if (item.captureStatus == CaptureStatus.SAVED) {
+                OutlinedButton(onClick = { viewModel.retryAnalysis(item.id) }) { Text("Read again") }
+            }
             TextButton(onClick = { confirmDelete = true }) { Text("Delete") }
         }
     }
@@ -310,6 +317,30 @@ private fun Detail(viewModel: MainViewModel, state: DetailState, modifier: Modif
             confirmButton = { TextButton(onClick = { confirmDelete = false; viewModel.delete(item.id) }) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Keep") } },
         )
+    }
+}
+
+@Composable
+private fun ExtractedText(text: String, terms: List<String>) {
+    var start by rememberSaveable(text, terms) { mutableIntStateOf(TextWindow.initialStart(text, terms)) }
+    val end = TextWindow.end(text, start)
+    Text("Text read from the file", style = MaterialTheme.typography.titleSmall)
+    if (text.length > TextWindow.SIZE) {
+        Text(
+            "Showing characters ${start + 1}–$end of ${text.length}",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+    SelectionContainer { Text(text.substring(start, end)) }
+    if (text.length > TextWindow.SIZE) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(enabled = start > 0, onClick = { start = TextWindow.clamp(text, start - TextWindow.SIZE) }) {
+                Text("Earlier text")
+            }
+            TextButton(enabled = end < text.length, onClick = { start = TextWindow.clamp(text, end) }) {
+                Text("Later text")
+            }
+        }
     }
 }
 

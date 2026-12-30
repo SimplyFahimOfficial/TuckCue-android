@@ -5,12 +5,15 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dev.tuckcue.app.App
 import dev.tuckcue.app.analysis.AnalysisWorker
 import dev.tuckcue.app.extract.ActionHit
 import dev.tuckcue.app.extract.LocalAnalyzer
+import dev.tuckcue.app.search.SearchQuery
 import dev.tuckcue.app.storage.AnalysisStatus
+import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Privacy
@@ -39,19 +42,50 @@ import java.time.ZoneId
 
 data class ListState(val items: List<Item> = emptyList(), val filters: String = "", val searching: Boolean = false)
 
+data class Draft(val text: String = "", val revision: Long = 0)
+
+private const val DRAFT_TEXT = "draftText"
+private const val DRAFT_REVISION = "draftRevision"
+
 private const val GONE = "This item no longer exists, so the change was not saved."
 
-data class DetailState(val item: Item, val reminders: List<Reminder>, val suggestions: List<ActionHit>)
+data class DetailState(
+    val item: Item,
+    val reminders: List<Reminder>,
+    val suggestions: List<ActionHit>,
+    /** Words from the search that opened it, so its text can open at the match. */
+    val searchTerms: List<String> = emptyList(),
+)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel @JvmOverloads constructor(
     application: Application,
+    /** Keeps the composer draft through process death. */
+    private val saved: SavedStateHandle,
     /** The application scope; a test passes its own to control the order actions run in. */
     private val actions: CoroutineScope = (application as App).scope,
 ) : AndroidViewModel(application) {
     private val app = application as App
 
     val query = MutableStateFlow("")
+
+    /** The composer's text. Every change gets a new revision, so a save can tell if it was edited since. */
+    private val draftState = MutableStateFlow(Draft(saved[DRAFT_TEXT] ?: "", saved[DRAFT_REVISION] ?: 0L))
+    val draft: StateFlow<Draft> = draftState
+
+    /** The revision being saved right now, so it cannot be submitted twice. */
+    val savingRevision = MutableStateFlow<Long?>(null)
+
+    fun setDraft(text: String) {
+        val current = draft.value
+        if (text != current.text) storeDraft(Draft(text, current.revision + 1))
+    }
+
+    private fun storeDraft(value: Draft) {
+        draftState.value = value
+        saved[DRAFT_TEXT] = value.text
+        saved[DRAFT_REVISION] = value.revision
+    }
     val selected = MutableStateFlow<Long?>(null)
     val message = app.message
     val storageError = MutableStateFlow<String?>(null)
@@ -83,7 +117,7 @@ class MainViewModel @JvmOverloads constructor(
             flowOf(null)
         } else {
             combine(app.repository.items.observe(id), app.repository.reminders.observeFor(id)) { item, reminders ->
-                item?.let { DetailState(it, reminders, suggestions(it)) }
+                item?.let { DetailState(it, reminders, suggestions(it), SearchQuery.parse(query.value).terms) }
             }
         }
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
@@ -116,19 +150,50 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    fun save(text: String, kind: Kind, onSaved: () -> Unit) = run {
-        val url = dev.tuckcue.app.capture.SharedText.urls(text).firstOrNull()
-        // A lone link saved from the composer is a bookmark.
-        val actual = if (kind == Kind.NOTE && url == text.trim()) Kind.URL else kind
-        val saved = app.importer.saveText(text, kind = actual)
-        message.value = if (saved.duplicate) "Already saved." else "Saved."
-        withContext(Dispatchers.Main) { onSaved() }
+    /**
+     * Saves the draft as it is now. The composer is cleared afterwards only if nothing was typed
+     * meanwhile; otherwise the newer text stays. A failed save leaves the draft untouched.
+     */
+    fun saveDraft(kind: Kind) {
+        val submitted = draft.value
+        if (submitted.text.isBlank() || savingRevision.value == submitted.revision) return
+        savingRevision.value = submitted.revision
+        run {
+            try {
+                val text = submitted.text
+                val url = dev.tuckcue.app.capture.SharedText.urls(text).firstOrNull()
+                // A lone link saved from the composer is a bookmark.
+                val actual = if (kind == Kind.NOTE && url == text.trim()) Kind.URL else kind
+                val result = app.importer.saveText(text, kind = actual)
+                message.value = if (result.duplicate) "Already saved." else "Saved."
+                withContext(Dispatchers.Main) {
+                    if (draft.value.revision == submitted.revision) storeDraft(Draft("", submitted.revision + 1))
+                }
+            } finally {
+                savingRevision.compareAndSet(submitted.revision, null)
+            }
+        }
     }
 
-    fun import(uris: List<Uri>) = run {
-        val results = app.importer.importUris(uris.take(50))
-        val failed = results.count { it.item.captureStatus == dev.tuckcue.app.storage.CaptureStatus.FAILED }
-        message.value = if (failed == 0) "Saved ${results.size} item(s)." else "$failed of ${results.size} could not be saved."
+    /** Every selected file is imported, in groups that keep few streams open. */
+    fun import(uris: List<Uri>) {
+        // Picked documents are readable only while the picking screen lives; a persisted grant keeps
+        // later groups readable if it closes. Not every source offers one.
+        val read = Intent.FLAG_GRANT_READ_URI_PERMISSION
+        val held = uris.filter { runCatching { app.contentResolver.takePersistableUriPermission(it, read) }.isSuccess }
+        run {
+            try {
+                val results = app.importer.importUris(uris)
+                val failed = results.count { it.item.captureStatus == CaptureStatus.FAILED }
+                message.value = if (failed == 0) {
+                    "Saved ${results.size} of ${uris.size}."
+                } else {
+                    "Saved ${results.size - failed} of ${uris.size}. $failed could not be saved; open them for the reason."
+                }
+            } finally {
+                held.forEach { runCatching { app.contentResolver.releasePersistableUriPermission(it, read) } }
+            }
+        }
     }
 
     fun edit(id: Long, title: String, body: String) = run {
@@ -151,16 +216,17 @@ class MainViewModel @JvmOverloads constructor(
         run { if (!app.repository.writePrivacy(id)) message.value = GONE }
     }
 
+    /** Reads a saved original again. A failed capture has nothing to read, so it is left as it is. */
     fun retryAnalysis(id: Long) = run {
-        app.repository.modify(id) {
-            it.copy(analyzedRevision = 0, analysisStatus = AnalysisStatus.PENDING, analysisNote = "")
+        val reset = app.repository.modify(id) {
+            if (it.captureStatus != CaptureStatus.SAVED) it
+            else it.copy(analyzedRevision = 0, analysisStatus = AnalysisStatus.PENDING, analysisNote = "")
         }
-        AnalysisWorker.enqueue(app, id)
+        if (reset?.captureStatus == CaptureStatus.SAVED) AnalysisWorker.enqueue(app, id)
     }
 
     fun delete(id: Long) = run {
-        app.reminders.cancelForItem(id)
-        app.repository.delete(id)
+        app.reminders.deleteItem(id) { app.repository.delete(id) }
         // If its file is still arriving, stop waiting for it so the rest of the batch continues.
         app.importer.stop(id)
         selected.update { if (it == id) null else it }

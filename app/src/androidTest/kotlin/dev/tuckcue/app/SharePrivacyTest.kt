@@ -15,6 +15,7 @@ import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Privacy
+import androidx.lifecycle.SavedStateHandle
 import dev.tuckcue.app.ui.MainViewModel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -80,7 +81,7 @@ class SharePrivacyTest {
     fun theDetailScreenKeepsTheLastChoiceWhateverOrderTheWritesRunIn(): Unit = runBlocking {
         app.ready.await()
         val gate = Gate()
-        val model = MainViewModel(app, CoroutineScope(gate))
+        val model = MainViewModel(app, SavedStateHandle(), CoroutineScope(gate))
         for (choices in listOf(
             listOf(Privacy.PRIVATE, Privacy.PREVIEW),
             listOf(Privacy.PUBLIC, Privacy.PREVIEW, Privacy.PRIVATE),

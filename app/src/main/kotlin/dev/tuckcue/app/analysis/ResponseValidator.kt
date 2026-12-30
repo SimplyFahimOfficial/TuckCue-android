@@ -40,15 +40,20 @@ object ResponseValidator {
         require(content.length <= 20_000, "response too large")
         val json = content.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
         val root = Json.parseToJsonElement(json) as? JsonObject ?: fail("not an object")
-        require(root["version"]?.let { it as? JsonPrimitive }?.content == "1", "unsupported version")
+        root.only(ROOT_KEYS, "response")
+        // A number 1, not "1", 1.0 or true.
+        val version = root["version"] as? JsonPrimitive
+        require(version != null && !version.isString && version !is JsonNull && version.content == "1", "unsupported version")
 
         fun evidence(o: JsonObject) = o.text("evidence", 20).also { require(it in segmentIds, "unknown evidence id") }!!
 
         val entities = root.list("entities", 50).map { element ->
             val o = element as? JsonObject ?: fail("entity")
+            o.only(ENTITY_KEYS, "entity")
             val type = o.text("type", 20)!!
             require(type in ENTITY_TYPES, "unknown entity type")
-            val value = (o["value"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content ?: fail("entity value")
+            // Declared as a string: a number, boolean or null is not silently turned into text.
+            val value = o.text("value", 500)!!
             require(value.isNotBlank() && value.length <= 500, "entity value")
             val currency = o.text("currency", 3, optional = true)
             require(currency == null || currency.matches(Regex("[A-Z]{3}")), "currency")
@@ -58,6 +63,7 @@ object ResponseValidator {
         }
         val actions = root.list("actions", 20).map { element ->
             val o = element as? JsonObject ?: fail("action")
+            o.only(ACTION_KEYS, "action")
             AiAction(
                 text = o.text("text", 300)!!,
                 dateText = o.text("dateText", 100, optional = true),
@@ -80,9 +86,15 @@ object ResponseValidator {
         )
     }
 
+    /** Every declared key present (null where allowed) and nothing else, as the schema requires. */
+    private fun JsonObject.only(keys: Set<String>, what: String) {
+        require(this.keys == keys, "$what fields")
+    }
+
+    /** [optional] allows null; the key itself must still be present. */
     private fun JsonObject.text(key: String, max: Int, optional: Boolean = false): String? {
-        val value: JsonElement? = this[key]
-        if (value == null || value is JsonNull) return if (optional) null else fail("missing $key")
+        val value: JsonElement = this[key] ?: fail("missing $key")
+        if (value is JsonNull) return if (optional) null else fail("missing $key")
         val primitive = value as? JsonPrimitive ?: fail(key)
         require(primitive.isString && primitive.content.length <= max, key)
         return primitive.content
@@ -97,6 +109,10 @@ object ResponseValidator {
     private fun require(condition: Boolean, reason: String) {
         if (!condition) fail(reason)
     }
+
+    private val ROOT_KEYS = setOf("version", "title", "summary", "tags", "entities", "actions")
+    private val ENTITY_KEYS = setOf("type", "value", "currency", "evidence")
+    private val ACTION_KEYS = setOf("text", "dateText", "date", "time", "evidence")
 
     private fun fail(reason: String): Nothing = throw InvalidResponseException("Invalid response: $reason")
 }
