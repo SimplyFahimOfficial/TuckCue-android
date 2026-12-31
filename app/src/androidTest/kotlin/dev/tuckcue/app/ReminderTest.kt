@@ -305,7 +305,7 @@ class ReminderTest {
         dao.armed = true
         val racing = launch(Dispatchers.Default) { scheduler.action(reminder) }
         dao.read.await()
-        val deletion = launch(Dispatchers.Default) { scheduler.deleteItem(item.id) { app.repository.delete(item.id) } }
+        val deletion = launch(Dispatchers.Default) { scheduler.deleteItem(item.id) { app.repository.delete(item.id); true } }
         delay(1_000)
         dao.proceed.complete(Unit)
         racing.join()
@@ -340,7 +340,7 @@ class ReminderTest {
         val done = button(reminder.id, "Done")
         val snooze = button(reminder.id, "Snooze")
         val next = stored(reminder.id)
-        app.reminders.deleteItem(item.id) { app.repository.delete(item.id) }
+        app.reminders.deleteItem(item.id) { app.repository.delete(item.id); true }
         // Cancelling is asynchronous in the notification service.
         eventually { !shown(reminder.id) }
         assertTrue(!armed(reminder.id))
@@ -352,6 +352,6 @@ class ReminderTest {
         assertTrue(!armed(reminder.id))
         assertNull(app.repository.reminders.get(reminder.id))
         // Deleting again is harmless.
-        app.reminders.deleteItem(item.id) { app.repository.delete(item.id) }
+        app.reminders.deleteItem(item.id) { app.repository.delete(item.id); true }
     }
 }

@@ -14,9 +14,11 @@ import android.util.Log
 import dev.tuckcue.app.App
 import dev.tuckcue.app.MainActivity
 import dev.tuckcue.app.R
+import dev.tuckcue.app.security.AppLock
 import dev.tuckcue.app.storage.Recurrence
 import dev.tuckcue.app.storage.Reminder
 import dev.tuckcue.app.storage.ReminderDao
+import dev.tuckcue.app.storage.Repository
 import dev.tuckcue.app.storage.ReminderState
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -73,18 +75,16 @@ class ReminderScheduler(
     private val dao: ReminderDao,
     private val now: () -> Long = System::currentTimeMillis,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
+    /** True for an item that is trashed or completed, whose reminders must stay silent. */
+    private val quiet: suspend (Long) -> Boolean = { false },
 ) {
     private val alarms = context.getSystemService(AlarmManager::class.java)
     private val notifications = context.getSystemService(NotificationManager::class.java)
     private val mutex = Mutex()
 
-    fun canUseExactAlarms() = Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()
+    fun canUseExactAlarms() = canUseExactAlarms(context)
 
-    fun notificationsEnabled(): Boolean {
-        createChannel()
-        return notifications.areNotificationsEnabled() &&
-            notifications.getNotificationChannel(CHANNEL).importance != NotificationManager.IMPORTANCE_NONE
-    }
+    fun notificationsEnabled() = notificationsEnabled(context)
 
     /** Returns the stored reminder, or null when the time is already past. */
     suspend fun create(itemId: Long, text: String, start: LocalDateTime, recurrence: Recurrence): Reminder? = mutex.withLock {
@@ -104,7 +104,7 @@ class ReminderScheduler(
      * or belongs to an earlier or cancelled alert, matches nothing and is ignored.
      */
     private suspend fun delivered(id: Long, delivery: Long): Reminder? =
-        dao.get(id)?.takeIf { it.deliveredAt == delivery && it.state != ReminderState.CANCELLED }
+        dao.get(id)?.takeIf { it.deliveredAt == delivery && it.state != ReminderState.CANCELLED && !quiet(it.itemId) }
 
     /** Done on a recurring reminder dismisses this alert and keeps the series. */
     suspend fun done(id: Long, delivery: Long) = mutex.withLock {
@@ -126,16 +126,42 @@ class ReminderScheduler(
     }
 
     /**
-     * Deletes an item and its reminders under the same lock alarms, Done and Snooze take. An alarm
+     * Deletes, trashes or completes an item, silencing its reminders under the same lock alarms, Done and Snooze take. An alarm
      * that already read its row therefore finishes first, and its alert and alarm are removed here,
-     * or it runs afterwards and finds nothing.
+     * or it runs afterwards and finds nothing. [delete] returns false if it decided to leave the
+     * item alone, and then its alarms and alerts are left alone too.
      */
-    suspend fun deleteItem(itemId: Long, delete: suspend () -> Unit) = mutex.withLock {
+    suspend fun deleteItem(itemId: Long, delete: suspend () -> Boolean): Boolean = mutex.withLock {
         val ids = dao.forItem(itemId).map { it.id }
-        delete()
+        if (!delete()) return@withLock false
         ids.forEach {
             disarm(it)
             notifications.cancel(it.toInt())
+        }
+        true
+    }
+
+    /**
+     * Permanently deletes what has been in the trash since before [before]. Each item is checked
+     * again as it is deleted; [listed] lets a test change one in between. Returns what was deleted.
+     */
+    suspend fun purgeTrash(repository: Repository, before: Long, listed: suspend () -> Unit = {}): List<Long> {
+        val ids = repository.items.trashedBefore(before)
+        listed()
+        return ids.filter { id -> deleteItem(id) { repository.deleteTrashed(id, before) } }
+    }
+
+    /**
+     * Schedules an item's reminders again after it left the trash or was reopened. Occurrences that
+     * passed meanwhile are skipped without an alert, as after a backup restore.
+     */
+    suspend fun rearm(itemId: Long) = mutex.withLock {
+        if (quiet(itemId)) return@withLock
+        for (stored in dao.forItem(itemId)) {
+            if (stored.state != ReminderState.SCHEDULED) continue
+            val reminder = Schedule.restored(stored, now(), zone())
+            save(reminder)
+            if (reminder.state == ReminderState.SCHEDULED) arm(reminder)
         }
     }
 
@@ -153,7 +179,7 @@ class ReminderScheduler(
     suspend fun onAlarm(id: Long, expectedAt: Long) = mutex.withLock {
         val reminder = dao.get(id) ?: return@withLock
         // Duplicate or superseded alarms carry a time that no longer matches.
-        if (reminder.state != ReminderState.SCHEDULED || due(reminder) != expectedAt) return@withLock
+        if (reminder.state != ReminderState.SCHEDULED || due(reminder) != expectedAt || quiet(reminder.itemId)) return@withLock
         deliver(reminder)
     }
 
@@ -223,19 +249,17 @@ class ReminderScheduler(
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-    private fun createChannel() {
-        notifications.createNotificationChannel(
-            NotificationChannel(CHANNEL, context.getString(R.string.channel_reminders), NotificationManager.IMPORTANCE_HIGH),
-        )
-    }
+    private fun createChannel() = createChannel(context)
 
     private fun notify(reminder: Reminder, delivery: Long) {
         createChannel()
         val open = PendingIntent.getActivity(
             context,
-            0,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE,
+            // One per reminder, so each alert opens its own item.
+            reminder.id.toInt(),
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(MainActivity.EXTRA_ITEM, reminder.itemId),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         fun base() = Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
@@ -246,9 +270,11 @@ class ReminderScheduler(
             null, context.getString(label), broadcast(name, reminder.id, delivery, "/$delivery"),
         ).build()
 
+        // With app lock on, the alert says nothing about the item.
+        val text = if (AppLock.isEnabled(context)) context.getString(R.string.reminder_locked) else reminder.text
         val notification = base()
-            .setContentText(reminder.text)
-            .setStyle(Notification.BigTextStyle().bigText(reminder.text))
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
             .setCategory(Notification.CATEGORY_REMINDER)
             .setAutoCancel(true)
             // The lock screen shows no reminder text.
@@ -262,6 +288,23 @@ class ReminderScheduler(
     }
 
     companion object {
+        // These need no storage, so screens can ask before the library has opened.
+        fun canUseExactAlarms(context: Context) =
+            Build.VERSION.SDK_INT < 31 || context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
+
+        fun notificationsEnabled(context: Context): Boolean {
+            createChannel(context)
+            val notifications = context.getSystemService(NotificationManager::class.java)
+            return notifications.areNotificationsEnabled() &&
+                notifications.getNotificationChannel(CHANNEL).importance != NotificationManager.IMPORTANCE_NONE
+        }
+
+        private fun createChannel(context: Context) {
+            context.getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(CHANNEL, context.getString(R.string.channel_reminders), NotificationManager.IMPORTANCE_HIGH),
+            )
+        }
+
         const val CHANNEL = "reminders"
         const val ACTION_FIRE = "dev.tuckcue.app.FIRE"
         const val ACTION_DONE = "dev.tuckcue.app.DONE"

@@ -5,6 +5,12 @@ import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.material3.Typography
+import androidx.compose.material3.Shapes
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 
 private val Forest = Color(0xFF064E3B)
@@ -53,7 +59,44 @@ private val Dark = darkColorScheme(
     surfaceContainerHighest = Color(0xFF1F352D),
 )
 
+/** The spacing scale. Screens use these and nothing in between. */
+object Space {
+    val xs = 4.dp
+    val s = 8.dp
+    val m = 16.dp
+    val l = 24.dp
+    val xl = 32.dp
+
+    /** Content does not stretch past a comfortable reading width on large screens. */
+    val contentWidth = 720.dp
+}
+
+private val TuckCueShapes = Shapes(
+    extraSmall = RoundedCornerShape(6.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(28.dp),
+)
+
+// The platform font, so every script the phone can show is covered. Headings are tightened and weighted.
+private val TuckCueType = Typography().let {
+    it.copy(
+        headlineMedium = it.headlineMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.5).sp),
+        headlineSmall = it.headlineSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.25).sp),
+        titleLarge = it.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+        titleMedium = it.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+        titleSmall = it.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+        bodyLarge = it.bodyLarge.copy(lineHeight = 26.sp),
+    )
+}
+
 @Composable
 fun TuckCueTheme(content: @Composable () -> Unit) {
-    MaterialExpressiveTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light, content = content)
+    MaterialExpressiveTheme(
+        colorScheme = if (isSystemInDarkTheme()) Dark else Light,
+        shapes = TuckCueShapes,
+        typography = TuckCueType,
+        content = content,
+    )
 }

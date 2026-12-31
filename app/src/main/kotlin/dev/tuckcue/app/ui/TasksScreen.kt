@@ -1,0 +1,176 @@
+package dev.tuckcue.app.ui
+
+import android.app.DatePickerDialog
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.tuckcue.app.R
+import dev.tuckcue.app.storage.Item
+import dev.tuckcue.app.tasks.ReminderScheduler
+import dev.tuckcue.app.tasks.TaskGroups
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+
+private val day = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+
+fun formatDay(epochDay: Long): String = LocalDate.ofEpochDay(epochDay).format(day)
+
+fun pickDate(context: Context, initial: LocalDate, onPicked: (LocalDate) -> Unit) {
+    DatePickerDialog(
+        context,
+        { _, year, month, dayOfMonth -> onPicked(LocalDate.of(year, month + 1, dayOfMonth)) },
+        initial.year, initial.monthValue - 1, initial.dayOfMonth,
+    ).show()
+}
+
+@Composable
+fun TaskRow(viewModel: MainViewModel, task: Item, modifier: Modifier = Modifier) {
+    val haptics = LocalHapticFeedback.current
+    val done = task.completedAt != null
+    Panel(onClick = { viewModel.open(Route.item(task.id)) }, modifier = modifier) {
+        Row(Modifier.padding(Space.s), verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(
+                done,
+                {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    viewModel.setDone(task.id, it)
+                },
+                Modifier.semantics { contentDescription = "Done: ${task.title}" },
+            )
+            Column(Modifier.padding(start = Space.s)) {
+                Text(
+                    task.title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    textDecoration = if (done) TextDecoration.LineThrough else null,
+                    maxLines = 3,
+                )
+                task.dueDay?.let {
+                    val overdue = !done && it < LocalDate.now().toEpochDay()
+                    Text(
+                        (if (overdue) "Overdue · " else "Due ") + formatDay(it),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Says why a confirmed reminder might not arrive, and opens the setting that fixes it. */
+@Composable
+fun ReminderPermissions() {
+    val context = LocalContext.current
+    var notifications by remember { mutableStateOf(true) }
+    var exact by remember { mutableStateOf(true) }
+    // Checked again on every return, since access can be revoked at any time.
+    LifecycleResumeEffect(Unit) {
+        notifications = ReminderScheduler.notificationsEnabled(context)
+        exact = ReminderScheduler.canUseExactAlarms(context)
+        onPauseOrDispose {}
+    }
+    fun open(intent: Intent) = context.startActivity(intent)
+    Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
+        if (!notifications) {
+            Panel(onClick = null) {
+                Column(Modifier.padding(Space.m)) {
+                    Text("Notifications are off, so reminders cannot alert you. They stay listed here.")
+                    TextButton(onClick = {
+                        open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                    }) { Text("Notification settings") }
+                }
+            }
+        }
+        if (!exact && Build.VERSION.SDK_INT >= 31) {
+            Panel(onClick = null) {
+                Column(Modifier.padding(Space.m)) {
+                    Text("Exact alarms are not allowed, so reminders may arrive late.")
+                    TextButton(onClick = {
+                        open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")))
+                    }) { Text("Exact alarm setting") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TasksScreen(viewModel: MainViewModel) {
+    val tasks by viewModel.tasks.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var text by rememberSaveable { mutableStateOf("") }
+    var due by rememberSaveable { mutableStateOf<LocalDate?>(null) }
+    val today = LocalDate.now()
+
+    fun add() {
+        if (text.isBlank()) return
+        viewModel.addTask(text, due)
+        text = ""
+        due = null
+    }
+
+    TopBar("Tasks") { SettingsAction(viewModel) }
+    Page {
+        item(key = "add") {
+            OutlinedTextField(
+                text,
+                { text = it },
+                label = { Text("Add a task") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { add() }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
+                AssistChip(
+                    onClick = { pickDate(context, due ?: today) { due = it } },
+                    label = { Text(due?.let { "Due ${it.format(day)}" } ?: "Due date") },
+                )
+                if (due != null) TextButton(onClick = { due = null }) { Text("Clear date") }
+                TextButton(onClick = ::add, enabled = text.isNotBlank()) { Text("Add task") }
+            }
+            ReminderPermissions()
+        }
+        if (tasks.isEmpty()) {
+            item { EmptyState(R.drawable.ic_task, "No tasks.", "Add one above. Set a reminder from the task if you want an alert.") }
+        }
+        TaskGroups.group(tasks, today.toEpochDay()).forEach { (group, list) ->
+            item(key = group.name) { SectionHeader("${group.label} (${list.size})") }
+            items(list, key = { it.id }) { TaskRow(viewModel, it, Modifier.animateItem()) }
+        }
+    }
+}

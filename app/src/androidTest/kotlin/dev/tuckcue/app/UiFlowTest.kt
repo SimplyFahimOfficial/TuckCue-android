@@ -8,6 +8,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.matcher.RootMatchers.isDialog
@@ -22,7 +24,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.UUID
 
-/** The prototype's main path through the real screens: save, search, inspect, confirm a reminder. */
+/** The main path through the real screens: save, search, inspect, confirm a reminder, trash. */
 @RunWith(AndroidJUnit4::class)
 class UiFlowTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
@@ -39,6 +41,30 @@ class UiFlowTest {
         compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
     }
 
+    /** Waits for this item's own row: a status line alone can belong to any other note in the list. */
+    private fun waitForRow(title: String) = compose.waitUntil(30_000) {
+        compose.onAllNodes(hasText(title) and hasText("Note · local complete")).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    @Test
+    fun undoAfterASwipeKeepsTheItem() {
+        val marker = "swipe${UUID.randomUUID().toString().take(6)}"
+        compose.onNodeWithText("Write a note or paste a link").performTextInput(marker)
+        compose.onNodeWithText("Save note").performClick()
+        waitForRow(marker)
+        compose.onNode(hasText(marker) and hasText("Note · local complete")).performTouchInput { swipeLeft() }
+        waitFor("Moved to trash.")
+        compose.onNodeWithText("Undo").performClick()
+        fun trashed() = runBlocking { app.repository.items.all().single { it.body == marker }.deletedAt != null }
+        compose.waitUntil(30_000) { !trashed() }
+        waitFor("Note · local complete")
+        // A row that dismissed itself again would do so at once.
+        Thread.sleep(2_000)
+        compose.waitForIdle()
+        assertTrue(!trashed())
+        runBlocking { app.repository.items.all().filter { it.body == marker }.forEach { app.repository.delete(it.id) } }
+    }
+
     @Test
     fun saveSearchInspectAndConfirmAReminder() {
         val marker = "ui${UUID.randomUUID().toString().take(6)}"
@@ -46,9 +72,10 @@ class UiFlowTest {
         compose.onNodeWithText("Save note").performClick()
         // The message must stay up long enough to be seen.
         waitFor("Saved.")
+        compose.onNodeWithText("Library").performClick()
         compose.onNodeWithText("Search").performTextInput(marker)
-        // The search box also holds the marker, so wait for the card's status line.
-        waitFor("Note · local complete")
+        // The search box also holds the marker, so wait for the card itself.
+        waitForRow("Pay $marker fee tomorrow")
 
         compose.onNode(hasText("Pay $marker fee tomorrow") and hasText("Note · local complete")).performClick()
         waitFor("Suggested: Pay $marker fee tomorrow")
@@ -62,12 +89,16 @@ class UiFlowTest {
         compose.onNodeWithText("Cancel reminder").performScrollTo().performClick()
         waitFor("cancelled")
 
+        // Recoverable: the item goes to the trash rather than away.
         // The "Reminder set" message covers the bottom buttons until it times out.
         compose.waitUntil(30_000) {
             compose.onAllNodesWithText("Reminder set", substring = true).fetchSemanticsNodes().isEmpty()
         }
-        compose.onNodeWithText("Delete").performScrollTo().performClick()
-        compose.onAllNodesWithText("Delete").apply { get(fetchSemanticsNodes().size - 1).performClick() }
+        compose.onNodeWithText("Move to trash").performScrollTo().performClick()
+        compose.waitUntil(30_000) {
+            runBlocking { app.repository.items.all().single { marker in it.body }.deletedAt != null }
+        }
+        runBlocking { app.repository.items.all().filter { marker in it.body }.forEach { app.repository.delete(it.id) } }
         compose.waitUntil(30_000) {
             runBlocking { app.repository.items.all().none { marker in it.body } }
         }

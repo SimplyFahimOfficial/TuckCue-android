@@ -4,6 +4,7 @@
     <string name="share_label">Save to TuckCue</string>
     <string name="channel_reminders">Reminders</string>
     <string name="reminder_title">TuckCue reminder</string>
+    <string name="reminder_locked">Unlock TuckCue to see this reminder</string>
     <string name="action_done">Done</string>
     <string name="action_snooze">Snooze 10 min</string>
 </resources>

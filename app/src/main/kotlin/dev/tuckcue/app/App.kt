@@ -9,6 +9,7 @@ import dev.tuckcue.app.analysis.AnalysisWorker
 import dev.tuckcue.app.capture.Importer
 import dev.tuckcue.app.extract.ContentExtractor
 import dev.tuckcue.app.extract.Ocr
+import dev.tuckcue.app.security.AppLock
 import dev.tuckcue.app.storage.AttachmentStore
 import dev.tuckcue.app.storage.Backup
 import dev.tuckcue.app.storage.EncryptedDatabase
@@ -34,6 +35,10 @@ class App : Application() {
     /** Completes once storage is open, or fails with the reason it cannot be. */
     val ready = CompletableDeferred<Unit>()
 
+    /** Held for the process, so rotation does not ask again and process death does. */
+    lateinit var lock: AppLock
+        private set
+
     lateinit var repository: Repository
         private set
     /** Read grants on picked files, for as long as an import needs them. */
@@ -52,6 +57,7 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        lock = AppLock(this)
         val processStart = System.currentTimeMillis()
         scope.launch(Dispatchers.IO) {
             // First, so it runs even when the library cannot be opened.
@@ -63,7 +69,7 @@ class App : Application() {
                 db.items().needingAnalysis()
                 repository = Repository(db, AttachmentStore(this@App, vault))
                 importer = Importer(this@App, repository, { AnalysisWorker.enqueue(this@App, it) })
-                reminders = ReminderScheduler(this@App, repository.reminders)
+                reminders = ReminderScheduler(this@App, repository.reminders, quiet = repository.items::isQuiet)
                 pipeline = AnalysisPipeline(repository, ContentExtractor(repository.attachments, Ocr(this@App)))
                 backup = Backup(repository)
                 ready.complete(Unit)
@@ -78,6 +84,7 @@ class App : Application() {
                 repository.attachments.deleteLeftovers(repository.items.attachmentNames().toSet(), processStart)
                 repository.items.needingAnalysis().forEach { AnalysisWorker.enqueue(this@App, it) }
                 reminders.reconcile()
+                reminders.purgeTrash(repository, processStart - TRASH_DAYS * 86_400_000L)
             } catch (e: Exception) {
                 // Recovery runs again next launch; a failure here must not crash the app.
                 Log.e("TuckCue", "Startup recovery failed: ${e.javaClass.simpleName}")
@@ -97,5 +104,9 @@ class App : Application() {
                 (if (grant.isWritePermission) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
             runCatching { contentResolver.releasePersistableUriPermission(grant.uri, flags) }
         }
+    }
+
+    companion object {
+        const val TRASH_DAYS = 30
     }
 }

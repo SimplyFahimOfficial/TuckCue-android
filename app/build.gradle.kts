@@ -14,11 +14,24 @@ android {
         applicationId = "dev.tuckcue.app"
         minSdk = 28
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // These only make sense when a script has prepared the device for them.
         testInstrumentationRunnerArguments["notAnnotation"] = "dev.tuckcue.app.ScriptOnly"
+    }
+
+    // The release key lives outside Git; see docs/RELEASE_SIGNING.md. Without it the release build is unsigned.
+    val signing = listOf("TUCKCUE_KEYSTORE", "TUCKCUE_KEYSTORE_PASSWORD", "TUCKCUE_KEY_ALIAS", "TUCKCUE_KEY_PASSWORD")
+        .map { providers.environmentVariable(it).orElse(providers.gradleProperty(it)).orNull?.takeIf(String::isNotEmpty) }
+    if (signing.any { it != null }) {
+        require(signing.all { it != null }) { "Set all four TUCKCUE signing values, or none" }
+        signingConfigs.create("release") {
+            storeFile = file(signing[0]!!)
+            storePassword = signing[1]
+            keyAlias = signing[2]
+            keyPassword = signing[3]
+        }
     }
 
     buildTypes {
@@ -32,6 +45,7 @@ android {
             ndk { abiFilters += providers.gradleProperty("releaseAbi").getOrElse("arm64-v8a") }
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
