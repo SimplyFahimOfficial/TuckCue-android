@@ -48,8 +48,9 @@ fun HomeScreen(viewModel: MainViewModel, pickers: Pickers) {
 
     TopBar("TuckCue") { SettingsAction(viewModel) }
     Page {
-        if (counts.isNotEmpty()) {
-            item(key = "briefing") {
+        // Always present: an item inserted later, above the first visible one, would start off screen.
+        item(key = "briefing") {
+            if (counts.isNotEmpty()) {
                 Panel(onClick = {
                     viewModel.tasksTab.value = if (due.isEmpty() && suggestions.isNotEmpty()) TasksTab.REVIEW else TasksTab.LIST
                     viewModel.tab(Route.TASKS)

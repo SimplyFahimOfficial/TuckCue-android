@@ -1,6 +1,7 @@
 package dev.tuckcue.app
 
 import android.os.Build
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -103,6 +104,23 @@ class UiFlowTest {
         runBlocking { app.repository.items.all().filter { marker in it.body }.forEach { app.repository.delete(it.id) } }
         compose.waitUntil(30_000) {
             runBlocking { app.repository.items.all().none { marker in it.body } }
+        }
+    }
+
+    @Test
+    fun theTodayCardIsOnScreenOnceTheCountsLoad(): Unit = runBlocking {
+        app.ready.await()
+        val task = app.repository.insert(
+            dev.tuckcue.app.storage.Item(
+                kind = dev.tuckcue.app.storage.Kind.TASK, title = "Synthetic overdue", createdAt = 1,
+                dueDay = java.time.LocalDate.now().toEpochDay() - 1,
+            ),
+        )
+        try {
+            waitFor("overdue")
+            compose.onNodeWithText("Today").assertIsDisplayed()
+        } finally {
+            app.repository.delete(task.id)
         }
     }
 }
