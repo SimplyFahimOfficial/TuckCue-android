@@ -144,13 +144,13 @@ private fun NoteBody(body: String, onToggle: ((Int) -> Unit)?) {
 }
 
 private fun privacyMeaning(privacy: Privacy) = when (privacy) {
-    Privacy.PRIVATE -> "Never leaves this phone."
-    Privacy.PREVIEW -> "Would ask you before each AI request."
-    Privacy.PUBLIC -> "May be sent to an AI provider you have approved."
+    Privacy.PRIVATE -> "Stays on this phone. Only a redacted excerpt that you read and approve can be sent."
+    Privacy.PREVIEW -> "You review the text before each AI request."
+    Privacy.PUBLIC -> "May be analysed automatically if you allow that in Intelligence settings."
 }
 
 @Composable
-fun DetailScreen(viewModel: MainViewModel, id: Long, pickers: Pickers) {
+fun DetailScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long, pickers: Pickers) {
     val current by viewModel.detail.collectAsStateWithLifecycle()
     val state = current?.takeIf { it.item.id == id }
     TopBar("Saved item", onBack = viewModel::back) {
@@ -159,11 +159,11 @@ fun DetailScreen(viewModel: MainViewModel, id: Long, pickers: Pickers) {
             ActionIcon(R.drawable.ic_edit, "Edit") { viewModel.open(Route.edit(item.id)) }
         }
     }
-    if (state == null) Loading() else Detail(viewModel, state, pickers)
+    if (state == null) Loading() else Detail(viewModel, online, state, pickers)
 }
 
 @Composable
-private fun Detail(viewModel: MainViewModel, state: DetailState, pickers: Pickers) {
+private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: DetailState, pickers: Pickers) {
     val item = state.item
     val context = LocalContext.current
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
@@ -180,7 +180,13 @@ private fun Detail(viewModel: MainViewModel, state: DetailState, pickers: Picker
             verticalArrangement = Arrangement.spacedBy(Space.s),
         ) {
             Text(item.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-            Text(statusLine(item), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            val privately = item.privacy == Privacy.PRIVATE || state.collections.any { it.isPrivate } ||
+                folderIsPrivate(state.folder?.id, folders)
+            Text(
+                statusLine(item) + if (privately) " · private" else "",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
             val small = MaterialTheme.typography.bodySmall
             if (item.analysisNote.isNotEmpty()) Text(item.analysisNote, style = small)
             if (item.meta.isNotEmpty()) Text(item.meta, style = small)
@@ -198,10 +204,9 @@ private fun Detail(viewModel: MainViewModel, state: DetailState, pickers: Picker
             }
             item.attachment?.let { Preview(it, item.mime, item.kind, item.sizeBytes, item.title) }
             if (item.body.isNotEmpty()) NoteBody(item.body, if (trashed) null else { line -> viewModel.toggleCheck(item.id, line) })
-            if (item.summary.isNotEmpty()) {
-                SectionHeader("Summary")
-                Text(item.summary)
-            }
+            LinkSection(viewModel, online, item)
+            val page by remember(item.id) { online.source(item.id) }.collectAsStateWithLifecycle(null)
+            AiSection(viewModel, online, item, reader = page?.article?.isNotEmpty() == true || page?.recipe?.isNotEmpty() == true)
 
             if (state.attachments.isNotEmpty()) SectionHeader("Attachments (${state.attachments.size})")
             state.attachments.forEach { file ->
@@ -333,7 +338,6 @@ private fun Detail(viewModel: MainViewModel, state: DetailState, pickers: Picker
                     if (forced) "Treated as private because its folder or collection is private." else privacyMeaning(item.privacy),
                     style = small,
                 )
-                Text("This version has no network access, so nothing can be sent.", style = small)
 
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                     if (item.captureStatus == CaptureStatus.SAVED) {

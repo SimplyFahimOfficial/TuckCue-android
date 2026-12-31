@@ -86,6 +86,11 @@ fun SettingsScreen(viewModel: MainViewModel, pickers: Pickers, activity: Activit
     TopBar("Settings", onBack = viewModel::back)
     Page {
         item {
+            SectionHeader("Intelligence")
+            Text("Network access, AI provider, keys, consent and usage. Offline until you choose otherwise.")
+            OutlinedButton(onClick = { viewModel.open(Route.INTELLIGENCE) }) { Text("Intelligence settings") }
+        }
+        item {
             SectionHeader("Security")
             val secure = lock.deviceSecure()
             Row(
@@ -133,15 +138,16 @@ fun SettingsScreen(viewModel: MainViewModel, pickers: Pickers, activity: Activit
         }
         item {
             SectionHeader("Library care")
+            TextButton(onClick = { viewModel.open(Route.IMPORT) }) { Text("Import links or bookmarks") }
             TextButton(onClick = { viewModel.open(Route.DUPLICATES) }) { Text("Find duplicates") }
             TextButton(onClick = viewModel::rebuildIndex) { Text("Rebuild search index") }
         }
         item {
             SectionHeader("Privacy")
             Text(
-                "This version has no network access. Each item is private, preview or public; " +
-                    "that only matters if AI features are added and you set them up. A private folder or collection " +
-                    "makes everything inside private. Reminders and text reading keep working while the app is locked.",
+                "Offline mode makes no network requests. Each item is private, preview or public, which decides what " +
+                    "may be fetched or sent. A private folder or collection makes everything inside private. Reminders and " +
+                    "text reading keep working while the app is locked.",
             )
         }
         item {

@@ -20,7 +20,7 @@ fun statusLine(item: Listed): String {
         item.captureStatus == CaptureStatus.FAILED -> "not saved: ${item.analysisNote}"
         item.analysisStatus == AnalysisStatus.PENDING -> "saved, waiting to read"
         item.analysisStatus == AnalysisStatus.RUNNING -> "saved, reading…"
-        item.kind == Kind.URL && item.analysisStatus == AnalysisStatus.LOCAL_COMPLETE -> "link only"
+        item.kind == Kind.URL && item.analysisStatus == AnalysisStatus.LOCAL_COMPLETE -> linkStateLabel(item.linkState)
         else -> item.analysisStatus.name.lowercase().replace('_', ' ')
     }
     return "$kind · $state"

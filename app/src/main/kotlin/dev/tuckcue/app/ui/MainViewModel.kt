@@ -154,11 +154,17 @@ object Route {
     const val EDIT = "edit/"
     const val FOLDER = "folder/"
     const val COLLECTION = "collection/"
+    const val INTELLIGENCE = "intelligence"
+    const val IMPORT = "import"
+    const val READER = "reader/"
+    const val ANALYSE = "analyse/"
 
     fun item(id: Long) = "$ITEM$id"
     fun edit(id: Long) = "$EDIT$id"
     fun folder(id: Long) = "$FOLDER$id"
     fun collection(id: Long) = "$COLLECTION$id"
+    fun reader(id: Long) = "$READER$id"
+    fun analyse(id: Long) = "$ANALYSE$id"
 
     fun id(route: String, prefix: String): Long? = if (route.startsWith(prefix)) route.removePrefix(prefix).toLongOrNull() else null
 }
@@ -297,7 +303,8 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     private fun closeItem(id: Long) {
-        val left = stack.value.filterNot { it == Route.item(id) || it == Route.edit(id) }
+        val gone = setOf(Route.item(id), Route.edit(id), Route.reader(id), Route.analyse(id))
+        val left = stack.value.filterNot { it in gone }
         if (left.size != stack.value.size) saved[STACK] = ArrayList(left.ifEmpty { listOf(Route.HOME) })
     }
 
@@ -458,10 +465,12 @@ class MainViewModel @JvmOverloads constructor(
 
     fun moveAll(ids: Collection<Long>, folderId: Long?) = run {
         ids.forEach { id -> app.repository.modify(id) { it.copy(folderId = folderId) } }
+        app.repository.dropChangedJobs()
     }
 
     fun addToCollection(ids: Collection<Long>, collectionId: Long) = run {
         ids.forEach { if (app.repository.items.get(it) != null) app.repository.library.join(collectionId, it) }
+        app.repository.dropChangedJobs()
     }
 
     fun trashAll(ids: Collection<Long>) {
@@ -692,7 +701,10 @@ class MainViewModel @JvmOverloads constructor(
         app.repository.library.insert(Folder(name = name.trim().take(80), parentId = parentId))
     }
 
-    fun updateFolder(folder: Folder) = run { app.repository.library.update(folder.copy(name = folder.name.trim().take(80))) }
+    fun updateFolder(folder: Folder) = run {
+        app.repository.library.update(folder.copy(name = folder.name.trim().take(80)))
+        app.repository.dropChangedJobs()
+    }
 
     fun deleteFolder(id: Long) = run {
         app.repository.deleteFolder(id)
@@ -706,6 +718,7 @@ class MainViewModel @JvmOverloads constructor(
 
     fun updateCollection(collection: ItemCollection) = run {
         app.repository.library.update(collection.copy(name = collection.name.trim().take(80)))
+        app.repository.dropChangedJobs()
     }
 
     fun deleteCollection(id: Long) = run {
@@ -713,10 +726,14 @@ class MainViewModel @JvmOverloads constructor(
         back()
     }
 
-    fun move(id: Long, folderId: Long?) = run { app.repository.modify(id) { it.copy(folderId = folderId) } }
+    fun move(id: Long, folderId: Long?) = run {
+        app.repository.modify(id) { it.copy(folderId = folderId) }
+        app.repository.dropChangedJobs()
+    }
 
     fun setMember(itemId: Long, collectionId: Long, member: Boolean) = run {
         if (member) app.repository.library.join(collectionId, itemId) else app.repository.library.leave(collectionId, itemId)
+        app.repository.dropChangedJobs()
     }
 
     fun attach(itemId: Long, uris: List<Uri>) {

@@ -3,6 +3,7 @@ package dev.tuckcue.app.ui
 import android.app.Activity
 import android.net.Uri
 import android.view.WindowManager
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.PredictiveBackHandler
@@ -54,6 +55,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tuckcue.app.App
 import dev.tuckcue.app.R
@@ -69,6 +71,7 @@ class Pickers(
     val exportBackup: () -> Unit,
     val restoreBackup: () -> Unit,
     val exportReadable: () -> Unit,
+    val importFile: () -> Unit,
 )
 
 private data class Tab(val route: String, val label: String, val icon: Int)
@@ -83,6 +86,7 @@ private val tabs = listOf(
 fun TuckCueScreen(viewModel: MainViewModel) {
     val activity = LocalActivity.current!!
     val lock = (activity.application as App).lock
+    val online = remember(activity) { ViewModelProvider(activity as ComponentActivity)[OnlineViewModel::class.java] }
     // Export asks for the passphrase before creating a file; restore asks after picking one.
     var exporting by rememberSaveable { mutableStateOf(false) }
     var restoreFrom by remember { mutableStateOf<Uri?>(null) }
@@ -105,6 +109,9 @@ fun TuckCueScreen(viewModel: MainViewModel) {
     val pickAttachment = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
         if (it.isNotEmpty()) viewModel.attach(attachTo, it)
     }
+    val pickImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+        if (it != null) online.previewFile(it)
+    }
     val pickReplacement = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         if (it != null) viewModel.replaceFailed(replacing, it)
     }
@@ -116,6 +123,7 @@ fun TuckCueScreen(viewModel: MainViewModel) {
         exportBackup = { exporting = true },
         restoreBackup = { openBackup.launch(arrayOf("*/*")) },
         exportReadable = { createReadable.launch("tuckcue-readable-${LocalDate.now()}.zip") },
+        importFile = { pickImport.launch(arrayOf("text/html", "text/plain", "application/xhtml+xml", "application/octet-stream")) },
     )
 
     // With the lock on, screenshots and the recent-apps preview are blocked too.
@@ -133,7 +141,7 @@ fun TuckCueScreen(viewModel: MainViewModel) {
         if (lock.locked) {
             LockScreen(lock, activity)
         } else {
-            screens.SaveableStateProvider("screens") { Shell(viewModel, pickers, activity) }
+            screens.SaveableStateProvider("screens") { Shell(viewModel, online, pickers, activity) }
             if (exporting) {
                 PassphraseDialog(exporting = true, onDismiss = { exporting = false }) { passphrase ->
                     exporting = false
@@ -164,7 +172,7 @@ fun TuckCueScreen(viewModel: MainViewModel) {
 }
 
 @Composable
-private fun Shell(viewModel: MainViewModel, pickers: Pickers, activity: Activity) {
+private fun Shell(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pickers, activity: Activity) {
     val stack by viewModel.stack.collectAsStateWithLifecycle()
     val route = stack.last()
     val message by viewModel.message.collectAsStateWithLifecycle()
@@ -259,7 +267,7 @@ private fun Shell(viewModel: MainViewModel, pickers: Pickers, activity: Activity
                         label = "screen",
                     ) { current ->
                         holder.SaveableStateProvider(current) {
-                            Column(Modifier.fillMaxSize()) { Destination(current, viewModel, pickers, activity) }
+                            Column(Modifier.fillMaxSize()) { Destination(current, viewModel, online, pickers, activity) }
                         }
                     }
                 }
@@ -269,8 +277,16 @@ private fun Shell(viewModel: MainViewModel, pickers: Pickers, activity: Activity
 }
 
 @Composable
-private fun androidx.compose.foundation.layout.ColumnScope.Destination(route: String, viewModel: MainViewModel, pickers: Pickers, activity: Activity) {
-    Route.id(route, Route.ITEM)?.let { DetailScreen(viewModel, it, pickers); return }
+private fun androidx.compose.foundation.layout.ColumnScope.Destination(
+    route: String,
+    viewModel: MainViewModel,
+    online: OnlineViewModel,
+    pickers: Pickers,
+    activity: Activity,
+) {
+    Route.id(route, Route.ITEM)?.let { DetailScreen(viewModel, online, it, pickers); return }
+    Route.id(route, Route.READER)?.let { ReaderScreen(viewModel, online, it); return }
+    Route.id(route, Route.ANALYSE)?.let { AnalyseScreen(viewModel, online, it); return }
     Route.id(route, Route.EDIT)?.let { EditorScreen(viewModel, it, pickers); return }
     Route.id(route, Route.FOLDER)?.let { FolderScreen(viewModel, it); return }
     Route.id(route, Route.COLLECTION)?.let { CollectionScreen(viewModel, it); return }
@@ -281,6 +297,8 @@ private fun androidx.compose.foundation.layout.ColumnScope.Destination(route: St
         Route.TRASH -> TrashScreen(viewModel)
         Route.ABOUT -> AboutScreen(viewModel)
         Route.DUPLICATES -> DuplicatesScreen(viewModel)
+        Route.INTELLIGENCE -> IntelligenceScreen(viewModel, online)
+        Route.IMPORT -> ImportScreen(viewModel, online, pickers)
         else -> HomeScreen(viewModel, pickers)
     }
 }
