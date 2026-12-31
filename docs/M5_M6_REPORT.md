@@ -98,8 +98,10 @@ Automated reviewers on the PR (heydeer, greptile) left 20 inline findings on `0d
 | A cancelled AI request could still be opened | Checked on the network thread before connecting | Probe only: a reviewer's throwaway JVM test showed the request still going out after cancellation. No committed test |
 | Private link notes could not form a reviewed excerpt | Notes option shown for private links and when nothing else can be sent | No UI test |
 | A privacy test compared a constant with itself | Asserts the real title | — |
+| A bulk import retry kept one link's manual permission, so a signed link could be fetched without being asked for | Bulk retries clear it | `aBulkImportRetryDoesNotInheritOneLinksManualPermission` |
+| A quote cut out of a longer number ("5 January 2027" from "15 January 2027") counted as evidence | Quotes must not run into neighbouring digits in the source | `AiProviderTest.aDateIsKeptOnlyWhenTheQuoteStatesTheWholeDate` |
 
-17 device tests failed on `0d00a90`. The four added after the second review also failed on `da7f885` before their fixes. `aStaleRetryOrCancelLeavesAReplacementAlone` needs the new API, so it cannot run on the old code.
+17 device tests failed on `0d00a90`. The four added after the second review failed on `da7f885`, and the two from the automated re-review failed on `31741d1`, each before its fix. `aStaleRetryOrCancelLeavesAReplacementAlone` needs the new API, so it cannot run on the old code.
 
 ## CI results
 
