@@ -58,7 +58,29 @@ Before is `0785366`, after is this branch, both on the same local API 28 emulato
 | List query | 62 ms (200 full rows) | 32 ms (first 60 light rows), 86 ms (960) |
 | Heap for 200 rows | 79 KB | 30 KB |
 
-The 250 ms target is judged from the CI emulator numbers in the pull request.
+### CI results
+
+[Run 52964633771](https://github.com/SimplyFahimOfficial/TuckCue-android/actions/runs/52964633771), commit `d01eae5`, GitHub x86_64 emulators.
+
+| Check | Result |
+|---|---|
+| Unit tests | 77 run, no failures, 2 live-provider tests skipped |
+| Android lint | No errors |
+| Instrumentation, including migrations | 175 of 175 on API 28 and on API 36 (16 KB pages) |
+| Process death, reboot in forced Doze, release-build smoke | Passed on both |
+| Search at 10,000 records, p95, snippets included | At most 152 ms on API 28 and 129 ms on API 36, under the 250 ms target |
+| APK | Release, arm64, unsigned: 19.7 MB (0.2.0: 19.5 MB). Debug: 68.2 MB (67.6 MB) |
+
+The previous version's CI run measured at most 151 ms for search on a different runner, without snippets.
+
+## Screenshots
+
+API 36, synthetic content.
+
+![Home, search, review and calendar, light](screenshots/m34-light-1.png)
+![Tasks, library, extracted details and settings, light](screenshots/m34-light-2.png)
+![Home, search, review and calendar, dark](screenshots/m34-dark-1.png)
+![Tasks, library, extracted details and settings, dark](screenshots/m34-dark-2.png)
 
 ## Limitations
 
