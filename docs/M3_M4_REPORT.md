@@ -44,6 +44,19 @@ Reused and extended: capture, encrypted database, OCR, FTS5 search, reminders, b
 
 A review in a clean context reported twelve defects by reading the code; all were fixed. They included merges dropping a due date, a past reminder time discarding its suggestion, repeated OCR after edits and bulk actions reaching hidden rows. Regression tests cover the merge, weekend, attachment-date and repeated-reading cases.
 
+## Duplicate merge and reminder pass
+
+A second pass found that a merge trusted the list made earlier, and that the screen rescheduled reminders even when nothing merged, which disabled Done and Snooze on alerts already showing.
+
+- The merge re-reads every row in its own transaction. A group merges completely or not at all, and the message says why not.
+- Refused: no longer the same file, text or link; different kind, due date, completion, repeat rule or repeat start; unsaved edits on either side; different folders; corrections that disagree or would lose their source words.
+- A second link on the same file is kept in the text. Tags are no longer capped at 30, which had dropped some during a merge.
+- Reminders move with their schedule and delivery identity unchanged. Alerts still showing are posted again silently so that they open the kept item. A failed capture replaced by a new pick is handled the same way.
+
+Before the fix, 13 of the first 15 tests in `MergeSafetyTest` failed on commit `5bd7a36` on a local API 28 emulator. The other 2 check behaviour that already worked. Tests added after the review were not run that way.
+
+If Android kills the app between the merge and the repost, an alert still showing points at the removed item.
+
 ## Measurements
 
 Before is `0785366`, after is this branch, both on the same local API 28 emulator **without hardware virtualisation**. Its times are several times slower than the CI emulators, so only the comparison is meaningful.
