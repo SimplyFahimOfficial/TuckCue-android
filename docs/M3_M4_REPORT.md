@@ -4,7 +4,27 @@ TuckCue 0.3.0 (version code 3), branched from the M1/M2 branch at `0785366`. **N
 
 ## Integration
 
-PR #1 and PR #2 were both open when this work started, so there was nothing to rebase or retarget. This branch is based on PR #2's head. Merge #1, then #2, then this. If #2 is squash-merged, run `git rebase --onto main 0785366`.
+As checked for the merge pass: `main` is `6347cfa`, and #1 (`9f3a68d`), #2 (`0785366`) and #3 form one line of commits on top of it. None is merged. Both routes below were rehearsed locally, and each step produced the same files as the branch being merged.
+
+**Merge commits (keeps every commit, no rewriting)**
+
+1. Merge #1 with "Create a merge commit".
+2. Change #2's base to `main`, mark it ready, and merge it the same way.
+3. Change #3's base to `main`, mark it ready, and merge it.
+
+**Squash merges (rewrites the dependent branches)**
+
+```sh
+# after squash-merging #1
+git fetch origin && git switch m1-m2/foundation-and-library
+git rebase --onto origin/main 9f3a68d && git push --force-with-lease
+# change #2's base to main; after squash-merging it
+git fetch origin && git switch m3-m4/intelligence-and-actions
+git rebase --onto origin/main 0785366 && git push --force-with-lease
+# change #3's base to main
+```
+
+Changing a base does not start CI by itself. A push does, and so does closing and reopening the PR.
 
 ## Audit and requirements
 
@@ -73,18 +93,18 @@ Before is `0785366`, after is this branch, both on the same local API 28 emulato
 
 ### CI results
 
-[Run 52964633771](https://github.com/SimplyFahimOfficial/TuckCue-android/actions/runs/52964633771), commit `d01eae5`, GitHub x86_64 emulators.
+[Run 52984939392](https://github.com/SimplyFahimOfficial/TuckCue-android/actions/runs/52984939392), commit `288daef`, GitHub x86_64 emulators.
 
 | Check | Result |
 |---|---|
 | Unit tests | 77 run, no failures, 2 live-provider tests skipped |
 | Android lint | No errors |
-| Instrumentation, including migrations | 175 of 175 on API 28 and on API 36 (16 KB pages) |
+| Instrumentation, including migrations and backup compatibility | 192 of 192 on API 28 and on API 36 (16 KB pages) |
 | Process death, reboot in forced Doze, release-build smoke | Passed on both |
-| Search at 10,000 records, p95, snippets included | At most 152 ms on API 28 and 129 ms on API 36, under the 250 ms target |
-| APK | Release, arm64, unsigned: 19.7 MB (0.2.0: 19.5 MB). Debug: 68.2 MB (67.6 MB) |
+| Search at 10,000 records, p95, snippets included | At most 189 ms on API 28 and 115 ms on API 36, under the 250 ms target |
+| APK | Release, arm64, unsigned: 19.7 MB (0.2.0: 19.5 MB). Debug: 68.2 MB |
 
-The previous version's CI run measured at most 151 ms for search on a different runner, without snippets.
+The run before the merge pass measured at most 152 ms and 129 ms. The search code did not change between them, so runner speed accounts for the spread. The 0.2.0 run measured at most 151 ms, without snippets.
 
 ## Screenshots
 
