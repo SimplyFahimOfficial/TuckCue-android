@@ -306,6 +306,24 @@ class StabilizationTest {
     }
 
     @Test
+    fun aBulkImportRetryDoesNotInheritOneLinksManualPermission(): Unit = runBlocking {
+        fixture.settings.mode = NetworkMode.LOCAL
+        val url = "https://example.com/members?token=synthetic"
+        val batch = online.imports.start("signed", online.imports.preview(url).candidates)
+        online.imports.save()
+        val id = repository.online.entries(batch).single().itemId!!
+        assertNull(online.retriever.request(id))
+        fixture.fetcher.pages[url] = Fetch.Status(403, url)
+        online.run()
+        assertEquals(LinkState.AUTH_REQUIRED, fixture.item(id).linkState)
+        fixture.fetcher.manualFlags.clear()
+        online.imports.retry(batch)
+        assertFalse(fixture.source(id)!!.manual)
+        online.run()
+        assertEquals(false, fixture.fetcher.manualFlags[url])
+    }
+
+    @Test
     fun mergingKeepsTheSearchableAiSummary(): Unit = runBlocking {
         val kept = text("identical words")
         val other = text("identical words")

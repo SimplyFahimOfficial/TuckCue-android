@@ -155,6 +155,11 @@ class AiProviderTest {
             assertEquals(it, "2027-01-05", date(it, "2027-01-05"))
         }
         listOf("ref 12027-01-05", "ref 2027-01-051", "on 5 jan 20271").forEach { assertEquals(it, null, date(it, "2027-01-05")) }
+        // A quote cut out of a longer number in the source is not that number.
+        val cut = ResponseValidator.validate(aiReply(fact("deadline", "Pay", "5 January 2027", date = "2027-01-05")), "Due 15 January 2027.")
+        assertEquals(emptyList<Any>(), cut.facts)
+        val amount = ResponseValidator.validate(aiReply(fact("amount", "Fee", "500", value = "500")), "Fee 1500 rupees")
+        assertEquals(emptyList<Any>(), amount.facts)
     }
 
     @Test

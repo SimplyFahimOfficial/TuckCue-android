@@ -131,6 +131,8 @@ class BatchImport(
                     it.copy(
                         state = LinkState.AWAITING, note = "", pending = true, attempts = 0, nextAttemptAt = 0,
                         batchId = batch, requestId = Retriever.newRequest(),
+                        // Permission the owner gave for one link does not carry into a bulk retry.
+                        manual = false,
                     ),
                 )
             }

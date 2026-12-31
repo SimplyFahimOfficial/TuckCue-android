@@ -106,7 +106,7 @@ object ResponseValidator {
             val time = o.text("time", 5, optional = true)?.let { LocalTime.parse(it) }
             val quote = o.text("quote", 600)!!
             val quoted = normalize(quote)
-            val traceable = quoted.length >= 2 && quoted in source &&
+            val traceable = quoted.length >= 2 && occurs(source, quoted) &&
                 (type !in NAMED || normalize(text) in source) &&
                 (number == null || states(quoted, number))
             if (!traceable) {
@@ -183,6 +183,22 @@ object ResponseValidator {
         DAY_MONTH.findAll(normalized).forEach { add(it.groupValues[3], month(it.groupValues[2]), it.groupValues[1]) }
         MONTH_DAY.findAll(normalized).forEach { add(it.groupValues[3], month(it.groupValues[1]), it.groupValues[2]) }
         return found
+    }
+
+    /**
+     * Whether [quoted] appears in [source] without running into neighbouring digits, so "5 January"
+     * cut out of "15 January", or "500" out of "1500", does not count.
+     */
+    private fun occurs(source: String, quoted: String): Boolean {
+        var at = source.indexOf(quoted)
+        while (at >= 0) {
+            val end = at + quoted.length
+            val before = at == 0 || !(source[at - 1].isDigit() && quoted.first().isDigit())
+            val after = end == source.length || !(source[end].isDigit() && quoted.last().isDigit())
+            if (before && after) return true
+            at = source.indexOf(quoted, at + 1)
+        }
+        return false
     }
 
     /** Whether [number] is written in the words, allowing grouping commas. */
