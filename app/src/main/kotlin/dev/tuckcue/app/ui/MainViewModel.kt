@@ -483,12 +483,16 @@ class MainViewModel @JvmOverloads constructor(
 
     fun findDuplicates() = run { duplicates.value = app.repository.duplicates() }
 
-    /** Keeps the first of [group] and folds the others into it. */
+    /** Keeps the first of [group] and folds the others into it, if they are still duplicates. */
     fun merge(group: List<Item>) = run {
-        val merged = group.drop(1).count { app.repository.merge(group.first().id, it.id, System.currentTimeMillis()) }
-        app.reminders.rearm(group.first().id)
-        AnalysisWorker.enqueue(app, group.first().id)
-        message.value = if (merged == group.size - 1) "Merged." else "Some could not be merged. Finish or discard their unsaved edits first."
+        val ids = group.map { it.id }
+        var refused: String? = null
+        app.reminders.moving(ids.drop(1)) {
+            refused = app.repository.merge(ids, System.currentTimeMillis())
+            refused == null
+        }
+        if (refused == null) AnalysisWorker.enqueue(app, ids.first())
+        message.value = refused?.let { "Not merged. $it" } ?: "Merged."
         duplicates.value = app.repository.duplicates()
     }
 
@@ -731,7 +735,10 @@ class MainViewModel @JvmOverloads constructor(
         run {
             val result = app.importer.importUris(listOf(uri)).single()
             if (result.item.captureStatus == CaptureStatus.SAVED) {
-                app.repository.replaceFailed(failedId, result.item.id, System.currentTimeMillis())
+                app.reminders.moving(listOf(failedId)) {
+                    app.repository.replaceFailed(failedId, result.item.id, System.currentTimeMillis())
+                    true
+                }
                 closeItem(failedId)
                 message.value = "Saved."
                 withContext(Dispatchers.Main) { open(Route.item(result.item.id)) }

@@ -92,7 +92,7 @@ object Tags {
 
     fun store(tags: Iterable<String>): String = tags
         .map { it.trim().trimStart('#').lowercase().replace(Regex("\\s+"), "-").take(40) }
-        .filter { it.isNotEmpty() }.distinct().take(30)
+        .filter { it.isNotEmpty() }.distinct()
         .let { if (it.isEmpty()) "" else it.joinToString(" ", " ", " ") }
 }
 
@@ -402,7 +402,7 @@ interface ItemDao {
     /** Ids of saved items holding the same file, text or link; one comma separated row per group. */
     @Query(
         "SELECT group_concat(id) FROM items WHERE captureStatus = 'SAVED' AND deletedAt IS NULL AND sha256 IS NOT NULL " +
-            "GROUP BY sha256 HAVING count(*) > 1 UNION " +
+            "GROUP BY kind, sha256 HAVING count(*) > 1 UNION " +
             "SELECT group_concat(id) FROM items WHERE captureStatus = 'SAVED' AND deletedAt IS NULL AND attachment IS NULL " +
             "AND body != '' AND completedAt IS NULL GROUP BY kind, body, dueDay, recurrence HAVING count(*) > 1",
     )

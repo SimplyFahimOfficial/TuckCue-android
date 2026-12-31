@@ -128,7 +128,9 @@ class IntelligenceTest {
         assertTrue(found("turmeric").isEmpty())
         repository.restoreFromTrash(item.id)
         assertEquals(listOf(item.id), found("turmeric"))
-        val other = note("cardamom list")
+        repository.modify(item.id) { it.copy(folderId = null) }
+        val other = note("turmeric invoice")
+        repository.modify(other.id) { it.copy(userTags = Tags.store(listOf("cardamom"))) }
         assertTrue(repository.merge(item.id, other.id, 2))
         assertEquals(listOf(item.id), found("cardamom"))
         repository.delete(item.id)

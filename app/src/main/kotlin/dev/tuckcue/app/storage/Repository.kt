@@ -74,7 +74,12 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
         val chosen = if (contained) Privacy.PRIVATE else row.privacy.takeIf { it != defaultPrivacy(row.kind) }
         val otherTitle = row.title.takeIf { row.titleEdited && twin.titleEdited && it != twin.title }
         // Whole blocks are compared, so "Pay" is not considered present in "Payment done".
-        val notes = listOfNotNull(otherTitle, row.body.takeIf { it.isNotEmpty() })
+        // The same file saved from two places keeps both links.
+        val otherUrl = row.sourceUrl?.takeIf { url ->
+            val kept = twin.sourceUrl
+            kept != null && SharedText.comparisonUrl(url) != SharedText.comparisonUrl(kept) && url !in row.body
+        }
+        val notes = listOfNotNull(otherTitle, row.body.takeIf { it.isNotEmpty() }, otherUrl)
             .filterNot { "\n\n$it\n\n" in "\n\n${twin.body}\n\n" }
         var kept = twin.copy(
             privacy = minOf(twin.privacy, chosen ?: twin.privacy),
@@ -94,22 +99,6 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
             repeatFrom = twin.repeatFrom ?: row.repeatFrom,
             sourceUuid = twin.sourceUuid ?: row.sourceUuid,
         )
-        // A file only the folded row holds becomes the item's file, or an added one; it is never dropped.
-        val other = row.attachment?.takeIf { file == null && row.sha256 != twin.sha256 }
-        if (other != null && kept.attachment == null) {
-            kept = kept.copy(
-                attachment = other, sizeBytes = row.sizeBytes, sha256 = row.sha256, mime = row.mime,
-                extractedText = row.extractedText, meta = row.meta,
-            )
-        } else if (other != null) {
-            library.insert(
-                Attachment(
-                    itemId = twin.id, file = other, name = row.title, mime = row.mime, sizeBytes = row.sizeBytes,
-                    sha256 = row.sha256.orEmpty(), extractedText = row.extractedText.takeIf { it.isNotEmpty() },
-                    status = if (row.extractedText.isEmpty()) AnalysisStatus.PENDING else AnalysisStatus.LOCAL_COMPLETE,
-                ),
-            )
-        }
         if (kept.title != twin.title || kept.body != twin.body) {
             kept = kept.copy(revision = twin.revision + 1, updatedAt = now, analysisStatus = AnalysisStatus.PENDING, analysisNote = "")
             kept = sourceChanged(twin, kept)
@@ -129,26 +118,75 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
         return kept
     }
 
+    private class MergeRefused(reason: String) : Exception(reason)
+
+    suspend fun merge(keepId: Long, otherId: Long, now: Long): Boolean = merge(listOf(keepId, otherId), now) == null
+
     /**
-     * Merges [otherId] into [keepId] at the owner's request: nothing either holds is lost, and the
-     * result takes the stricter privacy of the two. False, changing nothing, if either cannot be merged.
+     * Merges every other item of [ids] into the first, at the owner's request. The rows are checked
+     * again in the transaction that merges them, because they may have changed since they were listed.
+     * All of them merge or none does. Returns why not, or null when merged.
      */
-    suspend fun merge(keepId: Long, otherId: Long, now: Long): Boolean {
-        val dropped = db.withWriteTransaction {
-            val keep = items.get(keepId)
-            val other = items.get(otherId)
-            val mergeable = { item: Item -> item.captureStatus == CaptureStatus.SAVED && item.deletedAt == null }
-            if (keepId == otherId || keep == null || other == null || !mergeable(keep) || !mergeable(other)) return@withWriteTransaction null
-            // Unsaved typing on the item about to go would be lost with it.
-            if (library.draft(otherId) != null) return@withWriteTransaction null
-            // Two different due dates are two different jobs; merging would silently drop one.
-            if (keep.dueDay != null && other.dueDay != null && keep.dueDay != other.dueDay) return@withWriteTransaction null
-            val strictest = minOf(keep.privacy, effectivePrivacy(other))
-            fold(other, keep.copy(privacy = strictest), null, now)
-            listOfNotNull(other.attachment)
+    suspend fun merge(ids: List<Long>, now: Long): String? {
+        fun refuse(reason: String): Nothing = throw MergeRefused(reason)
+        val dropped: List<String> = try {
+            db.withWriteTransaction {
+                val rows = ids.distinct().mapNotNull { items.get(it) }
+                    .filter { it.captureStatus == CaptureStatus.SAVED && it.deletedAt == null }
+                if (rows.size < 2 || rows.size != ids.size) refuse("One of them is gone, in the trash or not fully saved.")
+                // Typing on either side would be lost, or land on text it did not start from.
+                if (rows.any { library.draft(it.id) != null }) refuse("One of them has unsaved edits. Finish or discard them first.")
+                val keep = rows.first()
+                val others = rows.drop(1)
+                others.forEach { other -> mismatch(keep, other)?.let(::refuse) }
+                if (rows.mapNotNull { it.folderId }.distinct().size > 1) {
+                    refuse("They are in different folders. Move them into one folder first.")
+                }
+                val decisions = rows.flatMap { items.decisions(it.id) }
+                val conflicting = decisions.filter { it.type != FactType.ACTION }.groupBy { it.key }.values.any { same ->
+                    same.distinctBy { listOf(it.state, it.value, it.minutes, it.currency, it.text) }.size > 1
+                }
+                if (conflicting) refuse("They correct the same detail differently. Make the corrections match first.")
+
+                var kept = keep.copy(
+                    privacy = minOf(
+                        minOf(keep.privacy, wantedPrivacy[keep.id] ?: keep.privacy),
+                        others.minOf { minOf(effectivePrivacy(it), wantedPrivacy[it.id] ?: Privacy.PUBLIC) },
+                    ),
+                )
+                others.forEach { kept = fold(it, kept, null, now) }
+                val survived = items.decisions(keep.id).mapTo(HashSet()) { it.key }
+                // Thrown inside the transaction, so everything above is undone.
+                if (!survived.containsAll(decisions.map { it.key })) {
+                    refuse("A correction or ignored suggestion would be lost, because the words it came from would not be kept.")
+                }
+                others.mapNotNull { it.attachment }
+            }
+        } catch (e: MergeRefused) {
+            return e.message
         }
-        dropped?.forEach { discardIfUnused(it) }
-        return dropped != null
+        dropped.forEach { discardIfUnused(it) }
+        return null
+    }
+
+    /** Why [other] cannot be folded into [keep] as they are now, or null if it can. */
+    private fun mismatch(keep: Item, other: Item): String? {
+        fun bare(item: Item) = item.kind == Kind.URL && item.body == item.sourceUrl
+        val same = keep.kind == other.kind && when {
+            keep.attachment != null || other.attachment != null ->
+                keep.attachment != null && other.attachment != null && keep.sha256 != null && keep.sha256 == other.sha256
+            keep.body.isNotEmpty() && keep.body == other.body -> true
+            else -> bare(keep) && bare(other) && SharedText.comparisonUrl(keep.body) == SharedText.comparisonUrl(other.body)
+        }
+        fun anchor(item: Item) = item.repeatFrom ?: item.dueDay
+        return when {
+            !same -> "They are no longer the same; one changed after they were found."
+            keep.completedAt != other.completedAt -> "One is completed and the other is not, or they were completed separately."
+            keep.dueDay != other.dueDay -> "They have different due dates."
+            keep.recurrence != other.recurrence || keep.recurrence != Recurrence.NONE && anchor(keep) != anchor(other) ->
+                "They repeat differently."
+            else -> null
+        }
     }
 
     /** Saved items holding the same file, text or link, oldest first in each group. */
@@ -220,7 +258,7 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
     private suspend fun derive(item: Item, own: List<Fact> = LocalFacts.of(item)) {
         val files = library.attachments(item.id)
         val source = LocalFacts.source(item, files)
-        val kept = items.decisions(item.id).filter { LocalAnalyzer.normalize(it.quote) in source }
+        val kept = items.decisions(item.id).filter { LocalAnalyzer.normalize(it.quote) in source }.distinctBy { it.key }
         val decided = kept.mapTo(HashSet()) { it.key }
         items.clearFacts(item.id)
         items.addFacts(kept + (own + LocalFacts.ofAttachments(item, files)).filter { it.key !in decided }.distinctBy { it.key })

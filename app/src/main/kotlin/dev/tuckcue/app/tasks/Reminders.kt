@@ -195,6 +195,22 @@ class ReminderScheduler(
         arm(snoozed)
     }
 
+    /**
+     * Runs [merge], which may move the reminders of the items [from] to another item, under the lock
+     * alarms and buttons take. Schedules and delivery identities stay as they are. Only alerts still
+     * showing are posted again, silently, so that they open the item that now holds them.
+     */
+    suspend fun moving(from: List<Long>, merge: suspend () -> Boolean) = mutex.withLock {
+        val moved = from.flatMap { dao.forItem(it) }.map { it.id }
+        if (!merge()) return@withLock
+        val showing = notifications.activeNotifications.filter { it.notification.channelId == CHANNEL }.map { it.id }.toSet()
+        for (id in moved) {
+            val reminder = dao.get(id) ?: continue
+            val delivery = reminder.deliveredAt ?: continue
+            if (id.toInt() in showing) notify(reminder, delivery, quietly = true)
+        }
+    }
+
     /** Snooze to a time chosen in the app. False if the reminder is finished or the time has passed. */
     suspend fun snoozeUntil(id: Long, until: Long): Boolean = mutex.withLock {
         val reminder = dao.get(id)?.takeIf { it.state == ReminderState.SCHEDULED || it.state == ReminderState.FIRED }
