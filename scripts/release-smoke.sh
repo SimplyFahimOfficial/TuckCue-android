@@ -188,6 +188,23 @@ ui wait 'Restored 3\. 0 already present\.' 180
 say "restored 3 items into a wiped app"
 search_finds QUARTZLANTERN 'Pdf · local complete' 'Image · local complete'
 
+# Retrieval in the shrunk build, against the reserved documentation domain. The state is recorded, not
+# required, because it depends on the runner's network; a missing keep rule would show as a crash.
+open_app
+ui tap 'Settings'
+ui tap 'Intelligence settings'
+ui tap 'Local analysis'
+adb shell am start -W -a android.intent.action.SEND -t text/plain -n "$APP/.capture.ShareActivity" \
+    --es android.intent.extra.TEXT "https://example.com/" >/dev/null
+ui wait 'Done' 90
+ui tap 'Done'
+sleep 30
+open_app
+ui tap 'Library'
+ui wait 'Url · .*'
+state=$(adb shell cat /sdcard/ui.xml | grep -o 'text="Url · [^"]*"' | head -1 || true)
+say "retrieval in the release build: ${state:-unknown}"
+
 # Move the clock to just before the restored reminder. Needs a rootable emulator image.
 adb root >/dev/null
 adb wait-for-device

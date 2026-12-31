@@ -32,19 +32,13 @@ jobs:
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
-      - name: Check APK size, no INTERNET permission and 16 KB alignment
+      - name: Check the network policy boundary
+        run: ./scripts/check-network-policy.sh app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/release/app-release-unsigned.apk
+      - name: Check APK size and 16 KB alignment
         run: |
-          tools="$ANDROID_HOME/build-tools/36.0.0"
           for apk in app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/release/app-release-unsigned.apk; do
-            echo "$apk $(stat -c %s "$apk") bytes"
-            permissions=$("$tools/aapt2" dump permissions "$apk")
-            echo "$permissions"
-            if grep -q 'android.permission.INTERNET' <<<"$permissions"; then
-              echo "::error::$apk requests INTERNET; M0 must not be able to transmit"
-              exit 1
-            fi
             test "$(stat -c %s "$apk")" -lt $((150 * 1024 * 1024))
-            "$tools/zipalign" -c -P 16 4 "$apk"
+            "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

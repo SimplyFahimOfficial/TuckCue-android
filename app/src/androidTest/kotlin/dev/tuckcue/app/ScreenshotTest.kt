@@ -15,6 +15,16 @@ import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.ui.MainViewModel
 import dev.tuckcue.app.ui.Route
 import dev.tuckcue.app.ui.TasksTab
+import dev.tuckcue.app.analysis.AiExtraction
+import dev.tuckcue.app.analysis.AiFact
+import dev.tuckcue.app.analysis.ProviderId
+import dev.tuckcue.app.network.NetworkMode
+import dev.tuckcue.app.sources.Recipe
+import dev.tuckcue.app.storage.AiResult
+import dev.tuckcue.app.storage.LinkState
+import dev.tuckcue.app.storage.Privacy
+import dev.tuckcue.app.storage.Source
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -90,7 +100,55 @@ class ScreenshotTest {
         repository.refreshFacts(note.id)
         repository.refreshFacts(bill.id)
         repository.items.all().filter { it.title == "Passport" }.forEach { repository.refreshFacts(it.id) }
+        seedOnline()
         note.id to bill.id
+    }
+
+    /** A retrieved recipe link, an AI result and an import, all written directly: nothing is sent or fetched. */
+    private suspend fun seedOnline() {
+        val repository = app.repository
+        // Cloud mode so the screens show their controls. There is no key, so nothing can leave.
+        app.online.settings.mode = NetworkMode.CLOUD
+        app.online.settings.provider = ProviderId.GROQ
+        val url = "https://example.com/lemon-rice"
+        val link = repository.items.all().single { it.sourceUrl == url }
+        repository.modify(link.id) { it.copy(privacy = Privacy.PUBLIC, createdAt = System.currentTimeMillis() + 60_000) }
+        val image = repository.attachments.write(picture().inputStream())
+        val recipe = Recipe(
+            "Lemon rice", listOf("1 cup rice", "1 lemon", "1 tsp mustard seeds"),
+            listOf("Cook the rice.", "Temper the mustard seeds.", "Fold in lemon juice."), "2", 25,
+        )
+        repository.putSource(
+            Source(
+                link.id, LinkState.ARTICLE, url = url, title = "Lemon rice (synthetic)", siteName = "Example Kitchen",
+                author = "A. Cook", published = "2027-01-02", readingMinutes = 2,
+                description = "A quick synthetic recipe for testing.",
+                article = "# Before you start\nRinse the rice well. Use fresh lemons for the best flavour.\n- Serve warm.",
+                recipe = Json.encodeToString(Recipe.serializer(), recipe), imageFile = image.name, fetchedAt = System.currentTimeMillis(),
+            ),
+        )
+        val extraction = AiExtraction(
+            shortSummary = "A 25 minute lemon rice for two.", category = "recipe", language = "en", tags = listOf("rice", "quick"),
+            facts = listOf(
+                AiFact("keypoint", "Rinse the rice first", quote = "Rinse the rice well"),
+                AiFact("task", "Buy fresh lemons", quote = "Use fresh lemons"),
+            ),
+            unresolved = listOf("No cooking time for the rice itself"),
+        )
+        repository.online.put(
+            AiResult(
+                link.id, 1, "GROQ", "openai/gpt-oss-20b", 2, "synthetic", auto = false, excerpt = false, truncated = false,
+                dropped = 0, json = Json.encodeToString(AiExtraction.serializer(), extraction), createdAt = System.currentTimeMillis(),
+            ),
+        )
+        app.online.imports.start(
+            "bookmarks.html", app.online.imports.preview("https://example.org/a\nhttps://example.org/b\n$url").candidates,
+        )
+        app.online.imports.save()
+    }
+
+    private fun recipeLink(): Long = runBlocking {
+        app.repository.items.all().first { it.sourceUrl == "https://example.com/lemon-rice" }.id
     }
 
     private fun capture(name: String) {
@@ -110,6 +168,8 @@ class ScreenshotTest {
             "home" to Route.HOME, "library" to Route.LIBRARY, "search" to Route.LIBRARY, "tasks" to Route.TASKS,
             "review" to Route.TASKS, "calendar" to Route.TASKS, "note" to Route.item(note), "bill" to Route.item(bill),
             "image" to Route.item(shot), "editor" to Route.edit(note), "settings" to Route.SETTINGS,
+            "link" to Route.item(recipeLink()), "reader" to Route.reader(recipeLink()), "analyse" to Route.analyse(recipeLink()),
+            "intelligence" to Route.INTELLIGENCE, "import" to Route.IMPORT,
         )
         try {
             for (night in listOf("no" to "light", "yes" to "dark")) {
@@ -139,6 +199,7 @@ class ScreenshotTest {
             Thread.sleep(2_000)
             ActivityScenario.launch(MainActivity::class.java).use { capture("home-dark-large-text") }
         } finally {
+            runBlocking { app.online.setMode(NetworkMode.OFFLINE) }
             shell("settings put system font_scale 1.0")
             shell("cmd uimode night no")
         }

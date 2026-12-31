@@ -14,16 +14,9 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import dev.tuckcue.app.analysis.AiExtraction
-import dev.tuckcue.app.analysis.AiOutcome
-import dev.tuckcue.app.analysis.AiProvider
-import dev.tuckcue.app.analysis.AiUsage
 import dev.tuckcue.app.analysis.AnalysisPipeline
-import dev.tuckcue.app.analysis.Segment
 import dev.tuckcue.app.extract.ContentExtractor
 import dev.tuckcue.app.extract.Ocr
-import dev.tuckcue.app.policy.Consent
-import dev.tuckcue.app.policy.UsageLedger
 import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.storage.Backup
 import dev.tuckcue.app.storage.BackupException
@@ -31,7 +24,6 @@ import dev.tuckcue.app.storage.FileTooLargeException
 import dev.tuckcue.app.storage.EncryptedDatabase
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
-import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.storage.Recurrence
 import dev.tuckcue.app.storage.Reminder
 import dev.tuckcue.app.storage.Vault
@@ -64,9 +56,7 @@ class StorageTest {
     private fun item(body: String, kind: Kind = Kind.NOTE, title: String = body.take(30), url: String? = null) =
         Item(kind = kind, title = title, body = body, sourceUrl = url, createdAt = System.currentTimeMillis())
 
-    private fun pipeline(provider: AiProvider? = null, consent: () -> Consent? = { null }) = AnalysisPipeline(
-        repository, ContentExtractor(repository.attachments, Ocr(targetContext)), provider, consent, online = { true },
-    )
+    private fun pipeline() = AnalysisPipeline(repository, ContentExtractor(repository.attachments, Ocr(targetContext)))
 
     private suspend fun titles(query: String) = repository.search(query).second.map { it.title }
 
@@ -229,45 +219,6 @@ class StorageTest {
         assertFalse(saved.id in repository.items.needingAnalysis())
     }
 
-    private class FakeProvider(val during: suspend () -> Unit = {}) : AiProvider {
-        var calls = 0
-        override val id = "fake"
-        override val paused = false
-        override suspend fun extract(segments: List<Segment>): AiOutcome {
-            calls++
-            during()
-            return AiOutcome.Success(AiExtraction("AI title", "AI summary", listOf("tag"), emptyList(), emptyList()), AiUsage(1, 1))
-        }
-    }
-
-    @Test
-    fun aiResultsRespectPrivacyRevisionsAndCorrections(): Unit = runBlocking {
-        val consent = { Consent("fake", standingForPublic = true) }
-        val provider = FakeProvider()
-        val private = repository.insert(item("secret note"))
-        // Even an explicit approval of this revision does not release a private item.
-        pipeline(provider, { Consent("fake", true, setOf(private.id to private.revision)) }).analyze(private.id)
-        assertEquals(0, provider.calls)
-
-        val public = repository.insert(item("public article").copy(privacy = Privacy.PUBLIC, title = "Mine", titleEdited = true))
-        pipeline(provider, consent).analyze(public.id)
-        pipeline(provider, consent).analyze(public.id)
-        assertEquals("unchanged revisions are not resent", 1, provider.calls)
-        repository.items.get(public.id)!!.let {
-            assertEquals("Mine", it.title)
-            assertEquals("AI summary", it.summary)
-            assertEquals(AnalysisStatus.AI_COMPLETE, it.analysisStatus)
-        }
-
-        val edited = repository.insert(item("draft one").copy(privacy = Privacy.PUBLIC))
-        val racing = FakeProvider { repository.edit(edited.id, 1) { it.copy(body = "draft two") } }
-        pipeline(racing, consent).analyze(edited.id)
-        repository.items.get(edited.id)!!.let {
-            assertEquals("draft two", it.body)
-            assertEquals("outdated response is discarded", "", it.summary)
-        }
-    }
-
     @Test
     fun backupRestoresIntoACleanLibraryWithoutTheOriginalKeys(): Unit = runBlocking {
         val bytes = "PLAINBACKUPMARKER file".toByteArray()
@@ -347,25 +298,6 @@ class StorageTest {
         repository.edit(saved.id, 1) { it.copy(body = "second") }
         pipeline().analyze(saved.id)
         assertEquals(AnalysisStatus.LOCAL_COMPLETE, repository.items.get(saved.id)!!.analysisStatus)
-    }
-
-    @Test
-    fun anOfflineRequestStaysQueuedAndRunsLater(): Unit = runBlocking {
-        val saved = repository.insert(item("public article").copy(privacy = Privacy.PUBLIC))
-        val provider = FakeProvider()
-        var online = false
-        val ledger = UsageLedger(dailyLimit = 1_000_000)
-        val pipeline = AnalysisPipeline(
-            repository, ContentExtractor(repository.attachments, Ocr(targetContext)), provider,
-            { Consent("fake", standingForPublic = true) }, { online }, ledger,
-        )
-        pipeline.analyze(saved.id)
-        assertEquals(AnalysisStatus.QUEUED, repository.items.get(saved.id)!!.analysisStatus)
-        assertTrue(saved.id in repository.items.needingAnalysis())
-        online = true
-        pipeline.analyze(saved.id)
-        assertEquals(AnalysisStatus.AI_COMPLETE, repository.items.get(saved.id)!!.analysisStatus)
-        assertEquals(999_998, ledger.remaining())
     }
 
     @Test
