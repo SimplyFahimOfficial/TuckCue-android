@@ -79,7 +79,7 @@ object UrlRules {
     }
 
     private val SECRET_PARAMETERS = Regex(
-        "(?i)(access_?|id_?|refresh_?|auth_?)?token|sig|signature|x-amz-.*|x-goog-.*|key|api_?key|key-pair-id|policy|hmac|jwt|" +
+        "(?i).*token|sig|signature|x-amz-.*|x-goog-.*|key|api_?key|key-pair-id|policy|hmac|jwt|" +
             "auth|code|session(_?id)?|sid|password|passwd|pwd|secret|otp|magic|invite(_?code)?|ticket|sas|sv|se|email|phone",
     )
 
@@ -91,11 +91,11 @@ object UrlRules {
     )
 
     /** Fetching these can act on the owner's behalf, or they carry a one-time secret. */
-    private val ACTION_PATHS = Regex("(?i)(unsubscribe|reset[-_]?password|password[-_]?reset|magic[-_]?link|verify|confirm|activate|logout|signout|delete|invite|joinchat|checkout|payment)(\\.\\w+)?")
+    private val ACTION_PATHS = Regex("(?i)(unsubscribe|reset[-_]?password|password[-_]?reset|magic[-_]?link|reset|(verify|confirm)([-_]?email)?|confirmation|activate|logout|signout|delete|invite|joinchat|checkout|payment)(\\.\\w+)?")
 
     /** Signed, secret-bearing or private-looking links: fetched only when the owner asks for that one link. */
     fun sensitive(url: HttpUrl): Boolean =
-        url.username.isNotEmpty() || PRIVATE_HOSTS.matches(url.host) ||
+        url.username.isNotEmpty() || PRIVATE_HOSTS.matches(url.host.trimEnd('.')) ||
             url.queryParameterNames.any { SECRET_PARAMETERS.matches(it) } ||
             // A whole segment, so an article called "how-to-delete-files" is not mistaken for an action.
             url.pathSegments.any { ACTION_PATHS.matches(it) || secretLike(it) } ||
@@ -103,7 +103,10 @@ object UrlRules {
 
     /** A long unbroken run mixing cases and digits is a capability, not a title. */
     private fun secretLike(segment: String) = segment.length >= 32 && segment.none { it == '-' || it == '_' || it == '.' || it == '+' || it == ' ' } &&
-        segment.any { it.isDigit() } && segment.any { it.isUpperCase() } && segment.any { it.isLowerCase() }
+        segment.any { it.isDigit() } && (
+            segment.any { it.isUpperCase() } && segment.any { it.isLowerCase() } ||
+                segment.all { it in "0123456789abcdefABCDEF" }
+            )
 
     fun sensitive(url: String): Boolean = parse(url)?.let(::sensitive) ?: true
 }

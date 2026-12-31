@@ -70,7 +70,7 @@ fun IntelligenceScreen(viewModel: MainViewModel, online: OnlineViewModel) {
     val version by online.settingsVersion.collectAsStateWithLifecycle()
     val settings = online.online.settings
     // Read again whenever a setting changes.
-    val state = remember(version) { Snapshot(settings.mode, settings.provider, settings.consent) }
+    val state = remember(version) { Snapshot(version, settings.mode, settings.provider, settings.consent) }
     val provider = state.provider
     val saved = remember(version, provider) { online.online.credentials.has(provider) }
     val usage by remember(provider) { online.usage(provider) }.collectAsStateWithLifecycle(null)
@@ -230,7 +230,8 @@ fun IntelligenceScreen(viewModel: MainViewModel, online: OnlineViewModel) {
     if (budgeting) BudgetDialog(online, provider) { budgeting = false }
 }
 
-private data class Snapshot(val mode: NetworkMode, val provider: ProviderId, val consent: ProviderId?)
+/** [version] makes every change a different value, so the whole list is redrawn. */
+private data class Snapshot(val version: Int, val mode: NetworkMode, val provider: ProviderId, val consent: ProviderId?)
 
 @Composable
 private fun Toggle(title: String, text: String?, on: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
@@ -310,7 +311,7 @@ private fun BudgetDialog(online: OnlineViewModel, provider: ProviderId, onDismis
                 enabled = requests.isNotEmpty() && tokens.isNotEmpty(),
                 onClick = {
                     settings.setBudget(provider, requests.toInt(), tokens.toInt())
-                    online.act { kick(); null }
+                    online.act { ai.budgetChanged(); kick(); null }
                     onDismiss()
                 },
             ) { Text("Save") }

@@ -116,6 +116,8 @@ class AiQueue(
             AiJob(
                 itemId, provider.name, model, item.revision, Privacy.PUBLIC, auto = true, excerpt = false,
                 payload = "", payloadHash = hash, truncated = content.second, createdAt = now(),
+                // Time to mark a link just saved as private before anything is sent.
+                nextAttemptAt = item.createdAt + AUTOMATIC_DELAY,
             ),
         )
         true
@@ -231,13 +233,22 @@ class AiQueue(
             Dispatch.PAUSED -> return note(job, "Paused. ${settings.paused(provider)}")
             // The connection itself wakes the worker, so no time is set.
             Dispatch.WAIT_OFFLINE -> return note(job, if (open == Gate.METERED) "Waiting for Wi-Fi." else "Waiting for a connection.")
-            Dispatch.WAIT_QUOTA -> return note(job, "Today's budget is used. Waiting until it resets.", Budget.nextDay(time))
+            Dispatch.WAIT_QUOTA -> return note(job, "$BUDGET_NOTE. Waiting until it resets.", Budget.nextDay(time))
             Dispatch.SEND -> Unit
         }
         if (job.attempts >= MAX_ATTEMPTS) return giveUp(job, "Stopped after $MAX_ATTEMPTS attempts. Retry from the item.")
-        // Counted before sending: a request cut off by the process dying is not repeated for ever.
+        // Counted before sending: a request cut off by the process dying is not repeated for ever. The
+        // checks above took time, so the job, item and privacy are read again in the same write.
         val sending = job.copy(attempts = job.attempts + 1, note = "Sending…")
-        online.put(sending)
+        val stillWanted = repository.db.withWriteTransaction {
+            val current = repository.items.get(job.itemId)
+            val unchanged = online.job(job.itemId) == job && current != null && current.deletedAt == null &&
+                current.revision == job.revision && repository.effectivePrivacy(current) == job.privacy
+            if (unchanged) online.put(sending)
+            unchanged
+        }
+        // Whatever changed it also asks for another run.
+        if (!stillWanted) return null
         val outcome = try {
             providerFor(provider, job.model, credential).extract(content)
         } catch (e: CancellationException) {
@@ -261,8 +272,10 @@ class AiQueue(
             is AiOutcome.RateLimited -> {
                 val at = (outcome.retryAtMillis ?: (now() + backoff(job.attempts))) + (random() * 5_000).toLong()
                 settings.cool(provider, at)
-                // Waiting out a limit is not a failed attempt.
-                note(job.copy(attempts = job.attempts - 1), "Rate limited. Waiting.", at)
+                // Waiting out a stated limit is not a failed attempt; without a time, the wait keeps growing.
+                val counted = if (outcome.retryAtMillis != null) job.attempts - 1 else job.attempts
+                if (counted >= MAX_ATTEMPTS) giveUp(job, "Still rate limited. Retry from the item.")
+                else note(job.copy(attempts = counted), "Rate limited. Waiting.", at)
             }
             AiOutcome.AuthFailed -> {
                 settings.pause(provider, "The key or account ID was rejected.")
@@ -313,13 +326,23 @@ class AiQueue(
     }
 
     private suspend fun note(job: AiJob, note: String, at: Long = 0): Long? {
-        online.put(job.copy(note = note, nextAttemptAt = at))
+        rewrite(job.copy(note = note, nextAttemptAt = at))
         return at.takeIf { it > 0 }
     }
 
     private suspend fun giveUp(job: AiJob, note: String): Long? {
-        online.put(job.copy(note = note, nextAttemptAt = NEVER))
+        rewrite(job.copy(note = note, nextAttemptAt = NEVER))
         return null
+    }
+
+    /** Updates a job only while it is still the one that was read: a cancelled one stays cancelled. */
+    private suspend fun rewrite(job: AiJob) = repository.db.withWriteTransaction {
+        if (online.job(job.itemId)?.createdAt == job.createdAt) online.put(job)
+    }
+
+    /** After the budget changes, requests held for the next day are looked at again. */
+    suspend fun budgetChanged() = online.jobs().filter { it.note.startsWith(BUDGET_NOTE) }.forEach {
+        rewrite(it.copy(nextAttemptAt = 0))
     }
 
     /** 30 s, doubling to 6 h, spread by half either way so retries do not arrive together. */
@@ -382,6 +405,8 @@ class AiQueue(
     companion object {
         const val MAX_ATTEMPTS = 5
         const val NEVER = Long.MAX_VALUE
+        const val AUTOMATIC_DELAY = 60_000L
+        private const val BUDGET_NOTE = "Today's budget is used"
         private const val EXPECTED_OUTPUT = 1_000L
         const val SYNTHETIC = "Synthetic test: buy a notebook on 5 January 2027 for ₹40."
     }

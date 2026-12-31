@@ -21,7 +21,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,9 +40,10 @@ fun ImportScreen(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pic
     if (!ready) return Loading()
     val parsed by online.importPreview.collectAsStateWithLifecycle()
     val batches by online.batches.collectAsStateWithLifecycle(emptyList())
-    var pasted by rememberSaveable { mutableStateOf("") }
-    // Everything not already saved starts chosen.
-    val excluded = remember(parsed) { mutableStateOf(emptySet<Int>()) }
+    // Held by the view model: rotation or the lock must not reselect links, and a large paste would
+    // not fit in saved state. Everything not already saved starts chosen.
+    var pasted by online.pasted
+    var excluded by online.excluded
     var report by remember { mutableStateOf<List<Failure>?>(null) }
 
     Page {
@@ -64,7 +64,7 @@ fun ImportScreen(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pic
                 )
             }
         } else {
-            val chosen = preview.candidates.indices.filter { !preview.candidates[it].duplicate && it !in excluded.value }
+            val chosen = preview.candidates.indices.filter { !preview.candidates[it].duplicate && it !in excluded }
             item {
                 val duplicates = preview.candidates.count { it.duplicate }
                 Text(
@@ -87,17 +87,17 @@ fun ImportScreen(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pic
                             }
                         },
                     ) { Text("Import ${chosen.size}") }
-                    TextButton(onClick = { excluded.value = emptySet() }) { Text("Select all") }
-                    TextButton(onClick = { excluded.value = preview.candidates.indices.toSet() }) { Text("Select none") }
+                    TextButton(onClick = { excluded = emptySet() }) { Text("Select all") }
+                    TextButton(onClick = { excluded = preview.candidates.indices.toSet() }) { Text("Select none") }
                     TextButton(onClick = { online.importPreview.value = null }) { Text("Cancel") }
                 }
             }
             items(preview.candidates.indices.toList(), key = { "link$it" }) { index ->
                 val link = preview.candidates[index]
-                val selected = !link.duplicate && index !in excluded.value
+                val selected = !link.duplicate && index !in excluded
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(selected, enabled = !link.duplicate, role = Role.Checkbox) {
-                        excluded.value = if (it) excluded.value - index else excluded.value + index
+                        excluded = if (it) excluded - index else excluded + index
                     },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(Space.s),

@@ -3,6 +3,7 @@ package dev.tuckcue.app
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import dev.tuckcue.app.analysis.AiQueue
 import dev.tuckcue.app.analysis.HttpReply
 import dev.tuckcue.app.analysis.HttpTransport
 import dev.tuckcue.app.analysis.ProviderId
@@ -110,7 +111,7 @@ class OnlineFixture(val library: TestLibrary = TestLibrary()) : AutoCloseable {
 
     val importer
         get() = Importer(
-            targetContext, repository, {}, publicLink = { settings.publicLinks && !UrlRules.sensitive(it) },
+            targetContext, repository, {}, now = { time }, publicLink = { settings.publicLinks && !UrlRules.sensitive(it) },
             linkSaved = { online.retriever.captured(it) },
         )
 
@@ -127,7 +128,12 @@ class OnlineFixture(val library: TestLibrary = TestLibrary()) : AutoCloseable {
         settings.allowAutomatic(ProviderId.GROQ, time - 1)
     }
 
-    suspend fun link(url: String): Item = repository.items.get(importer.saveText(url).item.id)!!
+    /** Saves a link and lets the grace periods for fetching and sending pass. */
+    suspend fun link(url: String): Item {
+        val saved = importer.saveText(url).item.id
+        time += AiQueue.AUTOMATIC_DELAY + 1
+        return repository.items.get(saved)!!
+    }
 
     suspend fun item(id: Long) = repository.items.get(id)!!
 

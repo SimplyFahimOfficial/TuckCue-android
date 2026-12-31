@@ -78,7 +78,8 @@ class Online(
             retriever.stopAll()
             return
         }
-        val next = listOfNotNull(retriever.run(), ai.run()).minOrNull()
+        // Approved requests are not held behind a long retrieval queue.
+        val next = listOfNotNull(retriever.run { ai.run() }, ai.run()).minOrNull()
         if (!schedule) return
         val open = gate(Purpose.PAGE)
         val waiting = repository.online.pendingSources().isNotEmpty() || repository.online.jobs().isNotEmpty()

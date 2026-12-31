@@ -102,6 +102,47 @@ class RetrievalTest {
     }
 
     @Test
+    fun aLinkJustSharedCanBeMadePrivateBeforeAnythingIsRequested(): Unit = runBlocking {
+        fixture.consent()
+        fixture.fetcher.pages[url] = page(url, html("Quick"))
+        val saved = fixture.importer.saveText(url).item
+        online.run()
+        assertTrue(fixture.fetcher.requested.isEmpty())
+        fixture.setPrivacy(saved.id, Privacy.PRIVATE)
+        fixture.time += 120_000
+        online.run()
+        assertTrue(fixture.fetcher.requested.isEmpty() && fixture.transport.bodies.isEmpty())
+
+        // Made private after the page was read but before the automatic request is due.
+        fixture.fetcher.pages["https://example.com/second"] = page("https://example.com/second", html("Second"))
+        val second = fixture.importer.saveText("https://example.com/second").item
+        fixture.time += 31_000
+        online.run()
+        assertEquals(1, fixture.fetcher.requested.size)
+        assertTrue(fixture.transport.bodies.isEmpty())
+        fixture.setPrivacy(second.id, Privacy.PRIVATE)
+        fixture.time += 120_000
+        online.run()
+        assertTrue(fixture.transport.bodies.isEmpty())
+    }
+
+    @Test
+    fun mergingKeepsTheOnlyDownloadedCopy(): Unit = runBlocking {
+        fixture.settings.mode = NetworkMode.LOCAL
+        val first = fixture.link(url)
+        online.run()
+        assertEquals(LinkState.FAILED, fixture.item(first.id).linkState)
+        repository.trash(first.id, 1)
+        fixture.fetcher.pages[url] = page(url, html("Downloaded"))
+        val second = fixture.link(url)
+        online.run()
+        repository.restoreFromTrash(first.id)
+        assertTrue(repository.merge(first.id, second.id, fixture.time))
+        assertEquals(LinkState.ARTICLE, fixture.item(first.id).linkState)
+        assertTrue(fixture.source(first.id)!!.article.isNotEmpty())
+    }
+
+    @Test
     fun privateAndSignedLinksAreNotFetchedByThemselves(): Unit = runBlocking {
         fixture.settings.mode = NetworkMode.LOCAL
         val signed = fixture.link("https://example.com/file?token=synthetic")

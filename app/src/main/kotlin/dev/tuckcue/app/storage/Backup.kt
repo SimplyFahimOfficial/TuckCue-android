@@ -113,11 +113,14 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
                         }
                     }
                     zip.entry(FACTS, records.record(), "There are too many corrected details to back up.")
-                    repeat(records.record().toInt()) {
-                        zip.entry("$SOURCE$it", records.record(), "A retrieved page is too large to back up. Remove its downloaded content.")
+                    var number = 0
+                    while (true) {
+                        val source = records.record().ifEmpty { null } ?: break
+                        zip.entry("$SOURCE${number++}", source, "A retrieved page is too large to back up. Remove its downloaded content.")
                     }
-                    repeat(records.record().toInt()) {
-                        zip.entry("$RESULT$it", records.record(), "An AI result is too large to back up. Remove it.")
+                    while (true) {
+                        val result = records.record().ifEmpty { null } ?: break
+                        zip.entry("$RESULT${number++}", result, "An AI result is too large to back up. Remove it.")
                     }
                     zip.entry(
                         REMINDERS,
@@ -158,13 +161,18 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
         }
         val decisions = ids.flatMap { repository.items.decisions(it) }
         out.record(Json.encodeToString(ListSerializer(Fact.serializer()), decisions))
-        // One record each: together they could pass the per-record limit.
-        val sources = ids.mapNotNull { repository.online.source(it) }.filter { it.hasContent }
-        out.record(sources.size.toString())
-        sources.forEach { out.record(Json.encodeToString(Source.serializer(), it)) }
-        val results = ids.mapNotNull { repository.online.result(it) }
-        out.record(results.size.toString())
-        results.forEach { out.record(Json.encodeToString(AiResult.serializer(), it)) }
+        // One record each, written as read: together they could fill the memory or pass the record
+        // limit. An empty record ends each list.
+        for (id in ids) {
+            val source = repository.online.source(id)?.takeIf { it.hasContent } ?: continue
+            out.record(Json.encodeToString(Source.serializer(), source))
+        }
+        out.record("")
+        for (id in ids) {
+            val result = repository.online.result(id) ?: continue
+            out.record(Json.encodeToString(AiResult.serializer(), result))
+        }
+        out.record("")
         val reminders = repository.reminders.all().filter { it.itemId in included }
         out.record(Json.encodeToString(ListSerializer(Reminder.serializer()), reminders))
         count to (ids.lastOrNull() ?: 0L)

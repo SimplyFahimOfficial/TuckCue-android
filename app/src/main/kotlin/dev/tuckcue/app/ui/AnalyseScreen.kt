@@ -47,6 +47,8 @@ fun AnalyseScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long) {
     var empty by remember { mutableStateOf(false) }
 
     LaunchedEffect(id, notes, redact, version, item?.revision, item?.privacy) {
+        // Until the item has loaded, a restored screen must not refill the text the owner had edited.
+        if (item == null) return@LaunchedEffect
         val next = online.online.ai.draft(id, notes, redact)
         draft = next
         empty = next == null

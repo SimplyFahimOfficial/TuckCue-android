@@ -53,7 +53,8 @@ class Retriever(
 
     /**
      * Queues a link the owner just saved or imported, if the mode and its privacy allow fetching it
-     * without being asked. An import is never analysed automatically.
+     * without being asked. A link just saved waits [GRACE], so the share sheet's Private switch or a
+     * private folder still comes before any request. An import is never analysed automatically.
      */
     suspend fun captured(itemId: Long, batch: Long? = null): Boolean = repository.db.withWriteTransaction {
         val item = repository.items.get(itemId) ?: return@withWriteTransaction false
@@ -65,7 +66,12 @@ class Retriever(
             )
             return@withWriteTransaction false
         }
-        repository.putSource(Source(itemId, LinkState.AWAITING, url = url, pending = true, auto = batch == null, batchId = batch))
+        repository.putSource(
+            Source(
+                itemId, LinkState.AWAITING, url = url, pending = true, auto = batch == null, batchId = batch,
+                nextAttemptAt = if (batch == null) now() + GRACE else 0,
+            ),
+        )
     }
 
     /** The owner asked to fetch or refresh this link. Returns why it cannot be, or null. */
@@ -104,8 +110,11 @@ class Retriever(
         )
     }
 
-    /** Fetches what is due. Returns when to look again, or null if nothing is waiting on time. */
-    suspend fun run(): Long? = running.withLock {
+    /**
+     * Fetches what is due, calling [between] after each few so a long queue does not hold up other
+     * work. Returns when to look again, or null if nothing is waiting on time.
+     */
+    suspend fun run(between: suspend () -> Unit = {}): Long? = running.withLock {
         if (settings.mode == NetworkMode.OFFLINE) {
             stopAll()
             return@withLock null
@@ -122,6 +131,7 @@ class Retriever(
             coroutineScope {
                 due.forEach { source -> launch { permits.withPermit { fetchOne(source) } } }
             }
+            between()
         }
         online.nextRetrieval()
     }
@@ -280,10 +290,12 @@ class Retriever(
         null
     }
 
-    private companion object {
-        const val PARALLEL = 3
-        const val BATCH = 12
-        const val MAX_ATTEMPTS = 4
+    companion object {
+        /** How long after saving a link before anything is requested for it. */
+        const val GRACE = 30_000L
+        private const val PARALLEL = 3
+        private const val BATCH = 12
+        private const val MAX_ATTEMPTS = 4
     }
 }
 

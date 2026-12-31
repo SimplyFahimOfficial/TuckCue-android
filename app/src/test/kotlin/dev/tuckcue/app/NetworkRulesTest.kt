@@ -62,6 +62,11 @@ class NetworkRulesTest {
             "https://docs.google.com/document/d/1/edit", "https://company.sharepoint.com/x", "https://meet.google.com/abc-defg-hij",
             "https://example.com/unsubscribe", "https://example.com/account/reset-password", "https://example.com/s/aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH",
             "https://example.com/#access_token=abc", "https://chat.whatsapp.com/ABCDEF",
+            "https://example.com/users/password/edit?reset_password_token=abc", "https://example.com/users/confirmation?confirmation_token=abc",
+            "https://example.com/users/invitation/accept?invitation_token=abc",
+            "https://example.com/password/reset/0123456789abcdef0123456789abcdef", "https://example.com/accounts/reset/MQ/abc-123/",
+            "https://example.com/verify-email/abc123", "https://example.com/confirm_email/abc123",
+            "https://docs.google.com./document/d/1/edit",
         ).forEach { assertTrue(it, UrlRules.sensitive(it)) }
         listOf(
             "https://example.com/how-to-delete-files", "https://www.youtube.com/watch?v=jNQXAC9IVRw&si=x",

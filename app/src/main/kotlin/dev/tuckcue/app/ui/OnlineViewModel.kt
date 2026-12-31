@@ -3,12 +3,14 @@ package dev.tuckcue.app.ui
 import android.app.Application
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.tuckcue.app.App
 import dev.tuckcue.app.Online
 import dev.tuckcue.app.analysis.AiExtraction
 import dev.tuckcue.app.analysis.AiFact
+import dev.tuckcue.app.analysis.AnalysisWorker
 import dev.tuckcue.app.analysis.ProviderId
 import dev.tuckcue.app.policy.Budget
 import dev.tuckcue.app.sources.Parsed
@@ -102,6 +104,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
 
     fun useTitle(id: Long, title: String) = act {
         app.repository.edit(id, System.currentTimeMillis()) { it.copy(title = title.take(120), titleEdited = true) }
+        AnalysisWorker.enqueue(app, id)
         "Title changed."
     }
 
@@ -116,6 +119,15 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     // ---- Import
 
     val importPreview = MutableStateFlow<Parsed?>(null)
+    val pasted = mutableStateOf("")
+
+    /** Positions in the preview that the owner unticked. */
+    val excluded = mutableStateOf(emptySet<Int>())
+
+    private fun show(parsed: Parsed) {
+        excluded.value = emptySet()
+        importPreview.value = parsed
+    }
     var importName = "Pasted links"
         private set
 
@@ -129,7 +141,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     fun preview(text: String, name: String = "Pasted links") = act {
         importName = name
         val parsed = imports.preview(text)
-        importPreview.value = parsed
+        show(parsed)
         if (parsed.candidates.isEmpty()) "No web links were found." else null
     }
 
@@ -155,7 +167,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         }
         importName = name
         val parsed = imports.preview(text)
-        importPreview.value = parsed
+        show(parsed)
         if (parsed.candidates.isEmpty()) "No web links were found in that file." else null
     }
 

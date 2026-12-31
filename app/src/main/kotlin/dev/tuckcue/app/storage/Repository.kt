@@ -144,7 +144,10 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
         reminders.move(row.id, twin.id)
         library.moveAttachments(row.id, twin.id)
         // Downloaded content and AI results move across unless the kept item has its own.
-        online.source(row.id)?.takeIf { online.source(twin.id) == null }?.let {
+        online.source(row.id)?.takeIf { moved ->
+            val own = online.source(twin.id)
+            own == null || (!own.hasContent && moved.hasContent)
+        }?.let {
             online.put(it.copy(itemId = twin.id))
             online.dropSource(row.id)
             kept = kept.copy(linkState = it.state)
