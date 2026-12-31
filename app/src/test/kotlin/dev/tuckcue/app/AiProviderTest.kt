@@ -150,6 +150,11 @@ class AiProviderTest {
         assertEquals("2027-01-05", date("on 05/01/2027", "2027-01-05"))
         assertEquals("2027-05-01", date("on 05/01/2027", "2027-05-01"))
         assertEquals(null, date("on 05/01/2027", "2027-01-06"))
+        // Common written forms are read; digits run together with others are not a date.
+        listOf("on 05-Jan-2027", "on January 5,2027", "on 2027/01/05", "on 2027.01.05", "the 5th day of January 2027").forEach {
+            assertEquals(it, "2027-01-05", date(it, "2027-01-05"))
+        }
+        listOf("ref 12027-01-05", "ref 2027-01-051", "on 5 jan 20271").forEach { assertEquals(it, null, date(it, "2027-01-05")) }
     }
 
     @Test

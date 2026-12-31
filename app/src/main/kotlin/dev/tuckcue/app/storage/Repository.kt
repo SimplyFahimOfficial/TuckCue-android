@@ -289,8 +289,13 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
         }
         // Words approved for sending may no longer be what the item says.
         online.dropJob(id)
-        if (old.body != edited.body && online.source(id)?.hasContent != true) online.dropResult(id)
-        items.update(sourceChanged(old, edited))
+        // An automatic result came from the public page alone, so the owner's words do not affect it.
+        // Any other may quote what was just changed, so it goes.
+        val keepAi = old.body != edited.body && online.result(id)?.auto == true
+        if (old.body != edited.body && !keepAi) online.dropResult(id)
+        var changed = sourceChanged(old, edited)
+        if (keepAi) changed = changed.copy(summary = old.summary, tags = old.tags, aiRevision = old.aiRevision)
+        items.update(changed)
         val saved = items.get(id)!!
         reindex(saved)
         saved
@@ -455,9 +460,13 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
             val row = library.attachment(attachmentId) ?: return@withWriteTransaction null
             library.deleteAttachment(attachmentId)
             online.dropJob(row.itemId)
+            // A result may quote the removed file, so it goes with it.
+            val hadResult = online.result(row.itemId)?.takeUnless { it.auto } != null
+            if (hadResult) online.dropResult(row.itemId)
             items.get(row.itemId)?.let {
-                derive(it)
-                reindex(it)
+                val item = if (hadResult) it.copy(summary = "", tags = "", aiRevision = 0).also { cleared -> items.update(cleared) } else it
+                derive(item)
+                reindex(item)
             }
             row.file.takeIf { items.attachmentUses(it) == 0 }
         }

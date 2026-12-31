@@ -158,10 +158,10 @@ object ResponseValidator {
     private val MONTHS = listOf("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
     private const val MONTH = "(january|february|march|april|may|june|july|august|september|sept|october|november|december|" +
         "jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\\.?"
-    private val ISO = Regex("(\\d{4})-(\\d{1,2})-(\\d{1,2})")
+    private val ISO = Regex("(?<!\\d)(\\d{4})[/.-](\\d{1,2})[/.-](\\d{1,2})(?!\\d)")
     private val NUMERIC = Regex("(?<!\\d)(\\d{1,2})[/.-](\\d{1,2})[/.-](\\d{4})(?!\\d)")
-    private val DAY_MONTH = Regex("(?<!\\d)(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?$MONTH,?\\s+(\\d{4})")
-    private val MONTH_DAY = Regex("\\b$MONTH\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})")
+    private val DAY_MONTH = Regex("(?<!\\d)(\\d{1,2})(?:st|nd|rd|th)?(?:\\s+day)?[\\s-]+(?:of\\s+)?$MONTH[\\s,-]*(\\d{4})(?!\\d)")
+    private val MONTH_DAY = Regex("\\b$MONTH[\\s-]+(\\d{1,2})(?:st|nd|rd|th)?[\\s,]*(\\d{4})(?!\\d)")
 
     /**
      * Every date the words state with day, month and year. A numeric date counts as either day/month or

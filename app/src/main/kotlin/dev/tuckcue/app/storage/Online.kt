@@ -177,14 +177,14 @@ interface OnlineDao {
     /** Queued retrievals that may run now; a paused import waits. */
     @Query(
         "SELECT sources.* FROM sources LEFT JOIN import_batches ON import_batches.id = sources.batchId " +
-            "WHERE pending AND nextAttemptAt <= :now AND (import_batches.state IS NULL OR import_batches.state != 'PAUSED') " +
+            "WHERE pending AND nextAttemptAt <= :now AND (import_batches.state IS NULL OR import_batches.state NOT IN ('PAUSED', 'CANCELLED')) " +
             "ORDER BY nextAttemptAt, itemId LIMIT :limit",
     )
     suspend fun dueSources(now: Long, limit: Int): List<Source>
 
     @Query(
         "SELECT min(nextAttemptAt) FROM sources LEFT JOIN import_batches ON import_batches.id = sources.batchId " +
-            "WHERE pending AND (import_batches.state IS NULL OR import_batches.state != 'PAUSED')",
+            "WHERE pending AND (import_batches.state IS NULL OR import_batches.state NOT IN ('PAUSED', 'CANCELLED'))",
     )
     suspend fun nextRetrieval(): Long?
 
@@ -193,8 +193,8 @@ interface OnlineDao {
 
     /** Pages of the links this import saved, including ones the owner later asked to refresh. */
     @Query(
-        "SELECT sources.* FROM sources JOIN import_entries e ON e.itemId = sources.itemId " +
-            "WHERE e.batchId = :batchId AND e.state = 'SAVED'",
+        "SELECT * FROM sources WHERE batchId = :batchId OR itemId IN " +
+            "(SELECT itemId FROM import_entries WHERE batchId = :batchId AND state = 'SAVED')",
     )
     suspend fun sourcesOfBatch(batchId: Long): List<Source>
 

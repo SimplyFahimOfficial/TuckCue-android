@@ -317,6 +317,69 @@ class StabilizationTest {
     }
 
     @Test
+    fun aTimeoutOrUnreadableReplyStillCountsItsTokens(): Unit = runBlocking {
+        fixture.cloud()
+        val saved = text("timed out")
+        assertNull(approve(saved))
+        transport.replies.add(HttpReply(503, ""))
+        online.run()
+        val used = repository.online.usage(Budget.day(fixture.time), "GROQ")!!
+        assertTrue(used.inputTokens > 0)
+    }
+
+    @Test
+    fun aRequestLargerThanTheDailyBudgetStopsInsteadOfWaitingForever(): Unit = runBlocking {
+        fixture.cloud()
+        fixture.settings.setBudget(ProviderId.GROQ, 10, 3_000)
+        val saved = text("too big for the budget")
+        assertNull(approve(saved))
+        online.run()
+        assertTrue(transport.bodies.isEmpty())
+        assertEquals(AiQueue.NEVER, fixture.job(saved.id)!!.nextAttemptAt)
+    }
+
+    @Test
+    fun aCancelledImportsQueuedPageIsDroppedNotSpunOn(): Unit = runBlocking {
+        fixture.settings.mode = NetworkMode.LOCAL
+        val url = "https://example.com/orphan"
+        val batch = online.imports.start("gone", online.imports.preview(url).candidates)
+        online.imports.save()
+        val id = repository.online.entries(batch).single().itemId!!
+        // As after a merge moved the request away from the item the import record names.
+        repository.online.dropEntries(id)
+        online.imports.cancel(batch)
+        kotlinx.coroutines.withTimeout(20_000) { online.run() }
+        assertFalse(fixture.source(id)!!.pending)
+        assertTrue(fixture.fetcher.requested.isEmpty())
+    }
+
+    @Test
+    fun aResultIsRemovedWithTheWordsItCameFrom(): Unit = runBlocking {
+        fixture.cloud()
+        val note = text("with a file to remove")
+        val stored = repository.attachments.write("file words".byteInputStream())
+        val file = repository.attach(note.id, stored, "a.txt", "text/plain")!!
+        repository.setAttachmentText(file.id, "file words")
+        assertNull(approve(note))
+        online.run()
+        assertNotNull(fixture.result(note.id))
+        repository.detach(file.id)
+        assertNull(fixture.result(note.id))
+        assertEquals("", fixture.item(note.id).summary)
+
+        val url = "https://example.com/noted"
+        fixture.fetcher.pages[url] = page(url, html("Noted"))
+        val link = fixture.link(url)
+        online.retriever.run()
+        repository.edit(link.id, 1) { it.copy(body = "${it.body}\n\nmy note") }
+        assertNull(ai.approve(link.id, ai.draft(link.id, includeNotes = true)!!.text, false))
+        online.run()
+        assertNotNull(fixture.result(link.id))
+        repository.edit(link.id, 2) { it.copy(body = it.body.replace("my note", "changed")) }
+        assertNull(fixture.result(link.id))
+    }
+
+    @Test
     fun deletingALinkForGoodRemovesItsImportRecord(): Unit = runBlocking {
         val url = "https://example.com/secret-bookmark"
         val batch = online.imports.start("bookmarks", online.imports.preview("Private title $url").candidates)

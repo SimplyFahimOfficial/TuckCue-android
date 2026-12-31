@@ -269,6 +269,9 @@ object UrlConnectionTransport : HttpTransport {
                             connection.doOutput = true
                             connection.setRequestProperty("Authorization", "Bearer $apiKey")
                             connection.setRequestProperty("Content-Type", "application/json")
+                            // disconnect() does nothing before a connection exists, so a request cancelled
+                            // while waiting for this thread must not be opened at all.
+                            if (!continuation.isActive) throw IOException("Cancelled before sending")
                             connection.outputStream.use { it.write(body.toByteArray()) }
                             val status = connection.responseCode
                             val stream = if (status < 400) connection.inputStream else connection.errorStream

@@ -243,6 +243,10 @@ class AiQueue(
             ),
             reviewedExcerpt = job.excerpt,
         )
+        // Larger than a whole day's budget: waiting for tomorrow would never help.
+        if (!Budget.allows(0, 0, estimate, settings.requestBudget(provider), settings.tokenBudget(provider), job.auto)) {
+            return giveUp(job, "This request is larger than the daily budget. Raise the budget or shorten the text, then retry.")
+        }
         when (decision) {
             Dispatch.BLOCKED_PRIVATE, Dispatch.NEEDS_CONSENT -> {
                 drop(job)
@@ -326,7 +330,7 @@ class AiQueue(
         val provider = ProviderId.entries.find { it.name == job.provider }
         val stale = item.deletedAt != null || item.revision != job.revision ||
             repository.effectivePrivacy(item) != job.privacy || provider == null || settings.provider != provider ||
-            settings.model(provider) != job.model || !credentials.has(provider) ||
+            settings.model(provider) != job.model || !credentials.has(provider) || settings.mode != NetworkMode.CLOUD ||
             (job.auto && settings.consent != provider)
         if (stale) return@withWriteTransaction
         online.put(
@@ -398,15 +402,21 @@ class AiQueue(
     }
 
     /**
-     * Replaces the reservation with what the provider reported. A refused call costs no tokens; one that
-     * reports nothing stays at the estimate; one that never left is not counted at all.
+     * Replaces the reservation with what the provider reported. A call the provider refused before
+     * working on it (rate limit, key, model) costs no tokens; one that may have been worked on and
+     * reports nothing, such as a timeout or an unreadable reply, stays at the estimate; one that never
+     * left is not counted at all.
      */
     private suspend fun settle(day: Long, provider: ProviderId, estimate: Long, outcome: AiOutcome) = repository.db.withWriteTransaction {
         val used = online.usage(day, provider.name) ?: Usage(day, provider.name)
+        val reported = when (outcome) {
+            is AiOutcome.Success -> outcome.usage
+            is AiOutcome.Rejected -> outcome.usage
+            else -> null
+        }?.takeIf { it.inputTokens + it.outputTokens > 0 }
         val spent = when (outcome) {
-            is AiOutcome.Success -> outcome.usage.takeIf { it.inputTokens + it.outputTokens > 0 } ?: AiUsage(estimate, 0)
-            is AiOutcome.Rejected -> outcome.usage ?: AiUsage(0, 0)
-            else -> AiUsage(0, 0)
+            is AiOutcome.Closed, is AiOutcome.RateLimited, AiOutcome.AuthFailed, is AiOutcome.ModelUnavailable -> AiUsage(0, 0)
+            else -> reported ?: AiUsage(estimate, 0)
         }
         online.put(
             used.copy(
@@ -421,7 +431,9 @@ class AiQueue(
      * Sends one synthetic sentence, never anything from the library. It spends the same quota as real
      * requests, so the same budget and cooldown apply.
      */
-    suspend fun test(): String {
+    suspend fun test(): String = running.withLock { testLocked() }
+
+    private suspend fun testLocked(): String {
         val provider = settings.provider
         if (settings.mode != NetworkMode.CLOUD) return "Choose Protected cloud to test the connection."
         val credential = credentials.get(provider) ?: return "Save your key first."
@@ -429,13 +441,14 @@ class AiQueue(
         if (settings.coolUntil(provider) > time) return "The provider asked TuckCue to wait. Try again later."
         val estimate = estimate(SYNTHETIC)
         val day = Budget.day(time)
-        val used = usage(provider)
-        if (!Budget.allows(used.requests, used.inputTokens + used.outputTokens, estimate,
-                settings.requestBudget(provider), settings.tokenBudget(provider), automatic = false)
-        ) {
-            return "$BUDGET_NOTE. Raise the daily budget or try tomorrow."
+        val allowed = repository.db.withWriteTransaction {
+            val used = usage(provider)
+            Budget.allows(
+                used.requests, used.inputTokens + used.outputTokens, estimate,
+                settings.requestBudget(provider), settings.tokenBudget(provider), automatic = false,
+            ).also { if (it) reserve(day, provider, estimate) }
         }
-        reserve(day, provider, estimate)
+        if (!allowed) return "$BUDGET_NOTE. Raise the daily budget or try tomorrow."
         val outcome = try {
             providerFor(provider, settings.model(provider), credential).extract(SYNTHETIC)
         } catch (e: CancellationException) {

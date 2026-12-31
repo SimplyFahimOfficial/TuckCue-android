@@ -39,7 +39,7 @@ TuckCue now declares `INTERNET`. Offline is the default, and nothing is requeste
 
 **Page retrieval.**
 - HTTPS only, on port 443, to DNS names. `http` links are tried as HTTPS. IP addresses, local names and names that resolve to private, loopback, link-local or carrier-grade NAT addresses are refused, on every redirect.
-- No cookies, credentials or referrer are sent. At most 5 redirects, 30 seconds, 3 MB of HTML after decompression.
+- No cookies, credentials or referrer are sent. At most 5 redirects, 30 seconds per request, 3 MB of HTML after decompression.
 - Private items, including those in private folders or collections, are never fetched.
 - Signed, secret-bearing or private-looking links (tokens, reset and confirmation pages, shared documents, meetings, chats) are not fetched unless the owner asks for that one link. This is a heuristic and can miss some.
 - A link just shared waits 30 seconds, so marking it private in the share sheet comes first. A share sheet left open longer than that can be overtaken.

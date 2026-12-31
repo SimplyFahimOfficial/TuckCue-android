@@ -168,6 +168,9 @@ class Retriever(
         val url = link(item)
         if (url == null || item.deletedAt != null) return finish(source) { it.dropped("Not fetched.") }
         if (private(item)) return finish(source) { it.dropped("Private links are not fetched.") }
+        if (source.batchId?.let { online.batch(it)?.state } == BatchState.CANCELLED) {
+            return finish(source) { it.dropped("Import cancelled before it was fetched.") }
+        }
         // Paused: left queued, untouched, for when the import resumes.
         if (!wanted(source)) return
         val outcome = try {
