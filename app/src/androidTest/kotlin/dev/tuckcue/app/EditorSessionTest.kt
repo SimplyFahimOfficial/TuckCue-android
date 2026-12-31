@@ -8,6 +8,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.tuckcue.app.storage.EditDraft
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.ui.EditorState
@@ -187,6 +188,25 @@ class EditorSessionTest {
         settle()
         assertEquals("saved $run", body(item.id))
         assertEquals("saved $run and more", draft(item.id))
+    }
+
+    @Test
+    fun textTypedWhileAFilesOnlyNoteIsCreatedIsKeptAfterLeaving() {
+        runBlocking { app.repository.library.dropDraft(EditDraft.NEW_NOTE) }
+        val model = model()
+        model.open(Route.edit(EditDraft.NEW_NOTE))
+        val session = model.edit(EditDraft.NEW_NOTE)
+        stepper.holding = true
+        model.saveNewNoteForAttachments(session, "", "first $run") {}
+        // Runs until the insert is waiting for the database.
+        stepper.step()
+        compose.waitUntil(30_000) { stepper.queued > 0 }
+        model.typed(session, "", "first $run and more")
+        model.tab(Route.HOME)
+        stepper.release()
+        settle()
+        val item = runBlocking { app.repository.items.all().single { it.body == "first $run" } }
+        assertEquals("first $run and more", draft(item.id))
     }
 
     @Test

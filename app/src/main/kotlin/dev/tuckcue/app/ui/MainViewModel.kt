@@ -706,7 +706,9 @@ class MainViewModel @JvmOverloads constructor(
         // Typed while the save was running: offered again as an unsaved edit.
         val later = session.text
         if (later != applied && target != null) {
-            app.repository.library.putDraft(target, later.first, later.second, title, body, now)
+            // The item is saved already, so a failure here must not leave the editor stuck open.
+            runCatching { app.repository.library.putDraft(target, later.first, later.second, title, body, now) }
+                .onFailure { message.value = "Saved, but the last keystrokes could not be kept." }
         }
         return true
     }
@@ -748,21 +750,26 @@ class MainViewModel @JvmOverloads constructor(
     fun saveNewNoteForAttachments(session: EditorState, title: String, body: String, then: (Long) -> Unit) {
         typed(session, title, body)
         run {
-            val next = draftWrites.withLock {
+            draftWrites.withLock {
                 if (session.closed) return@run
                 val item = insertNote(session.title, session.body)
                 app.repository.library.dropDraft(EditDraft.NEW_NOTE)
-                close(session)
-                // Anything typed while the note was being created carries over.
-                val (laterTitle, laterBody) = session.text
-                EditorState(item.id, laterTitle.ifEmpty { item.title }, laterBody, item.title, item.body)
-                    .also { sessions[item.id] = it }
-            }
-            withContext(Dispatchers.Main) {
-                if (stack.value.last() != Route.edit(EditDraft.NEW_NOTE)) return@withContext
-                editor = next
-                saved[STACK] = ArrayList(stack.value.dropLast(1) + Route.edit(next.itemId))
-                then(next.itemId)
+                // Handed over on the main thread, so no keystroke falls between the two sessions.
+                val (next, front) = withContext(Dispatchers.Main) {
+                    val (title, body) = session.text
+                    val next = EditorState(item.id, title.ifEmpty { item.title }, body, item.title, item.body)
+                    sessions[item.id] = next
+                    close(session)
+                    val front = stack.value.last() == Route.edit(EditDraft.NEW_NOTE)
+                    if (front) {
+                        editor = next
+                        saved[STACK] = ArrayList(stack.value.dropLast(1) + Route.edit(item.id))
+                    }
+                    next to front
+                }
+                // Anything typed while the note was being created, even if the owner has since left.
+                write(next)
+                if (front) withContext(Dispatchers.Main) { then(item.id) }
             }
         }
     }
