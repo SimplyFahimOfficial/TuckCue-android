@@ -3,6 +3,7 @@ package dev.tuckcue.app
 import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Item
@@ -141,7 +142,9 @@ class MainViewModelTest {
         app.ready.await()
         val saved = SavedStateHandle()
         val first = model(saved)
-        first.setDraft("half written $run")
+        // Its restore of an earlier composer text finishes first; then type on the main thread, as the UI does.
+        settle()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { first.setDraft("half written $run") }
         // What the system restores into a new process: the saved values, nothing else.
         val restored = SavedStateHandle(saved.keys().associateWith { saved.get<Any>(it) })
         val second = model(restored)

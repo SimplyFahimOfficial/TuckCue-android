@@ -41,12 +41,17 @@ class UiFlowTest {
         compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
     }
 
+    /** Waits for this item's own row: a status line alone can belong to any other note in the list. */
+    private fun waitForRow(title: String) = compose.waitUntil(30_000) {
+        compose.onAllNodes(hasText(title) and hasText("Note · local complete")).fetchSemanticsNodes().isNotEmpty()
+    }
+
     @Test
     fun undoAfterASwipeKeepsTheItem() {
         val marker = "swipe${UUID.randomUUID().toString().take(6)}"
         compose.onNodeWithText("Write a note or paste a link").performTextInput(marker)
         compose.onNodeWithText("Save note").performClick()
-        waitFor("Note · local complete")
+        waitForRow(marker)
         compose.onNode(hasText(marker) and hasText("Note · local complete")).performTouchInput { swipeLeft() }
         waitFor("Moved to trash.")
         compose.onNodeWithText("Undo").performClick()
@@ -69,8 +74,8 @@ class UiFlowTest {
         waitFor("Saved.")
         compose.onNodeWithText("Library").performClick()
         compose.onNodeWithText("Search").performTextInput(marker)
-        // The search box also holds the marker, so wait for the card's status line.
-        waitFor("Note · local complete")
+        // The search box also holds the marker, so wait for the card itself.
+        waitForRow("Pay $marker fee tomorrow")
 
         compose.onNode(hasText("Pay $marker fee tomorrow") and hasText("Note · local complete")).performClick()
         waitFor("Suggested: Pay $marker fee tomorrow")
