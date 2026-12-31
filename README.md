@@ -4,7 +4,7 @@
 
 TuckCue is a personal Android organizer for links, notes, screenshots, files and tasks. The goal is to find something again using words from its contents and turn dates or commitments into reminders you control.
 
-**Status** · 0.3.0: M1 to M4 are implemented and checked on emulators, including local extraction, search, suggested actions, repeating reminders, a calendar and an optional daily briefing. TuckCue has not run on a physical phone, and M0's phone and live-provider checks are still open. See the [M3/M4 report](docs/M3_M4_REPORT.md). Each CI run attaches a debug APK (`tuckcue-debug-apk`), signed with a key that changes between runs: export a backup before replacing one.
+**Status** · 0.4.0: M1 to M6 are implemented and checked on emulators and mock servers: local reading, search, reminders, and now optional public page retrieval, offline articles and recipes, link and bookmark import, and consented text analysis with Cloudflare Workers AI or GroqCloud. Networking is off by default. TuckCue has not run on a physical phone and has made no live provider call. See the [M5/M6 report](docs/M5_M6_REPORT.md). Each CI run attaches a debug APK (`tuckcue-debug-apk`), signed with a key that changes between runs: export a backup before replacing one.
 
 ## How it should work
 
@@ -35,7 +35,7 @@ TuckCue is designed for one person, with no social feed, collaboration, advertis
 | Setting | Planned value |
 | --- | --- |
 | Application ID and Kotlin namespace | `dev.tuckcue.app` |
-| Version | `0.3.0` |
+| Version | `0.4.0` |
 | Interface | Kotlin and Jetpack Compose |
 | Storage and search | Room and SQLite full-text search |
 | Background work | WorkManager and AlarmManager |
@@ -56,6 +56,7 @@ The scripts in `scripts/` uninstall TuckCue, clear its data, change the clock, d
 - [M0 report](docs/M0_FEASIBILITY.md) records decisions, measurements, limits and the device checklist.
 - [M1/M2 report](docs/M1_M2_REPORT.md) maps requirements to the implementation and lists what is unverified.
 - [M3/M4 report](docs/M3_M4_REPORT.md) covers extraction, search, actions and reminders.
+- [M5/M6 report](docs/M5_M6_REPORT.md) covers retrieval, import, cloud analysis and what is unverified.
 - [Release signing](docs/RELEASE_SIGNING.md) explains how to create and keep the signing key.
 - [Android architecture](docs/ARCHITECTURE.md) defines the data model and processing queue.
 - [AI providers](docs/AI_PROVIDERS.md) compares routing, quotas and costs.

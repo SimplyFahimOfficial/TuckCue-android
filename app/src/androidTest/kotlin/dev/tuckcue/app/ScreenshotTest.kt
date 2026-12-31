@@ -141,6 +141,27 @@ class ScreenshotTest {
                 dropped = 0, json = Json.encodeToString(AiExtraction.serializer(), extraction), createdAt = System.currentTimeMillis(),
             ),
         )
+        // Short, so the AI section is on screen without scrolling.
+        val meeting = repository.insert(
+            Item(
+                kind = Kind.TEXT, title = "Workshop notice", body = "Workshop on 5 January 2027. Bring a laptop. Fee ₹200.",
+                privacy = Privacy.PREVIEW, createdAt = System.currentTimeMillis(), analysisStatus = dev.tuckcue.app.storage.AnalysisStatus.LOCAL_COMPLETE,
+                analyzedRevision = 1,
+            ),
+        )
+        val summary = AiExtraction(
+            shortSummary = "A workshop on 5 January 2027 with a ₹200 fee.", category = "event", language = "en",
+            facts = listOf(
+                AiFact("task", "Bring a laptop", quote = "Bring a laptop"),
+                AiFact("amount", "Fee", "200", "INR", quote = "Fee ₹200"),
+            ),
+        )
+        repository.online.put(
+            AiResult(
+                meeting.id, 1, "GROQ", "openai/gpt-oss-20b", 2, "synthetic", auto = false, excerpt = false, truncated = false,
+                dropped = 0, json = Json.encodeToString(AiExtraction.serializer(), summary), createdAt = System.currentTimeMillis(),
+            ),
+        )
         app.online.imports.start(
             "bookmarks.html", app.online.imports.preview("https://example.org/a\nhttps://example.org/b\n$url").candidates,
         )
@@ -150,6 +171,8 @@ class ScreenshotTest {
     private fun recipeLink(): Long = runBlocking {
         app.repository.items.all().first { it.sourceUrl == "https://example.com/lemon-rice" }.id
     }
+
+    private fun workshop(): Long = runBlocking { app.repository.items.all().first { it.title == "Workshop notice" }.id }
 
     private fun capture(name: String) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -169,7 +192,7 @@ class ScreenshotTest {
             "review" to Route.TASKS, "calendar" to Route.TASKS, "note" to Route.item(note), "bill" to Route.item(bill),
             "image" to Route.item(shot), "editor" to Route.edit(note), "settings" to Route.SETTINGS,
             "link" to Route.item(recipeLink()), "reader" to Route.reader(recipeLink()), "analyse" to Route.analyse(recipeLink()),
-            "intelligence" to Route.INTELLIGENCE, "import" to Route.IMPORT,
+            "intelligence" to Route.INTELLIGENCE, "import" to Route.IMPORT, "summary" to Route.item(workshop()),
         )
         try {
             for (night in listOf("no" to "light", "yes" to "dark")) {
@@ -197,7 +220,13 @@ class ScreenshotTest {
             // The largest common text size, to check that nothing is clipped.
             shell("settings put system font_scale 1.3")
             Thread.sleep(2_000)
-            ActivityScenario.launch(MainActivity::class.java).use { capture("home-dark-large-text") }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                capture("home-dark-large-text")
+                scenario.onActivity {
+                    androidx.lifecycle.ViewModelProvider(it)[MainViewModel::class.java].open(Route.item(workshop()))
+                }
+                capture("summary-dark-large-text")
+            }
         } finally {
             runBlocking { app.online.setMode(NetworkMode.OFFLINE) }
             shell("settings put system font_scale 1.0")

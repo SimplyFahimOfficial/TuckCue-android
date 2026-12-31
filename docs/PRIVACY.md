@@ -31,6 +31,33 @@
 - Turning app lock on replaces the text of reminders already on screen. The daily briefing only ever shows counts.
 - "Add to calendar" passes a title and time to the calendar app you choose, which shows them before saving.
 
+## What 0.4.0 enforces
+
+TuckCue now declares `INTERNET`. Offline is the default, and nothing is requested until the owner picks another mode.
+
+**Modes.** Offline: no request. Local analysis: public pages of saved links only. Protected cloud: also approved text to the one chosen provider. Every request passes one policy check first; redirects, preview pictures and AI calls are checked again. Changing to Offline cancels requests in flight. Wi-Fi only can be required.
+
+**Page retrieval.**
+- HTTPS only, on port 443, to DNS names. `http` links are tried as HTTPS. IP addresses, local names and names that resolve to private, loopback, link-local or carrier-grade NAT addresses are refused, on every redirect.
+- No cookies, credentials or referrer are sent. At most 5 redirects, 30 seconds, 3 MB of HTML after decompression.
+- Private items, including those in private folders or collections, are never fetched.
+- Signed, secret-bearing or private-looking links (tokens, reset and confirmation pages, shared documents, meetings, chats) are not fetched unless the owner asks for that one link. This is a heuristic and can miss some.
+- A link just shared waits 30 seconds, so marking it private in the share sheet comes first. A share sheet left open longer than that can be overtaken.
+
+**AI requests.** A request exists only in two ways:
+1. The owner reads the exact outgoing text on the review screen and sends it. For a private item this is a separate excerpt: redacted, without title, links or file names, and sent only after ticking that every line was read. The item stays private.
+2. Automatic analysis, off by default. It needs consent naming the provider and applies only to links saved afterwards, marked public, with a retrieved page in an approved category. It sends the public page's text, never the owner's notes. Pages with detected card, account, ID, one-time-code, key or coordinate patterns are skipped; emails and phone numbers are removed. It waits 60 seconds after saving. Imports and restored items are never sent this way.
+
+Privacy, content revision, consent, provider, model, budget and network are checked immediately before sending and again before a reply is kept. A change cancels the request or discards the reply. Text already sent cannot be recalled.
+
+**Redaction** finds common patterns. It misses names, addresses written in prose, unusual formats and anything identifying by context.
+
+**Keys** are encrypted with their own Android Keystore key in a directory excluded from backup. They are not in the database, preferences, logs, backups or exports. A compromised or rooted phone, or TuckCue's running process, can still use them.
+
+**Cloud processing is not end-to-end encryption.** The connection is encrypted; the provider reads what is sent in order to answer it. See [AI providers](AI_PROVIDERS.md) for retention.
+
+**Backups** include retrieved text and AI results, never keys, queued requests or import records. Restoring queues nothing.
+
 ## What M0 enforced
 
 The M0 build declares no `INTERNET` permission, so it cannot send anything. Database, attachments and backups are encrypted as described in the [M0 report](M0_FEASIBILITY.md#5-database-and-encryption-results), which also lists what is not yet done: biometric app lock, strict locked mode and the optional readable export.

@@ -1,6 +1,6 @@
 # TuckCue roadmap
 
-**Current stage** · M1 to M4 implemented, M0 still open. None of M1 to M4 has run on a phone. Details are in the [M0 report](M0_FEASIBILITY.md), the [M1/M2 report](M1_M2_REPORT.md) and the [M3/M4 report](M3_M4_REPORT.md).
+**Current stage** · M1 to M6 implemented, M0 still open. None of M1 to M6 has run on a phone, and no live provider call has been made. Details are in the [M0 report](M0_FEASIBILITY.md), the [M1/M2 report](M1_M2_REPORT.md), the [M3/M4 report](M3_M4_REPORT.md) and the [M5/M6 report](M5_M6_REPORT.md).
 
 | Milestone | State |
 |---|---|
@@ -9,6 +9,8 @@
 | M2 | Implemented, emulator-checked. Real shares, pickers and a full phone disk are pending |
 | M3 | Implemented, emulator-checked. OCR on real screenshots is pending |
 | M4 | Implemented, emulator-checked. Alerts on a phone are pending |
+| M5 | Implemented, checked with mock servers and emulators. Real websites, YouTube and social links on a phone are pending |
+| M6 | Implemented, checked with mocked providers. Live Cloudflare and Groq calls are pending |
 
 | M0 exit check | State |
 |---|---|
@@ -77,4 +79,4 @@ Keep a signed personal APK, release notes, schema version and backup instruction
 - [Groq data controls](https://console.groq.com/docs/your-data), [published limits](https://console.groq.com/docs/rate-limits), [account limits](https://console.groq.com/settings/limits) and [vision](https://console.groq.com/docs/vision). Recheck before activation and model changes.
 - [Tesseract language files](https://github.com/tesseract-ocr/tessdata_fast), [YouTube caption permissions](https://developers.google.com/youtube/v3/docs/captions/download), [TMDB attribution](https://developer.themoviedb.org/docs/faq) and [OpenStreetMap tile policy](https://operations.osmfoundation.org/policies/tiles/). Use offline map data whose licence and distribution terms permit the intended use.
 
-The plan assumes one Android owner, no continuous cloud backup and no paid account. Real account quotas, phone benchmarks, notification delivery on a phone, recognition quality on real images and individual source coverage still require testing. CI builds a debug APK; no provider has been configured.
+The plan assumes one Android owner, no continuous cloud backup and no paid account. Real account quotas, phone benchmarks, notification delivery on a phone, recognition quality on real images and individual source coverage still require testing. CI builds a debug APK and no signed release, because no signing secrets exist; no provider has been configured.

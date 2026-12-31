@@ -1,6 +1,6 @@
 # Working on TuckCue
 
-Read [the roadmap](docs/ROADMAP.md) and the relevant sections of [the product plan](docs/MASTER_PLAN.md) before changing a feature. [docs/M0_FEASIBILITY.md](docs/M0_FEASIBILITY.md) records the technical decisions and open checks; [docs/M1_M2_REPORT.md](docs/M1_M2_REPORT.md) records what M1 and M2 added and [docs/M3_M4_REPORT.md](docs/M3_M4_REPORT.md) what M3 and M4 added. Start with the requested milestone and preserve unrelated work.
+Read [the roadmap](docs/ROADMAP.md) and the relevant sections of [the product plan](docs/MASTER_PLAN.md) before changing a feature. [docs/M0_FEASIBILITY.md](docs/M0_FEASIBILITY.md) records the technical decisions and open checks; [docs/M1_M2_REPORT.md](docs/M1_M2_REPORT.md) records what M1 and M2 added and [docs/M3_M4_REPORT.md](docs/M3_M4_REPORT.md) what M3 and M4 added and [docs/M5_M6_REPORT.md](docs/M5_M6_REPORT.md) what M5 and M6 added. Start with the requested milestone and preserve unrelated work.
 
 ## Product decisions
 
@@ -9,6 +9,7 @@ Read [the roadmap](docs/ROADMAP.md) and the relevant sections of [the product pl
 - Save the original before analysis. Search and confirmed reminders must work offline.
 - Respect user edits, item revisions and deletion. Confirm suggested actions before scheduling.
 - Follow [privacy](docs/PRIVACY.md) and [provider](docs/AI_PROVIDERS.md) policies. Never silently switch providers or enable paid usage.
+- Only `network/SourceClient.kt` and the provider transport may open connections, behind `network/NetworkPolicy.kt`; `scripts/check-network-policy.sh` enforces it.
 
 ## Public repository
 
