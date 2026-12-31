@@ -15,6 +15,7 @@ import dev.tuckcue.app.storage.Backup
 import dev.tuckcue.app.storage.EncryptedDatabase
 import dev.tuckcue.app.storage.Repository
 import dev.tuckcue.app.storage.Vault
+import dev.tuckcue.app.tasks.Briefing
 import dev.tuckcue.app.tasks.ReminderScheduler
 import dev.tuckcue.app.ui.SharedGrants
 import kotlinx.coroutines.CompletableDeferred
@@ -58,6 +59,12 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         lock = AppLock(this)
+        lock.onEnabled = {
+            scope.launch {
+                ready.await()
+                reminders.redactPosted()
+            }
+        }
         val processStart = System.currentTimeMillis()
         scope.launch(Dispatchers.IO) {
             // First, so it runs even when the library cannot be opened.
@@ -82,8 +89,11 @@ class App : Application() {
             try {
                 importer.failInterrupted(processStart)
                 repository.attachments.deleteLeftovers(repository.items.attachmentNames().toSet(), processStart)
-                repository.items.needingAnalysis().forEach { AnalysisWorker.enqueue(this@App, it) }
+                if (repository.items.needingAnalysis().isNotEmpty()) AnalysisWorker.enqueuePending(this@App)
+                repository.repairIndexIfDamaged()
                 reminders.reconcile()
+                if (lock.enabled) reminders.redactPosted()
+                Briefing.schedule(this@App)
                 reminders.purgeTrash(repository, processStart - TRASH_DAYS * 86_400_000L)
             } catch (e: Exception) {
                 // Recovery runs again next launch; a failure here must not crash the app.

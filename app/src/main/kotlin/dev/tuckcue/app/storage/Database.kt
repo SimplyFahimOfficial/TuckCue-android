@@ -1,6 +1,9 @@
 package dev.tuckcue.app.storage
 
 import androidx.room3.AutoMigration
+import androidx.room3.migration.AutoMigrationSpec
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.execSQL
 import androidx.room3.ColumnInfo
 import androidx.room3.Dao
 import androidx.room3.Database
@@ -31,10 +34,10 @@ enum class Privacy { PRIVATE, PREVIEW, PUBLIC }
 @Serializable
 @Entity(tableName = "items", indices = [Index("uuid", unique = true), Index("sha256"), Index("createdAt"), Index("folderId")])
 data class Item(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @PrimaryKey(autoGenerate = true) override val id: Long = 0,
     val uuid: String = UUID.randomUUID().toString(),
-    val kind: Kind,
-    val title: String,
+    override val kind: Kind,
+    override val title: String,
     val titleEdited: Boolean = false,
     /** Original user or shared text. Analysis never writes this column. */
     val body: String = "",
@@ -50,9 +53,9 @@ data class Item(
     /** AI output, kept apart from source text so it is never analysed again. */
     val summary: String = "",
     val tags: String = "",
-    val captureStatus: CaptureStatus = CaptureStatus.SAVED,
-    val analysisStatus: AnalysisStatus = AnalysisStatus.PENDING,
-    val analysisNote: String = "",
+    override val captureStatus: CaptureStatus = CaptureStatus.SAVED,
+    override val analysisStatus: AnalysisStatus = AnalysisStatus.PENDING,
+    override val analysisNote: String = "",
     val privacy: Privacy = defaultPrivacy(kind),
     val revision: Int = 1,
     val analyzedRevision: Int = 0,
@@ -64,10 +67,34 @@ data class Item(
     /** Set while the item is in the trash. */
     val deletedAt: Long? = null,
     /** Tasks only. */
-    val completedAt: Long? = null,
+    override val completedAt: Long? = null,
     /** Tasks only: the due date as an epoch day. A due date never schedules anything by itself. */
-    val dueDay: Long? = null,
-)
+    override val dueDay: Long? = null,
+    @ColumnInfo(defaultValue = "0") val favorite: Boolean = false,
+    /** Set while the item is archived: kept, but out of the everyday lists and searches. */
+    val archivedAt: Long? = null,
+    /** The owner's tags, space separated with a space at each end; see [Tags]. */
+    @ColumnInfo(defaultValue = "") val userTags: String = "",
+    /** 0 means never read by this version, -1 means read the file again. */
+    @ColumnInfo(defaultValue = "0") val extractorVersion: Int = 0,
+    /** Tasks only. */
+    @ColumnInfo(defaultValue = "NONE") val recurrence: Recurrence = Recurrence.NONE,
+    /** Tasks only: the first due day of a repeating task, so month ends do not drift. */
+    val repeatFrom: Long? = null,
+    /** Tasks only: 1 is high priority. */
+    @ColumnInfo(defaultValue = "0") val priority: Int = 0,
+    /** Tasks only: the uuid of the item this task was made from. */
+    val sourceUuid: String? = null,
+) : Listed
+
+object Tags {
+    fun list(stored: String) = stored.split(' ').filter { it.isNotEmpty() }
+
+    fun store(tags: Iterable<String>): String = tags
+        .map { it.trim().trimStart('#').lowercase().replace(Regex("\\s+"), "-").take(40) }
+        .filter { it.isNotEmpty() }.distinct().take(30)
+        .let { if (it.isEmpty()) "" else it.joinToString(" ", " ", " ") }
+}
 
 @Serializable
 @Entity(tableName = "folders", indices = [Index("uuid", unique = true)])
@@ -117,8 +144,12 @@ data class Attachment(
     val mime: String? = null,
     val sizeBytes: Long,
     val sha256: String,
-    /** Null until reading has been attempted. */
+    /** Null until something was read. */
     val extractedText: String? = null,
+    @ColumnInfo(defaultValue = "PENDING") val status: AnalysisStatus = AnalysisStatus.PENDING,
+    @ColumnInfo(defaultValue = "") val note: String = "",
+    /** Reads started and not finished, so a file that crashes a parser is not retried forever. */
+    @ColumnInfo(defaultValue = "0") val attempts: Int = 0,
 )
 
 /** Editor text not yet applied to its item, with the text the edit started from. */
@@ -137,12 +168,54 @@ data class EditDraft(
     }
 }
 
+/** What a list row or status line needs, so lists never load an item's full text. */
+interface Listed {
+    val id: Long
+    val kind: Kind
+    val title: String
+    val captureStatus: CaptureStatus
+    val analysisStatus: AnalysisStatus
+    val analysisNote: String
+    val completedAt: Long?
+    val dueDay: Long?
+}
+
+data class ListEntry(
+    override val id: Long,
+    override val kind: Kind,
+    override val title: String,
+    override val captureStatus: CaptureStatus,
+    override val analysisStatus: AnalysisStatus,
+    override val analysisNote: String,
+    val createdAt: Long,
+    override val completedAt: Long?,
+    override val dueDay: Long?,
+    val favorite: Boolean,
+    val priority: Int,
+    val recurrence: Recurrence,
+    /** The start of a task's text, for checklist progress; empty for other kinds. */
+    val preview: String,
+) : Listed
+
+private const val ENTRY = "items.id, items.kind, items.title, captureStatus, analysisStatus, analysisNote, createdAt, completedAt, " +
+    "dueDay, favorite, priority, recurrence, CASE WHEN items.kind = 'TASK' THEN substr(body, 1, 4000) ELSE '' END AS preview"
+
 fun defaultPrivacy(kind: Kind) =
     if (kind == Kind.NOTE || kind == Kind.TASK || kind == Kind.TEXT) Privacy.PRIVATE else Privacy.PREVIEW
 
-enum class FactType { DATE, AMOUNT }
+enum class FactType { DATE, AMOUNT, TIME, EMAIL, PHONE, ADDRESS, ACTION }
 
-/** Structured values for date and amount filtering. DATE is an epoch day, AMOUNT is in minor units. */
+/** FOUND rows are rebuilt from the text at will; the others record what the owner decided. */
+enum class FactState { FOUND, CORRECTED, DISMISSED, ACCEPTED }
+
+/** A suggestion with no day. */
+const val NO_DAY = Long.MIN_VALUE
+
+/**
+ * Something read from an item, with the words it came from. DATE is an epoch day, AMOUNT is in minor
+ * units, TIME is minutes after midnight, ACTION is the suggested due day or [NO_DAY].
+ */
+@Serializable
 @Entity(
     tableName = "facts",
     foreignKeys = [ForeignKey(Item::class, ["id"], ["itemId"], onDelete = ForeignKey.CASCADE)],
@@ -154,10 +227,34 @@ data class Fact(
     val type: FactType,
     val value: Long,
     val currency: String? = null,
+    /** The sentence or line it was read from. */
     val quote: String,
+    /** What was matched: the date wording, the address, the suggested task. */
+    @ColumnInfo(defaultValue = "") val text: String = "",
+    /** A suggested time of day. */
+    val minutes: Int? = null,
+    /** Uncertain: hard-to-read OCR, an ambiguous or assumed date, a guessed address. */
+    @ColumnInfo(defaultValue = "0") val low: Boolean = false,
+    @ColumnInfo(defaultValue = "FOUND") val state: FactState = FactState.FOUND,
+    /** Identity across re-reading, so a decision is not asked for twice. */
+    @ColumnInfo(defaultValue = "") val key: String = "",
 )
 
-enum class Recurrence { NONE, DAILY, WEEKLY, MONTHLY }
+data class Suggestion(
+    val id: Long,
+    val itemId: Long,
+    val value: Long,
+    val minutes: Int?,
+    val text: String,
+    val quote: String,
+    val low: Boolean,
+    val sourceTitle: String,
+)
+
+/** A live alert for the calendar. */
+data class UpcomingAlert(val id: Long, val itemId: Long, val text: String, val at: Long)
+
+enum class Recurrence { NONE, DAILY, WEEKDAYS, WEEKLY, MONTHLY, YEARLY }
 
 enum class ReminderState { SCHEDULED, FIRED, DONE, CANCELLED }
 
@@ -177,6 +274,8 @@ data class Reminder(
     /** Null means the reminder follows the phone's current zone. */
     val zone: String? = null,
     val recurrence: Recurrence = Recurrence.NONE,
+    /** Every this many days, weeks, months or years. */
+    @ColumnInfo(defaultValue = "1") val interval: Int = 1,
     val occurrence: Int = 0,
     val nextAt: Long,
     /** Set by Snooze; fires instead of the regular time without moving the series. */
@@ -212,8 +311,8 @@ interface ItemDao {
     @Query("SELECT * FROM items WHERE id = :id")
     fun observe(id: Long): Flow<Item?>
 
-    @Query("SELECT * FROM items WHERE deletedAt IS NULL ORDER BY createdAt DESC, id DESC LIMIT 200")
-    fun observeRecent(): Flow<List<Item>>
+    @Query("SELECT $ENTRY FROM items WHERE deletedAt IS NULL AND archivedAt IS NULL ORDER BY createdAt DESC, id DESC LIMIT :limit")
+    fun observePage(limit: Int): Flow<List<ListEntry>>
 
     /** Everything worth keeping, including failed captures: their notes and reminders are real. */
     @Query("SELECT id FROM items WHERE captureStatus != 'COPYING' ORDER BY id")
@@ -254,18 +353,22 @@ interface ItemDao {
     @Query(
         "SELECT id FROM items WHERE captureStatus = 'SAVED' AND (analyzedRevision < revision OR analysisStatus = 'RUNNING' " +
             "OR (analysisStatus = 'QUEUED' AND aiRevision < revision) " +
-            "OR id IN (SELECT itemId FROM attachments WHERE extractedText IS NULL))",
+            "OR extractorVersion < 1 OR id IN (SELECT itemId FROM attachments WHERE status IN ('PENDING', 'RUNNING')))",
     )
     suspend fun needingAnalysis(): List<Long>
 
     @Query("DELETE FROM items WHERE id = :id")
     suspend fun delete(id: Long)
 
-    @Query("SELECT * FROM items WHERE kind = 'TASK' AND captureStatus = 'SAVED' AND deletedAt IS NULL ORDER BY completedAt DESC, dueDay IS NULL, dueDay, createdAt DESC")
-    fun observeTasks(): Flow<List<Item>>
+    /** Open tasks first, so the limit only ever cuts off old completed ones. */
+    @Query(
+        "SELECT $ENTRY FROM items WHERE kind = 'TASK' AND captureStatus = 'SAVED' AND deletedAt IS NULL AND archivedAt IS NULL " +
+            "ORDER BY completedAt IS NOT NULL, completedAt DESC, dueDay IS NULL, dueDay, priority DESC, createdAt DESC LIMIT :limit",
+    )
+    fun observeTasks(limit: Int): Flow<List<ListEntry>>
 
-    @Query("SELECT * FROM items WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
-    fun observeTrash(): Flow<List<Item>>
+    @Query("SELECT $ENTRY FROM items WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
+    fun observeTrash(): Flow<List<ListEntry>>
 
     @Query("SELECT id FROM items WHERE deletedAt IS NOT NULL AND deletedAt < :before")
     suspend fun trashedBefore(before: Long): List<Long>
@@ -274,11 +377,36 @@ interface ItemDao {
     @Query("SELECT count(*) > 0 FROM items WHERE id = :id AND (deletedAt IS NOT NULL OR completedAt IS NOT NULL)")
     suspend fun isQuiet(id: Long): Boolean
 
-    @Query("SELECT * FROM items WHERE folderId = :folderId AND deletedAt IS NULL ORDER BY createdAt DESC")
-    fun observeInFolder(folderId: Long): Flow<List<Item>>
+    @Query("SELECT $ENTRY FROM items WHERE folderId = :folderId AND deletedAt IS NULL AND archivedAt IS NULL ORDER BY createdAt DESC LIMIT :limit")
+    fun observeInFolder(folderId: Long, limit: Int): Flow<List<ListEntry>>
 
-    @Query("SELECT items.* FROM items JOIN memberships ON memberships.itemId = items.id WHERE collectionId = :collectionId AND deletedAt IS NULL ORDER BY createdAt DESC")
-    fun observeInCollection(collectionId: Long): Flow<List<Item>>
+    @Query(
+        "SELECT $ENTRY FROM items JOIN memberships ON memberships.itemId = items.id " +
+            "WHERE collectionId = :collectionId AND deletedAt IS NULL AND archivedAt IS NULL ORDER BY createdAt DESC LIMIT :limit",
+    )
+    fun observeInCollection(collectionId: Long, limit: Int): Flow<List<ListEntry>>
+
+    @Query("UPDATE items SET sourceUuid = :to WHERE sourceUuid = :from")
+    suspend fun repointSource(from: String, to: String)
+
+    @Query("SELECT id FROM items WHERE id > :after ORDER BY id LIMIT 200")
+    suspend fun idsAfter(after: Long): List<Long>
+
+    /** Every item has exactly one search row; anything else means the index needs rebuilding. */
+    @Query(
+        "SELECT (SELECT count(*) FROM items WHERE id NOT IN (SELECT rowid FROM search_doc)) + " +
+            "(SELECT count(*) FROM search_doc WHERE rowid NOT IN (SELECT id FROM items))",
+    )
+    suspend fun indexDamage(): Int
+
+    /** Ids of saved items holding the same file, text or link; one comma separated row per group. */
+    @Query(
+        "SELECT group_concat(id) FROM items WHERE captureStatus = 'SAVED' AND deletedAt IS NULL AND sha256 IS NOT NULL " +
+            "GROUP BY sha256 HAVING count(*) > 1 UNION " +
+            "SELECT group_concat(id) FROM items WHERE captureStatus = 'SAVED' AND deletedAt IS NULL AND attachment IS NULL " +
+            "AND body != '' AND completedAt IS NULL GROUP BY kind, body, dueDay, recurrence HAVING count(*) > 1",
+    )
+    suspend fun duplicateGroups(): List<String>
 
     @Query("UPDATE items SET folderId = :to WHERE folderId = :from")
     suspend fun refile(from: Long, to: Long?)
@@ -291,8 +419,29 @@ interface ItemDao {
     @Query("DELETE FROM facts WHERE itemId = :itemId")
     suspend fun clearFacts(itemId: Long)
 
-    @Query("SELECT * FROM facts WHERE itemId = :itemId")
+    @Query("SELECT * FROM facts WHERE itemId = :itemId ORDER BY id")
     suspend fun facts(itemId: Long): List<Fact>
+
+    @Query("SELECT * FROM facts WHERE itemId = :itemId ORDER BY type, id")
+    fun observeFacts(itemId: Long): Flow<List<Fact>>
+
+    @Query("SELECT * FROM facts WHERE id = :id")
+    suspend fun fact(id: Long): Fact?
+
+    @Update suspend fun update(fact: Fact)
+
+    /** What the owner decided, which a backup must keep. */
+    @Query("SELECT * FROM facts WHERE itemId = :itemId AND state != 'FOUND' ORDER BY id")
+    suspend fun decisions(itemId: Long): List<Fact>
+
+    /** Open suggestions, dated ones first. A task is already a task, so it suggests nothing. */
+    @Query(
+        "SELECT facts.id, itemId, value, minutes, text, quote, low, items.title AS sourceTitle FROM facts " +
+            "JOIN items ON items.id = facts.itemId WHERE type = 'ACTION' AND state = 'FOUND' AND deletedAt IS NULL " +
+            "AND archivedAt IS NULL AND items.kind != 'TASK' " +
+            "ORDER BY value = -9223372036854775808, value, createdAt DESC LIMIT :limit",
+    )
+    fun observeSuggestions(limit: Int): Flow<List<Suggestion>>
 
     @Query("INSERT OR REPLACE INTO search_doc(rowid, content) VALUES (:id, :content)")
     suspend fun index(id: Long, content: String)
@@ -306,6 +455,13 @@ interface ItemDao {
 
 @Dao
 interface ReminderDao {
+    /** Emits whenever anything a search reads has changed, not only the item rows. */
+    @Query(
+        "SELECT (SELECT count(*) FROM items) + (SELECT count(*) FROM facts) + " +
+            "(SELECT count(*) FROM attachments) + (SELECT count(*) FROM memberships)",
+    )
+    fun observeSearchable(): Flow<Long>
+
     @Insert suspend fun insert(reminder: Reminder): Long
 
     /** Schedule columns only: an import merge may move the reminder to another item meanwhile. */
@@ -335,6 +491,13 @@ interface ReminderDao {
 
     @Query("SELECT * FROM reminders ORDER BY id")
     suspend fun all(): List<Reminder>
+
+    @Query(
+        "SELECT reminders.id, itemId, text, COALESCE(snoozedUntil, nextAt) AS at FROM reminders " +
+            "JOIN items ON items.id = reminders.itemId WHERE state = 'SCHEDULED' AND deletedAt IS NULL AND completedAt IS NULL " +
+            "ORDER BY at",
+    )
+    fun observeUpcoming(): Flow<List<UpcomingAlert>>
 }
 
 /** Folders, collections, added files and drafts. */
@@ -428,11 +591,23 @@ interface LibraryDao {
         Item::class, Fact::class, Reminder::class, SearchDoc::class,
         Folder::class, ItemCollection::class, Membership::class, Attachment::class, EditDraft::class,
     ],
-    version = 3,
-    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3)],
+    version = 4,
+    autoMigrations = [
+        AutoMigration(from = 1, to = 2),
+        AutoMigration(from = 2, to = 3),
+        AutoMigration(from = 3, to = 4, spec = ReadAttachments::class),
+    ],
 )
 abstract class TuckCueDatabase : RoomDatabase() {
     abstract fun items(): ItemDao
     abstract fun reminders(): ReminderDao
     abstract fun library(): LibraryDao
+}
+
+/** Version 3 stored "" both for "nothing found" and "stopped while reading": read those once more. */
+class ReadAttachments : AutoMigrationSpec {
+    override suspend fun onPostMigrate(connection: SQLiteConnection) {
+        connection.execSQL("UPDATE attachments SET status = 'LOCAL_COMPLETE' WHERE extractedText != ''")
+        connection.execSQL("UPDATE attachments SET extractedText = NULL WHERE extractedText = ''")
+    }
 }

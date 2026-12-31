@@ -2,7 +2,7 @@ package dev.tuckcue.app.ui
 
 import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.storage.CaptureStatus
-import dev.tuckcue.app.storage.Item
+import dev.tuckcue.app.storage.Listed
 import dev.tuckcue.app.storage.Kind
 import java.time.Instant
 import java.time.ZoneId
@@ -13,7 +13,7 @@ private val dateTime = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM,
 
 fun format(millis: Long) = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(dateTime)
 
-fun statusLine(item: Item): String {
+fun statusLine(item: Listed): String {
     val kind = item.kind.name.lowercase().replaceFirstChar { it.uppercase() }
     val state = when {
         item.captureStatus == CaptureStatus.COPYING -> "copying…"

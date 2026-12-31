@@ -1,5 +1,6 @@
 package dev.tuckcue.app.extract
 
+import dev.tuckcue.app.storage.FactType
 import java.math.BigDecimal
 import java.text.Normalizer
 import java.time.DateTimeException
@@ -8,14 +9,24 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.temporal.TemporalAdjusters
 
-data class DateHit(val date: LocalDate?, val dateText: String, val note: String? = null)
+data class DateHit(val date: LocalDate?, val dateText: String, val note: String? = null, val quote: String = "")
 
-data class AmountHit(val minor: Long, val currency: String, val quote: String)
+data class AmountHit(val minor: Long, val currency: String, val quote: String, val text: String = "")
+
+data class TimeHit(val time: LocalTime, val text: String, val quote: String)
+
+data class ContactHit(val type: FactType, val text: String, val quote: String)
 
 /** A suggestion only. Nothing is scheduled until the owner confirms it. */
 data class ActionHit(val text: String, val due: DateHit?, val time: LocalTime?)
 
-data class LocalAnalysis(val dates: List<DateHit>, val amounts: List<AmountHit>, val actions: List<ActionHit>)
+data class LocalAnalysis(
+    val dates: List<DateHit>,
+    val amounts: List<AmountHit>,
+    val actions: List<ActionHit>,
+    val times: List<TimeHit> = emptyList(),
+    val contacts: List<ContactHit> = emptyList(),
+)
 
 /** Rule-based date, amount and action detection. No network, no model. */
 object LocalAnalyzer {
@@ -40,16 +51,48 @@ object LocalAnalyzer {
         val dates = mutableListOf<DateHit>()
         val amounts = mutableListOf<AmountHit>()
         val actions = mutableListOf<ActionHit>()
+        val times = mutableListOf<TimeHit>()
         for (sentence in sentences(text)) {
             val clean = normalize(sentence)
             val found = dates(clean, reference)
-            dates += found
+            dates += found.map { it.copy(quote = sentence.trim().take(200)) }
+            times += TIME.findAll(clean).mapNotNull { m -> time(m)?.let { TimeHit(it, m.value, sentence.trim().take(200)) } }
             amounts += amounts(clean, sentence)
             if (ACTION.containsMatchIn(clean) && !SETTLED.containsMatchIn(clean)) {
                 actions += ActionHit(sentence.trim().trimEnd('.', '!', '।').take(200), found.firstOrNull(), time(clean))
             }
         }
-        return LocalAnalysis(dates, amounts, actions)
+        return LocalAnalysis(dates, amounts, actions, times, contacts(text))
+    }
+
+    private val EMAIL = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}")
+    private val PHONE = Regex("(?<![\\w+.,/-])\\+?\\d[\\d ()-]{7,17}\\d(?![\\w/-]|[.,]\\d)")
+    /** A six-digit postcode straight after a place name that follows a comma, as in ", Kolkata 700016". */
+    private val PLACE_PIN = Regex("(?i),\\s*(?!pin\\b|code\\b|ref\\b)\\p{L}[\\p{L}\\p{M} .]+[ -]+[1-9]\\d{2} ?\\d{3}(?!\\d)")
+    private val STREET = Regex(
+        "(?i)\\b(road|rd\\.|street|st\\.|lane|nagar|sector|floor|flat|block|avenue|apartment|marg|colony)\\b|रोड|गली|नगर|মার্গ|রোড|সরণি",
+    )
+
+    /** Deliberately narrow: a missed number is better than an order id offered as a phone number. */
+    private fun contacts(text: String): List<ContactHit> = text.lines().flatMap { line ->
+        val clean = normalize(line)
+        val quote = line.trim().take(200)
+        val hits = EMAIL.findAll(clean).map { ContactHit(FactType.EMAIL, it.value, quote) }.toMutableList()
+        for (m in PHONE.findAll(clean)) {
+            val digits = m.value.filter(Char::isDigit)
+            val plausible = when {
+                m.value.startsWith("+") -> digits.length in 10..13
+                digits.length == 10 -> digits[0] in '6'..'9'
+                else -> digits.length == 11 && digits[0] == '0'
+            }
+            if (plausible) hits += ContactHit(FactType.PHONE, m.value, quote)
+        }
+        // A postcode with a comma-separated place, or a numbered street.
+        val pin = PLACE_PIN.containsMatchIn(clean)
+        if (line.length in 10..200 && (pin || STREET.containsMatchIn(clean) && ',' in line && clean.any(Char::isDigit))) {
+            hits += ContactHit(FactType.ADDRESS, quote, quote)
+        }
+        hits
     }
 
     // A period after these does not end a sentence: "Jan. 5", "Rs. 500".
@@ -59,8 +102,9 @@ object LocalAnalyzer {
         text.split(Regex("(?i)(?<!\\b(?:$ABBREVIATIONS)\\.)(?<=[.!?।॥])\\s+|\\n+")).filter { it.isNotBlank() }
 
     private val ACTION = Regex(
-        "(?i)\\b(buy|pay|submit|register|call|email|send|book|renew|finish|complete|attend|return|collect|bring|apply|order|due|deadline)\\b" +
-            "|खरीद|जमा|भेज|কিন|জমা|পাঠা",
+        "(?i)\\b(buy|pay|submit|register|call|email|send|book|renew|finish|complete|attend|return|collect|bring|apply|order|due|deadline|" +
+            "expires?|expiry|last date|rsvp)\\b" +
+            "|खरीद|जमा|भेज|अंतिम तिथि|কিন|জমা|পাঠা|শেষ তারিখ",
     )
     private val SETTLED = Regex("(?i)\\b(already|paid|submitted|completed|done|cancelled)\\b")
 
@@ -145,8 +189,9 @@ object LocalAnalyzer {
 
     private val TIME = Regex("(?i)\\b(\\d{1,2})(?::(\\d{2}))?\\s?([ap])\\.?m\\b|\\b([01]?\\d|2[0-3]):([0-5]\\d)\\b")
 
-    private fun time(sentence: String): LocalTime? {
-        val m = TIME.find(sentence) ?: return null
+    private fun time(sentence: String): LocalTime? = TIME.findAll(sentence).firstNotNullOfOrNull { time(it) }
+
+    private fun time(m: MatchResult): LocalTime? {
         val (h12, min, half, h24, min24) = m.destructured
         if (h24.isNotEmpty()) return LocalTime.of(h24.toInt(), min24.toInt())
         val hour = h12.toInt()
@@ -187,6 +232,6 @@ object LocalAnalyzer {
             else -> "INR"
         }
         val minor = BigDecimal(number).multiply(BigDecimal.valueOf(scale)).movePointRight(2)
-        if (minor > BigDecimal.valueOf(Long.MAX_VALUE)) null else AmountHit(minor.toLong(), currency, original.trim().take(200))
+        if (minor > BigDecimal.valueOf(Long.MAX_VALUE)) null else AmountHit(minor.toLong(), currency, original.trim().take(200), m.value)
     }.toList()
 }

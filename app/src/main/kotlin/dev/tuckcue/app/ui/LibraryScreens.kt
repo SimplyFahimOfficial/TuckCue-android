@@ -1,5 +1,7 @@
 package dev.tuckcue.app.ui
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -26,9 +28,20 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tuckcue.app.App
 import dev.tuckcue.app.R
 import dev.tuckcue.app.storage.Folder
-import dev.tuckcue.app.storage.Item
+import dev.tuckcue.app.storage.Listed
+import java.time.LocalDate
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.AssistChip
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.platform.LocalContext
 
 private val typeFilters = listOf("Notes" to "type:note", "Tasks" to "type:task", "Links" to "type:url", "Images" to "type:image", "PDFs" to "type:pdf", "Files" to "type:file")
+
+/** Adds or removes a filter word, replacing any other with the same [prefix]. */
+private fun filtered(query: String, prefix: String, token: String?): String =
+    (query.split(' ').filter { it.isNotBlank() && !it.startsWith(prefix) } + listOfNotNull(token)).joinToString(" ")
 
 @Composable
 fun LibraryScreen(viewModel: MainViewModel) {
@@ -37,31 +50,45 @@ fun LibraryScreen(viewModel: MainViewModel) {
     val folders by viewModel.folders.collectAsStateWithLifecycle()
     val collections by viewModel.collections.collectAsStateWithLifecycle()
     var creating by rememberSaveable { mutableStateOf<String?>(null) }
+    // A new search hides rows, and an action must never reach items that are not on screen.
+    var selection by rememberSaveable(query) { mutableStateOf(listOf<Long>()) }
+    var filtering by rememberSaveable { mutableStateOf(false) }
 
-    TopBar("Library") {
-        ActionIcon(R.drawable.ic_delete, "Trash") { viewModel.open(Route.TRASH) }
-        SettingsAction(viewModel)
+    BackHandler(enabled = selection.isNotEmpty()) { selection = emptyList() }
+    if (selection.isEmpty()) {
+        TopBar("Library") {
+            ActionIcon(R.drawable.ic_delete, "Trash") { viewModel.open(Route.TRASH) }
+            SettingsAction(viewModel)
+        }
+    } else {
+        SelectionBar(viewModel, selection, state.items) { selection = emptyList() }
     }
     Page {
         item(key = "search") {
             OutlinedTextField(
                 query,
-                { viewModel.query.value = it },
+                viewModel::search,
                 label = { Text("Search") },
                 leadingIcon = { Icon(painterResource(R.drawable.ic_search), null) },
-                supportingText = { Text(state.filters.ifEmpty { "Filters: type:url amount<1000 before:2027-01-31" }) },
+                supportingText = { Text(state.filters.ifEmpty { "Filters: type:url amount<1000 tag:home" }) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                AssistChip(onClick = { filtering = true }, label = { Text("Filter and sort") })
+                listOf("Favourites" to "is:favorite", "Archived" to "is:archived").forEach { (label, token) ->
+                    val on = token in query.split(' ')
+                    FilterChip(
+                        selected = on,
+                        onClick = { viewModel.search(filtered(query, token, token.takeUnless { on })) },
+                        label = { Text(label) },
+                    )
+                }
                 typeFilters.forEach { (label, token) ->
                     val on = token in query.split(' ')
                     FilterChip(
                         selected = on,
-                        onClick = {
-                            val words = query.split(' ').filter { it.isNotBlank() && !it.startsWith("type:") }
-                            viewModel.query.value = (if (on) words else words + token).joinToString(" ")
-                        },
+                        onClick = { viewModel.search(filtered(query, "type:", token.takeUnless { on })) },
                         label = { Text(label) },
                     )
                 }
@@ -91,10 +118,20 @@ fun LibraryScreen(viewModel: MainViewModel) {
                     EmptyState(R.drawable.ic_folder, "Nothing saved yet.", "Saved notes, links and files appear here.")
                 }
             }
-            else -> itemRows(viewModel, state.items)
+            else -> itemRows(viewModel, state, selection) { id ->
+                selection = if (id in selection) selection - id else selection + id
+            }
+        }
+        if (state.more) {
+            // Composed only when scrolled into view, which is when the next page is wanted.
+            item(key = "more${state.items.size}") {
+                LaunchedEffect(Unit) { viewModel.loadMore() }
+                Loading()
+            }
         }
     }
 
+    if (filtering) FilterDialog(query, viewModel::search) { filtering = false }
     creating?.let { kind ->
         NameDialog(
             if (kind == "folder") "New folder" else "New collection",
@@ -103,15 +140,133 @@ fun LibraryScreen(viewModel: MainViewModel) {
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.itemRows(viewModel: MainViewModel, list: List<Item>) =
-    items(list, key = { it.id }) { item ->
-        ItemRow(
-            item,
-            onClick = { viewModel.open(Route.item(item.id)) },
-            modifier = Modifier.animateItem(),
-            onTrash = { viewModel.trash(item.id) },
-        )
+private fun androidx.compose.foundation.lazy.LazyListScope.itemRows(
+    viewModel: MainViewModel,
+    state: ListState,
+    selection: List<Long> = emptyList(),
+    onSelect: ((Long) -> Unit)? = null,
+) = items(state.items, key = { it.id }) { item ->
+    val choosing = selection.isNotEmpty()
+    ItemRow(
+        item,
+        onClick = { if (choosing) onSelect?.invoke(item.id) else viewModel.open(Route.item(item.id)) },
+        modifier = Modifier.animateItem(),
+        onTrash = if (choosing) null else ({ viewModel.trash(item.id) }),
+        snippet = state.snippets[item.id],
+        onLongClick = onSelect?.let { { it(item.id) } },
+        selected = if (choosing) item.id in selection else null,
+    )
+}
+
+@Composable
+private fun SelectionBar(viewModel: MainViewModel, selection: List<Long>, shown: List<Listed>, clear: () -> Unit) {
+    val folders by viewModel.folders.collectAsStateWithLifecycle()
+    val collections by viewModel.collections.collectAsStateWithLifecycle()
+    var dialog by rememberSaveable { mutableStateOf<String?>(null) }
+    val archived = viewModel.query.collectAsStateWithLifecycle().value.split(' ').contains("is:archived")
+    fun act(block: () -> Unit) {
+        block()
+        clear()
     }
+    TopBar("${selection.size} selected", onBack = clear)
+    FlowRow(Modifier.padding(horizontal = Space.m), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+        TextButton(onClick = { act { viewModel.setFavorite(selection, true) } }) { Text("Favourite") }
+        TextButton(onClick = { act { viewModel.setArchived(selection, !archived) } }) { Text(if (archived) "Unarchive" else "Archive") }
+        TextButton(onClick = { dialog = "tag" }) { Text("Tag") }
+        TextButton(onClick = { dialog = "move" }) { Text("Move") }
+        TextButton(onClick = { dialog = "collect" }) { Text("Collect") }
+        TextButton(onClick = { act { viewModel.trashAll(selection) } }) { Text("Trash") }
+    }
+    when (dialog) {
+        "tag" -> TextDialog("Add tags", "", onDismiss = { dialog = null }) { text -> act { viewModel.addTags(selection, text) } }
+        "move" -> ChoiceDialog("Move to folder", onDismiss = { dialog = null }) {
+            TextButton(onClick = { act { viewModel.moveAll(selection, null) } }) { Text("No folder") }
+            folders.forEach { folder ->
+                TextButton(onClick = { act { viewModel.moveAll(selection, folder.id) } }) { Text(folderPath(folder.id, folders)) }
+            }
+        }
+        "collect" -> ChoiceDialog("Add to collection", onDismiss = { dialog = null }) {
+            collections.forEach { collection ->
+                TextButton(onClick = { act { viewModel.addToCollection(selection, collection.id) } }) { Text(collection.name) }
+            }
+            if (collections.isEmpty()) Text("Create collections in the Library.")
+        }
+    }
+}
+
+/** Every choice becomes a word in the search box, so what is applied is always visible. */
+@Composable
+private fun FilterDialog(query: String, apply: (String) -> Unit, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var amount by rememberSaveable { mutableStateOf<String?>(null) }
+    ChoiceDialog("Filter and sort", onDismiss) {
+        Text("Sort", style = MaterialTheme.typography.titleSmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            listOf("Best match" to null, "Newest" to "sort:newest", "Oldest" to "sort:oldest", "Title" to "sort:title").forEach { (label, token) ->
+                val on = if (token == null) "sort:" !in query else token in query.split(' ')
+                FilterChip(selected = on, onClick = { apply(filtered(query, "sort:", token)) }, label = { Text(label) })
+            }
+        }
+        listOf(
+            "Date in the item, from" to "after:", "Date in the item, to" to "before:",
+            "Saved from" to "savedafter:", "Saved to" to "savedbefore:",
+        ).forEach { (label, prefix) ->
+            val value = query.split(' ').find { it.startsWith(prefix) }?.removePrefix(prefix)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { pickDate(context, LocalDate.now()) { apply(filtered(query, prefix, "$prefix$it")) } }) {
+                    Text("$label: ${value ?: "any"}")
+                }
+                if (value != null) TextButton(onClick = { apply(filtered(query, prefix, null)) }) { Text("Clear") }
+            }
+        }
+        listOf("Amount at least" to "amount>", "Amount at most" to "amount<").forEach { (label, prefix) ->
+            val value = query.split(' ').find { it.startsWith(prefix) }?.removePrefix(prefix)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { amount = prefix }) { Text("$label: ${value ?: "any"}") }
+                if (value != null) TextButton(onClick = { apply(filtered(query, prefix, null)) }) { Text("Clear") }
+            }
+        }
+    }
+    amount?.let { prefix ->
+        TextDialog("Amount in rupees, or add a code such as 20usd", "", onDismiss = { amount = null }) { text ->
+            val value = text.replace(",", "").replace(" ", "")
+            if (value.isNotEmpty()) apply(filtered(query, prefix, "$prefix$value"))
+        }
+    }
+}
+
+@Composable
+fun DuplicatesScreen(viewModel: MainViewModel) {
+    val groups by viewModel.duplicates.collectAsStateWithLifecycle()
+    var merging by rememberSaveable { mutableStateOf<Long?>(null) }
+    LaunchedEffect(Unit) { viewModel.findDuplicates() }
+    TopBar("Duplicates", onBack = viewModel::back)
+    Page {
+        val found = groups
+        if (found == null) {
+            item { Loading() }
+        } else if (found.isEmpty()) {
+            item { EmptyState(R.drawable.ic_collection, "No duplicates found.", "Items with the same file, text or link show up here.") }
+        }
+        items(found.orEmpty(), key = { it.first().id }) { group ->
+            Panel(onClick = null) {
+                Column(Modifier.padding(Space.s), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+                    group.forEach { item -> ItemRow(item, onClick = { viewModel.open(Route.item(item.id)) }) }
+                    TextButton(onClick = { merging = group.first().id }) { Text("Merge these ${group.size}") }
+                }
+            }
+        }
+    }
+    groups?.find { it.first().id == merging }?.let { group ->
+        ConfirmDialog(
+            "Merge ${group.size} items?",
+            "The oldest is kept and gains the others' notes, files, reminders, tags and collections. The strictest " +
+                "privacy setting applies. This cannot be undone.",
+            "Merge",
+            onDismiss = { merging = null },
+        ) { viewModel.merge(group) }
+    }
+}
 
 @Composable
 private fun GroupRow(icon: Int, name: String, private: Boolean, onClick: () -> Unit) {
@@ -132,7 +287,9 @@ private fun FolderRow(viewModel: MainViewModel, folder: Folder) =
 fun FolderScreen(viewModel: MainViewModel, id: Long) {
     val folders by viewModel.folders.collectAsStateWithLifecycle()
     val folder = folders.find { it.id == id }
-    val items by remember(id) { viewModel.inFolder(id) }.collectAsState(null)
+    var query by rememberSaveable(id) { mutableStateOf("") }
+    var limit by rememberSaveable(id, query) { mutableIntStateOf(60) }
+    val state by remember(id, query, limit) { viewModel.scoped(query, limit, folderId = id) }.collectAsState(ListState())
     var dialog by rememberSaveable { mutableStateOf<String?>(null) }
 
     TopBar(folder?.name ?: "Folder", onBack = viewModel::back) {
@@ -141,14 +298,18 @@ fun FolderScreen(viewModel: MainViewModel, id: Long) {
         ActionIcon(R.drawable.ic_delete, "Delete folder", folder != null) { dialog = "delete" }
     }
     Page {
+        item(key = "search") { ScopedSearch(query) { query = it } }
         val children = folders.filter { it.parentId == id }
-        items(children, key = { "f${it.id}" }) { FolderRow(viewModel, it) }
-        items?.let { list ->
-            if (list.isEmpty() && children.isEmpty()) {
+        if (query.isBlank()) items(children, key = { "f${it.id}" }) { FolderRow(viewModel, it) }
+        if (!state.loading && state.items.isEmpty()) {
+            if (query.isNotBlank()) {
+                item { EmptyState(R.drawable.ic_search, "No matches.", "Try fewer words, or remove a filter.") }
+            } else if (children.isEmpty()) {
                 item { EmptyState(R.drawable.ic_folder, "This folder is empty.", "Open an item and choose Move to folder.") }
             }
-            itemRows(viewModel, list)
-        } ?: item { Loading() }
+        }
+        if (state.loading) item { Loading() } else itemRows(viewModel, state)
+        if (state.more) item(key = "more${state.items.size}") { LaunchedEffect(Unit) { limit *= 2 } }
     }
     if (folder == null) return
     when (dialog) {
@@ -170,7 +331,9 @@ fun FolderScreen(viewModel: MainViewModel, id: Long) {
 fun CollectionScreen(viewModel: MainViewModel, id: Long) {
     val collections by viewModel.collections.collectAsStateWithLifecycle()
     val collection = collections.find { it.id == id }
-    val items by remember(id) { viewModel.inCollection(id) }.collectAsState(null)
+    var query by rememberSaveable(id) { mutableStateOf("") }
+    var limit by rememberSaveable(id, query) { mutableIntStateOf(60) }
+    val state by remember(id, query, limit) { viewModel.scoped(query, limit, collectionId = id) }.collectAsState(ListState())
     var dialog by rememberSaveable { mutableStateOf<String?>(null) }
 
     TopBar(collection?.name ?: "Collection", onBack = viewModel::back) {
@@ -178,12 +341,18 @@ fun CollectionScreen(viewModel: MainViewModel, id: Long) {
         ActionIcon(R.drawable.ic_delete, "Delete collection", collection != null) { dialog = "delete" }
     }
     Page {
-        items?.let { list ->
-            if (list.isEmpty()) {
-                item { EmptyState(R.drawable.ic_collection, "This collection is empty.", "Open an item and choose Collections.") }
+        item(key = "search") { ScopedSearch(query) { query = it } }
+        if (!state.loading && state.items.isEmpty()) {
+            item {
+                if (query.isNotBlank()) {
+                    EmptyState(R.drawable.ic_search, "No matches.", "Try fewer words, or remove a filter.")
+                } else {
+                    EmptyState(R.drawable.ic_collection, "This collection is empty.", "Open an item and choose Collections.")
+                }
             }
-            itemRows(viewModel, list)
-        } ?: item { Loading() }
+        }
+        if (state.loading) item { Loading() } else itemRows(viewModel, state)
+        if (state.more) item(key = "more${state.items.size}") { LaunchedEffect(Unit) { limit *= 2 } }
     }
     if (collection == null) return
     when (dialog) {
@@ -195,6 +364,11 @@ fun CollectionScreen(viewModel: MainViewModel, id: Long) {
             "Delete", onDismiss = { dialog = null },
         ) { viewModel.deleteCollection(id) }
     }
+}
+
+@Composable
+private fun ScopedSearch(query: String, change: (String) -> Unit) {
+    OutlinedTextField(query, change, Modifier.fillMaxWidth(), label = { Text("Search here") }, singleLine = true)
 }
 
 @Composable

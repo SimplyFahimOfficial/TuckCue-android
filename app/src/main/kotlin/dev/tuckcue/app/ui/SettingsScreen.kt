@@ -1,5 +1,10 @@
 package dev.tuckcue.app.ui
 
+import dev.tuckcue.app.tasks.Briefing
+import androidx.compose.runtime.mutableIntStateOf
+import android.os.Build
+import android.app.TimePickerDialog
+import android.Manifest
 import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -124,6 +129,12 @@ fun SettingsScreen(viewModel: MainViewModel, pickers: Pickers, activity: Activit
             SectionHeader("Reminders")
             ReminderPermissions()
             Text("Alerts need notification access. Some phones also restrict background apps.")
+            BriefingSetting()
+        }
+        item {
+            SectionHeader("Library care")
+            TextButton(onClick = { viewModel.open(Route.DUPLICATES) }) { Text("Find duplicates") }
+            TextButton(onClick = viewModel::rebuildIndex) { Text("Rebuild search index") }
         }
         item {
             SectionHeader("Privacy")
@@ -148,6 +159,43 @@ fun SettingsScreen(viewModel: MainViewModel, pickers: Pickers, activity: Activit
             "Export readable copy",
             onDismiss = { warning = false },
         ) { pickers.exportReadable() }
+    }
+}
+
+/** Off until asked for. It counts what is due; it never names an item. */
+@Composable
+private fun BriefingSetting() {
+    val context = LocalContext.current
+    var on by remember { mutableStateOf(Briefing.isOn(context)) }
+    var minute by remember { mutableIntStateOf(Briefing.minute(context)) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    Row(
+        Modifier.fillMaxWidth()
+            .toggleable(on, role = Role.Switch) {
+                on = it
+                Briefing.set(context, it)
+                if (it && Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            .padding(vertical = Space.s),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Daily briefing", style = MaterialTheme.typography.bodyLarge)
+            Text("A count of what is due. It may arrive a little late.", style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(on, onCheckedChange = null)
+    }
+    if (on) {
+        TextButton(onClick = {
+            TimePickerDialog(
+                context,
+                { _, hour, chosen ->
+                    minute = hour * 60 + chosen
+                    Briefing.set(context, true, minute)
+                },
+                minute / 60, minute % 60, android.text.format.DateFormat.is24HourFormat(context),
+            ).show()
+        }) { Text("Briefing time: ${formatMinutes(minute)}") }
     }
 }
 
