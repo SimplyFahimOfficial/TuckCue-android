@@ -4,11 +4,7 @@ import android.util.Log
 import dev.tuckcue.app.extract.ContentExtractor
 import dev.tuckcue.app.extract.Extraction
 import dev.tuckcue.app.extract.LocalFacts
-import dev.tuckcue.app.policy.Consent
-import dev.tuckcue.app.policy.Dispatch
 import dev.tuckcue.app.capture.Importer
-import dev.tuckcue.app.policy.Policy
-import dev.tuckcue.app.policy.UsageLedger
 import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Item
@@ -21,16 +17,13 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Saved item → local extraction → facts and index → optional approved AI → validated metadata.
- * Each stage writes only if the item still has the revision it read. M0 wires no AI provider.
+ * Saved item → local extraction → facts and index. All of it stays on the phone; AI requests are a
+ * separate queue ([AiQueue]) that only explicit approval or consent can fill.
+ * Each stage writes only if the item still has the revision it read.
  */
 class AnalysisPipeline(
     private val repository: Repository,
     private val extractor: ContentExtractor,
-    private val provider: AiProvider? = null,
-    private val consent: () -> Consent? = { null },
-    private val online: () -> Boolean = { false },
-    private val ledger: UsageLedger? = null,
 ) {
     private val mutex = Mutex()
 
@@ -46,7 +39,6 @@ class AnalysisPipeline(
             }
         }
         readAttachments(itemId)
-        provider?.let { remote(it, itemId) }
     }
 
     private suspend fun readAttachments(itemId: Long) {
@@ -133,59 +125,7 @@ class AnalysisPipeline(
         }
     }
 
-    private suspend fun remote(provider: AiProvider, itemId: Long) {
-        val stored = repository.items.get(itemId) ?: return
-        if (stored.deletedAt != null) return
-        // Folders and collections can only make an item stricter.
-        val item = stored.copy(privacy = repository.effectivePrivacy(stored))
-        if (item.aiRevision >= item.revision || item.analysisStatus == AnalysisStatus.FAILED) return
-        // Source text only: earlier AI summaries are never fed back in.
-        val source = listOf("body" to item.body, "extracted" to item.extractedText)
-            .filter { it.second.isNotBlank() }
-            .map { Segment(it.first, it.second.take(MAX_SEGMENT)) }
-        if (source.isEmpty()) return
-
-        suspend fun status(status: AnalysisStatus, note: String) {
-            repository.applyAnalysis(item.id, item.revision, null) { it.copy(analysisStatus = status, analysisNote = note) }
-        }
-
-        when (Policy.decide(item, provider.id, consent(), online(), provider.paused, withinBudget = ledger?.canSpend(ESTIMATED_TOKENS) ?: true)) {
-            Dispatch.BLOCKED_PRIVATE -> return
-            Dispatch.NEEDS_CONSENT -> return status(AnalysisStatus.AWAITING_CONSENT, "Waiting for your approval.")
-            Dispatch.WAIT_OFFLINE -> return status(AnalysisStatus.QUEUED, "Waiting for a connection.")
-            Dispatch.WAIT_QUOTA -> return status(AnalysisStatus.QUEUED, "Daily allowance used. Waiting.")
-            Dispatch.PAUSED -> return status(AnalysisStatus.QUEUED, "Provider paused. Check the key.")
-            Dispatch.SEND -> Unit
-        }
-        val outcome = provider.extract(source)
-        // Tokens are spent whether or not the result is still wanted.
-        if (outcome is AiOutcome.Success) ledger?.record(outcome.usage.inputTokens + outcome.usage.outputTokens)
-        when (outcome) {
-            is AiOutcome.Success -> repository.applyAnalysis(item.id, item.revision, null) { current ->
-                // Privacy may have changed while the request was in flight.
-                if (repository.effectivePrivacy(current) != item.privacy) {
-                    current
-                } else {
-                    current.copy(
-                        title = outcome.extraction.title?.takeUnless { current.titleEdited } ?: current.title,
-                        summary = outcome.extraction.summary.orEmpty(),
-                        tags = outcome.extraction.tags.joinToString(", "),
-                        aiRevision = current.revision,
-                        analysisStatus = AnalysisStatus.AI_COMPLETE,
-                        analysisNote = "",
-                    )
-                }
-            }
-            is AiOutcome.RateLimited -> status(AnalysisStatus.QUEUED, "Rate limited. Will wait.")
-            AiOutcome.AuthFailed -> status(AnalysisStatus.QUEUED, "Provider rejected the key.")
-            is AiOutcome.Retryable -> status(AnalysisStatus.QUEUED, outcome.reason)
-            is AiOutcome.Rejected -> status(AnalysisStatus.PARTIAL, "AI result discarded. Local results are kept.")
-        }
-    }
-
     companion object {
-        private const val MAX_SEGMENT = 12_000
-        private const val ESTIMATED_TOKENS = 2_500L
         const val RETRYING = "Retrying."
         private const val MAX_ATTEMPTS = 2
         /** [Item.extractorVersion]: read completely, so its text can be reused; or read with gaps. */

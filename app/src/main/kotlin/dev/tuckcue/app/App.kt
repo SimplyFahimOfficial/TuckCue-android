@@ -9,6 +9,7 @@ import dev.tuckcue.app.analysis.AnalysisWorker
 import dev.tuckcue.app.capture.Importer
 import dev.tuckcue.app.extract.ContentExtractor
 import dev.tuckcue.app.extract.Ocr
+import dev.tuckcue.app.network.UrlRules
 import dev.tuckcue.app.security.AppLock
 import dev.tuckcue.app.storage.AttachmentStore
 import dev.tuckcue.app.storage.Backup
@@ -55,6 +56,8 @@ class App : Application() {
         private set
     lateinit var backup: Backup
         private set
+    lateinit var online: Online
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -75,7 +78,12 @@ class App : Application() {
                 // Force the open now so a wrong or lost key surfaces here, not in a later screen.
                 db.items().needingAnalysis()
                 repository = Repository(db, AttachmentStore(this@App, vault))
-                importer = Importer(this@App, repository, { AnalysisWorker.enqueue(this@App, it) })
+                online = Online.create(this@App, repository)
+                importer = Importer(
+                    this@App, repository, { AnalysisWorker.enqueue(this@App, it) },
+                    publicLink = { online.settings.publicLinks && !UrlRules.sensitive(it) },
+                    linkSaved = { if (online.retriever.captured(it)) online.kick() },
+                )
                 reminders = ReminderScheduler(this@App, repository.reminders, quiet = repository.items::isQuiet)
                 pipeline = AnalysisPipeline(repository, ContentExtractor(repository.attachments, Ocr(this@App)))
                 backup = Backup(repository)
@@ -94,6 +102,7 @@ class App : Application() {
                 reminders.reconcile()
                 if (lock.enabled) reminders.redactPosted()
                 Briefing.schedule(this@App)
+                online.resume()
                 reminders.purgeTrash(repository, processStart - TRASH_DAYS * 86_400_000L)
             } catch (e: Exception) {
                 // Recovery runs again next launch; a failure here must not crash the app.
