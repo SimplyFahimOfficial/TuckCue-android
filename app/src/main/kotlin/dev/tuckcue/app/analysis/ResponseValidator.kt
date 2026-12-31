@@ -113,8 +113,8 @@ object ResponseValidator {
                 dropped++
                 null
             } else {
-                // A date the quoted words do not spell out (say "Friday") was worked out, so it is not kept.
-                val stated = date?.takeIf { states(quoted, BigDecimal(it.dayOfMonth)) }
+                // A date the quoted words do not spell out in full (say "Friday") was worked out, so it is not kept.
+                val stated = date?.takeIf { it in statedDates(quoted) }
                 AiFact(type, text.trim(), number?.toPlainString(), currency, stated?.toString(), time?.toString(), quote.trim())
             }
         }
@@ -153,6 +153,36 @@ object ResponseValidator {
             }
         }
         return out.toString()
+    }
+
+    private val MONTHS = listOf("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+    private const val MONTH = "(january|february|march|april|may|june|july|august|september|sept|october|november|december|" +
+        "jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\\.?"
+    private val ISO = Regex("(\\d{4})-(\\d{1,2})-(\\d{1,2})")
+    private val NUMERIC = Regex("(?<!\\d)(\\d{1,2})[/.-](\\d{1,2})[/.-](\\d{4})(?!\\d)")
+    private val DAY_MONTH = Regex("(?<!\\d)(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?$MONTH,?\\s+(\\d{4})")
+    private val MONTH_DAY = Regex("\\b$MONTH\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})")
+
+    /**
+     * Every date the words state with day, month and year. A numeric date counts as either day/month or
+     * month/day. shortcut: English month names and numeric forms only; dates written in Hindi or Bengali
+     * words are dropped, add their month names when the source text needs them.
+     */
+    fun statedDates(normalized: String): Set<LocalDate> {
+        val found = HashSet<LocalDate>()
+        fun add(year: String, month: Int, day: String) {
+            runCatching { LocalDate.of(year.toInt(), month, day.toInt()) }.getOrNull()?.let(found::add)
+        }
+        fun month(name: String) = MONTHS.indexOf(name.take(3)) + 1
+        ISO.findAll(normalized).forEach { add(it.groupValues[1], it.groupValues[2].toInt(), it.groupValues[3]) }
+        NUMERIC.findAll(normalized).forEach {
+            val (a, b, year) = it.destructured
+            add(year, b.toInt(), a)
+            add(year, a.toInt(), b)
+        }
+        DAY_MONTH.findAll(normalized).forEach { add(it.groupValues[3], month(it.groupValues[2]), it.groupValues[1]) }
+        MONTH_DAY.findAll(normalized).forEach { add(it.groupValues[3], month(it.groupValues[1]), it.groupValues[2]) }
+        return found
     }
 
     /** Whether [number] is written in the words, allowing grouping commas. */

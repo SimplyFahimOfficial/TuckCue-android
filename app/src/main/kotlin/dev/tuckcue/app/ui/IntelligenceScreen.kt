@@ -204,7 +204,7 @@ fun IntelligenceScreen(viewModel: MainViewModel, online: OnlineViewModel) {
                             (if (request.auto) "Automatic · " else "Approved · ") + request.note.ifEmpty { "Queued." },
                             style = MaterialTheme.typography.bodySmall,
                         )
-                        TextButton(onClick = { online.act { ai.cancel(request.itemId); "Cancelled." } }) { Text("Cancel") }
+                        TextButton(onClick = { online.act { ai.cancel(request.itemId, request.requestId); "Cancelled." } }) { Text("Cancel") }
                     }
                 }
             }

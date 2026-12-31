@@ -80,20 +80,23 @@ class AiQueue(
             val privacy = repository.effectivePrivacy(item)
             val provider = settings.provider
             val model = settings.model(provider)
-            val (fitted, cut) = Outgoing.fit(text.trim())
+            val fitted = text.trim()
             val hash = Outgoing.hash(fitted)
             when {
                 settings.mode != NetworkMode.CLOUD -> "Turn on Protected cloud in Intelligence settings first."
                 !credentials.has(provider) -> "Add your ${provider.label} key in Intelligence settings first."
                 fitted.isEmpty() -> "There is nothing to send."
+                // Never cut here: what is sent must be exactly what the owner read.
+                Outgoing.tokens(fitted) > Outgoing.MAX_CONTENT_TOKENS ->
+                    "The text is too long to send. Shorten it to about ${Outgoing.MAX_CONTENT_TOKENS} tokens."
                 privacy == Privacy.PRIVATE && !reviewed -> "Confirm that you have reviewed the excerpt."
                 analysed(itemId, hash, provider, model) -> "This exact text was already analysed with this model."
                 else -> {
                     online.put(
                         AiJob(
-                            itemId, provider.name, model, item.revision, privacy, auto = false,
+                            itemId, newId(), provider.name, model, item.revision, privacy, auto = false,
                             excerpt = privacy == Privacy.PRIVATE, payload = fitted, payloadHash = hash,
-                            truncated = truncated || cut, createdAt = now(),
+                            truncated = truncated, createdAt = now(),
                         ),
                     )
                     null
@@ -114,7 +117,7 @@ class AiQueue(
         if (online.job(itemId) != null || analysed(itemId, hash, provider, model)) return@withWriteTransaction false
         online.put(
             AiJob(
-                itemId, provider.name, model, item.revision, Privacy.PUBLIC, auto = true, excerpt = false,
+                itemId, newId(), provider.name, model, item.revision, Privacy.PUBLIC, auto = true, excerpt = false,
                 payload = "", payloadHash = hash, truncated = content.second, createdAt = now(),
                 // Time to mark a link just saved as private before anything is sent.
                 nextAttemptAt = item.createdAt + AUTOMATIC_DELAY,
@@ -142,7 +145,13 @@ class AiQueue(
             result.schema == ResponseValidator.SCHEMA_VERSION
     }
 
-    suspend fun cancel(itemId: Long) = online.dropJob(itemId)
+    /**
+     * Cancels the request the owner is looking at. With [requestId] a replacement approved since is left
+     * alone; without it, whatever waits for the item goes.
+     */
+    suspend fun cancel(itemId: Long, requestId: String? = null) {
+        if (requestId == null) online.dropJob(itemId) else online.dropJob(itemId, requestId)
+    }
 
     suspend fun clear() = online.clearJobs()
 
@@ -152,10 +161,19 @@ class AiQueue(
         online.clearJobs()
     }
 
-    /** Lets a request that gave up be tried again. */
-    suspend fun retry(itemId: Long) {
-        online.job(itemId)?.let { online.put(it.copy(attempts = 0, nextAttemptAt = 0, note = "")) }
-        settings.pause(settings.provider, null)
+    /**
+     * Lets the request [requestId] be tried again, if it is still waiting. Read and written in one
+     * transaction, so a cancellation, revoked consent or removed key in between is never undone.
+     * Returns false if there is nothing to retry.
+     */
+    suspend fun retry(itemId: Long, requestId: String): Boolean {
+        val retried: AiJob = repository.db.withWriteTransaction<AiJob?> {
+            val job = online.job(itemId)?.takeIf { it.requestId == requestId } ?: return@withWriteTransaction null
+            online.put(job.copy(attempts = 0, nextAttemptAt = 0, note = ""))
+            job
+        } ?: return false
+        ProviderId.entries.find { it.name == retried.provider }?.let { settings.pause(it, null) }
+        return true
     }
 
     /** Sends what is due. Returns when to run again, or null if nothing is waiting on time. */
@@ -179,18 +197,18 @@ class AiQueue(
         if (provider == null || item == null || item.deletedAt != null || item.revision != job.revision ||
             provider != settings.provider || job.model != settings.model(provider)
         ) {
-            online.dropJob(job.itemId)
+            drop(job)
             return null
         }
         val privacy = repository.effectivePrivacy(item)
         if (privacy != job.privacy) {
-            online.dropJob(job.itemId)
+            drop(job)
             return null
         }
         val content = if (job.auto) {
             val current = automaticContent(item)
             if (current == null || Outgoing.hash(current.first) != job.payloadHash) {
-                online.dropJob(job.itemId)
+                drop(job)
                 return null
             }
             current.first
@@ -198,7 +216,7 @@ class AiQueue(
             job.payload
         }
         if (analysed(job.itemId, job.payloadHash, provider, job.model)) {
-            online.dropJob(job.itemId)
+            drop(job)
             return null
         }
         val time = now()
@@ -208,7 +226,7 @@ class AiQueue(
         if (settings.mode != NetworkMode.CLOUD) return note(job, "Waiting: Protected cloud is off.")
         val credential = credentials.get(provider) ?: return note(job, "Waiting for your ${provider.label} key.")
 
-        val estimate = Outgoing.tokens(content) + ChatCompletionsProvider.PROMPT_TOKENS + EXPECTED_OUTPUT
+        val estimate = estimate(content)
         val used = usage(provider)
         val open = gate()
         val consent = Consent(
@@ -227,7 +245,7 @@ class AiQueue(
         )
         when (decision) {
             Dispatch.BLOCKED_PRIVATE, Dispatch.NEEDS_CONSENT -> {
-                online.dropJob(job.itemId)
+                drop(job)
                 return null
             }
             Dispatch.PAUSED -> return note(job, "Paused. ${settings.paused(provider)}")
@@ -237,14 +255,21 @@ class AiQueue(
             Dispatch.SEND -> Unit
         }
         if (job.attempts >= MAX_ATTEMPTS) return giveUp(job, "Stopped after $MAX_ATTEMPTS attempts. Retry from the item.")
-        // Counted before sending: a request cut off by the process dying is not repeated for ever. The
-        // checks above took time, so the job, item and privacy are read again in the same write.
+        // Counted before sending: a request cut off by the process dying is not repeated for ever, and
+        // its cost is already on the day's count. The checks above took time, so the job, item, privacy,
+        // provider, model and consent are read again in the same write.
         val sending = job.copy(attempts = job.attempts + 1, note = "Sending…")
+        val day = Budget.day(time)
         val stillWanted = repository.db.withWriteTransaction {
             val current = repository.items.get(job.itemId)
             val unchanged = online.job(job.itemId) == job && current != null && current.deletedAt == null &&
-                current.revision == job.revision && repository.effectivePrivacy(current) == job.privacy
-            if (unchanged) online.put(sending)
+                current.revision == job.revision && repository.effectivePrivacy(current) == job.privacy &&
+                settings.provider == provider && settings.model(provider) == job.model &&
+                (!job.auto || settings.consent == provider) && settings.mode == NetworkMode.CLOUD
+            if (unchanged) {
+                online.put(sending)
+                reserve(day, provider, estimate)
+            }
             unchanged
         }
         // Whatever changed it also asks for another run.
@@ -256,14 +281,14 @@ class AiQueue(
         } catch (e: Exception) {
             AiOutcome.Rejected("The request could not be made (${e.javaClass.simpleName}).")
         }
-        if (outcome is AiOutcome.Closed) return note(job, "Waiting for a connection.")
-        record(provider, outcome, estimate)
+        settle(day, provider, estimate, outcome)
+        if (outcome is AiOutcome.Closed) return note(sending.copy(attempts = job.attempts), "Waiting for a connection.")
         return apply(sending, provider, outcome)
     }
 
     private suspend fun apply(job: AiJob, provider: ProviderId, outcome: AiOutcome): Long? {
         // Cancelled, replaced or revoked while in flight: the reply is thrown away.
-        if (online.job(job.itemId)?.createdAt != job.createdAt) return null
+        if (online.job(job.itemId)?.requestId != job.requestId) return null
         return when (outcome) {
             is AiOutcome.Success -> {
                 store(job, outcome.extraction)
@@ -294,12 +319,15 @@ class AiQueue(
     }
 
     private suspend fun store(job: AiJob, extraction: AiExtraction): Unit = repository.db.withWriteTransaction {
+        // Only the request that was sent may be finished by its reply; a replacement is left alone.
+        if (online.dropJob(job.itemId, job.requestId) == 0) return@withWriteTransaction
         val item = repository.items.get(job.itemId) ?: return@withWriteTransaction
         // Checked again inside the write: anything may have changed while the request was out.
+        val provider = ProviderId.entries.find { it.name == job.provider }
         val stale = item.deletedAt != null || item.revision != job.revision ||
-            repository.effectivePrivacy(item) != job.privacy || online.job(job.itemId)?.createdAt != job.createdAt ||
-            settings.provider.name != job.provider || (job.auto && settings.consent?.name != job.provider)
-        online.dropJob(job.itemId)
+            repository.effectivePrivacy(item) != job.privacy || provider == null || settings.provider != provider ||
+            settings.model(provider) != job.model || !credentials.has(provider) ||
+            (job.auto && settings.consent != provider)
         if (stale) return@withWriteTransaction
         online.put(
             AiResult(
@@ -337,8 +365,11 @@ class AiQueue(
 
     /** Updates a job only while it is still the one that was read: a cancelled one stays cancelled. */
     private suspend fun rewrite(job: AiJob) = repository.db.withWriteTransaction {
-        if (online.job(job.itemId)?.createdAt == job.createdAt) online.put(job)
+        if (online.job(job.itemId)?.requestId == job.requestId) online.put(job)
     }
+
+    /** Removes this request only; a replacement approved meanwhile stays. */
+    private suspend fun drop(job: AiJob) = online.dropJob(job.itemId, job.requestId)
 
     /** After the budget changes, requests held for the next day are looked at again. */
     suspend fun budgetChanged() = online.jobs().filter { it.note.startsWith(BUDGET_NOTE) }.forEach {
@@ -356,44 +387,72 @@ class AiQueue(
         return online.usage(day, provider.name) ?: Usage(day, provider.name)
     }
 
-    private suspend fun record(provider: ProviderId, outcome: AiOutcome, estimate: Long) = repository.db.withWriteTransaction {
-        val used = usage(provider)
+    /** Content, instructions and the whole output allowance: a reply may use all of it. */
+    private fun estimate(content: String) =
+        Outgoing.tokens(content) + ChatCompletionsProvider.PROMPT_TOKENS + ChatCompletionsProvider.MAX_OUTPUT_TOKENS
+
+    /** Counts a request and its estimated tokens before it is sent. */
+    private suspend fun reserve(day: Long, provider: ProviderId, estimate: Long) = repository.db.withWriteTransaction {
+        val used = online.usage(day, provider.name) ?: Usage(day, provider.name)
+        online.put(used.copy(requests = used.requests + 1, inputTokens = used.inputTokens + estimate))
+    }
+
+    /**
+     * Replaces the reservation with what the provider reported. A refused call costs no tokens; one that
+     * reports nothing stays at the estimate; one that never left is not counted at all.
+     */
+    private suspend fun settle(day: Long, provider: ProviderId, estimate: Long, outcome: AiOutcome) = repository.db.withWriteTransaction {
+        val used = online.usage(day, provider.name) ?: Usage(day, provider.name)
         val spent = when (outcome) {
-            is AiOutcome.Success -> outcome.usage.takeIf { it.inputTokens + it.outputTokens > 0 }
-            is AiOutcome.Rejected -> outcome.usage
-            else -> null
+            is AiOutcome.Success -> outcome.usage.takeIf { it.inputTokens + it.outputTokens > 0 } ?: AiUsage(estimate, 0)
+            is AiOutcome.Rejected -> outcome.usage ?: AiUsage(0, 0)
+            else -> AiUsage(0, 0)
         }
-        // A successful call that reports nothing is counted at the estimate; refused calls cost nothing.
-        val input = spent?.inputTokens ?: if (outcome is AiOutcome.Success) estimate else 0
         online.put(
             used.copy(
-                requests = used.requests + 1,
-                inputTokens = used.inputTokens + input,
-                outputTokens = used.outputTokens + (spent?.outputTokens ?: 0),
+                requests = (used.requests - if (outcome is AiOutcome.Closed) 1 else 0).coerceAtLeast(0),
+                inputTokens = (used.inputTokens - estimate + spent.inputTokens).coerceAtLeast(0),
+                outputTokens = used.outputTokens + spent.outputTokens,
             ),
         )
     }
 
-    /** Sends one synthetic sentence, never anything from the library. */
+    /**
+     * Sends one synthetic sentence, never anything from the library. It spends the same quota as real
+     * requests, so the same budget and cooldown apply.
+     */
     suspend fun test(): String {
         val provider = settings.provider
         if (settings.mode != NetworkMode.CLOUD) return "Choose Protected cloud to test the connection."
         val credential = credentials.get(provider) ?: return "Save your key first."
+        val time = now()
+        if (settings.coolUntil(provider) > time) return "The provider asked TuckCue to wait. Try again later."
+        val estimate = estimate(SYNTHETIC)
+        val day = Budget.day(time)
+        val used = usage(provider)
+        if (!Budget.allows(used.requests, used.inputTokens + used.outputTokens, estimate,
+                settings.requestBudget(provider), settings.tokenBudget(provider), automatic = false)
+        ) {
+            return "$BUDGET_NOTE. Raise the daily budget or try tomorrow."
+        }
+        reserve(day, provider, estimate)
         val outcome = try {
             providerFor(provider, settings.model(provider), credential).extract(SYNTHETIC)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return "The request could not be made (${e.javaClass.simpleName})."
+            AiOutcome.Rejected("The request could not be made (${e.javaClass.simpleName}).")
         }
-        if (outcome !is AiOutcome.Closed) record(provider, outcome, Outgoing.tokens(SYNTHETIC))
+        settle(day, provider, estimate, outcome)
         return when (outcome) {
             is AiOutcome.Success -> {
                 settings.pause(provider, null)
-                settings.cool(provider, 0)
                 "Connection works. The synthetic test was read correctly."
             }
-            is AiOutcome.RateLimited -> "The provider is rate limiting. The key was accepted."
+            is AiOutcome.RateLimited -> {
+                settings.cool(provider, outcome.retryAtMillis ?: (now() + backoff(1)))
+                "The provider is rate limiting. The key was accepted."
+            }
             AiOutcome.AuthFailed -> "The key or account ID was rejected.".also { settings.pause(provider, it) }
             is AiOutcome.ModelUnavailable -> outcome.reason.also { settings.pause(provider, it) }
             is AiOutcome.Retryable -> outcome.reason
@@ -402,12 +461,13 @@ class AiQueue(
         }
     }
 
+    private fun newId() = java.util.UUID.randomUUID().toString()
+
     companion object {
         const val MAX_ATTEMPTS = 5
         const val NEVER = Long.MAX_VALUE
         const val AUTOMATIC_DELAY = 60_000L
         private const val BUDGET_NOTE = "Today's budget is used"
-        private const val EXPECTED_OUTPUT = 1_000L
         const val SYNTHETIC = "Synthetic test: buy a notebook on 5 January 2027 for ₹40."
     }
 }

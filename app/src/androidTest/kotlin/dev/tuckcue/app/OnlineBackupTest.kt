@@ -67,6 +67,51 @@ class OnlineBackupTest {
     }
 
     @Test
+    fun aVersionFiveQueueGetsRequestIdentities(): Unit = runBlocking {
+        val name = "schema5-${System.nanoTime()}.db"
+        val file = targetContext.getDatabasePath(name).apply { parentFile!!.mkdirs() }
+        val key = fixture.library.vault.secret("database", mayCreate = true)
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        val schema = JSONObject(assets.open("dev.tuckcue.app.storage.TuckCueDatabase/5.json").bufferedReader().readText())
+            .getJSONObject("database")
+        EncryptedDatabase.driver(key).open(file.path).use { db ->
+            fun run(sql: String) = db.prepare(sql).use { it.step() }
+            val entities = schema.getJSONArray("entities")
+            for (i in 0 until entities.length()) {
+                val entity = entities.getJSONObject(i)
+                val table = entity.getString("tableName")
+                run(entity.getString("createSql").replace("\${TABLE_NAME}", table))
+                val indices = entity.optJSONArray("indices") ?: continue
+                for (j in 0 until indices.length()) run(indices.getJSONObject(j).getString("createSql").replace("\${TABLE_NAME}", table))
+            }
+            val setup = schema.getJSONArray("setupQueries")
+            for (i in 0 until setup.length()) run(setup.getString(i))
+            run(
+                "INSERT INTO items (id, uuid, kind, title, titleEdited, body, sizeBytes, meta, extractedText, summary, tags, " +
+                    "captureStatus, analysisStatus, analysisNote, privacy, revision, analyzedRevision, aiRevision, createdAt, updatedAt) " +
+                    "VALUES (1, 'u5','TEXT','Queued',0,'words',0,'','','','','SAVED','LOCAL_COMPLETE','','PREVIEW',1,1,0,5,5)",
+            )
+            run(
+                "INSERT INTO ai_jobs (itemId, provider, model, revision, privacy, auto, excerpt, payload, payloadHash, truncated, " +
+                    "attempts, nextAttemptAt, note, createdAt) VALUES (1,'GROQ','openai/gpt-oss-20b',1,'PREVIEW',0,0,'words','h',0,0,0,'',5)",
+            )
+            run(
+                "INSERT INTO sources (itemId, state, note, url, finalUrl, canonicalUrl, title, description, siteName, author, " +
+                    "published, readingMinutes, article, recipe, video, pending, manual, auto, attempts, nextAttemptAt) " +
+                    "VALUES (1,'AWAITING','','https://example.com/','','','','','','','',0,'','',0,1,0,0,0,0)",
+            )
+            run("PRAGMA user_version = 5")
+        }
+        val upgraded = EncryptedDatabase.open(targetContext, fixture.library.vault, name)
+        val job = upgraded.online().job(1)!!
+        assertEquals("words", job.payload)
+        assertEquals(32, job.requestId.length)
+        assertEquals(32, upgraded.online().source(1)!!.requestId.length)
+        upgraded.close()
+        targetContext.deleteDatabase(name)
+    }
+
+    @Test
     fun aVersionFourDatabaseUpgradesWithItsData(): Unit = runBlocking {
         val name = "schema4-${System.nanoTime()}.db"
         val file = targetContext.getDatabasePath(name).apply { parentFile!!.mkdirs() }

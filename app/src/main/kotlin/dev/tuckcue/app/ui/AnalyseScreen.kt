@@ -1,6 +1,7 @@
 package dev.tuckcue.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -60,8 +61,12 @@ fun AnalyseScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long) {
         }
     }
     val current = draft
+    // A link's own notes are offered even when nothing else can be sent, also for a private link.
+    val hasNotes = item?.let { it.kind == dev.tuckcue.app.storage.Kind.URL && it.body.isNotBlank() && it.body != it.sourceUrl } == true
     if (current == null) {
-        if (empty) EmptyState(dev.tuckcue.app.R.drawable.ic_note, "Nothing to send", "This item has no text to analyse yet.") else Loading()
+        if (!empty) return Loading()
+        EmptyState(dev.tuckcue.app.R.drawable.ic_note, "Nothing to send", "This item has no text to analyse yet.")
+        if (hasNotes) Box(Modifier.padding(horizontal = Space.m)) { Check("Include my notes on this link", notes) { notes = it } }
         return
     }
     val settings = online.online.settings
@@ -71,7 +76,14 @@ fun AnalyseScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long) {
     Page {
         item {
             Text("To ${current.provider.label}, model ${current.model.substringAfterLast('/')}", style = MaterialTheme.typography.titleSmall)
-            Text("About ${Outgoing.tokens(text)} tokens of content.", style = MaterialTheme.typography.bodySmall)
+            val tokens = Outgoing.tokens(text)
+            Text("About $tokens tokens of content.", style = MaterialTheme.typography.bodySmall)
+            if (tokens > Outgoing.MAX_CONTENT_TOKENS) {
+                Text(
+                    "Too long to send. Shorten it to about ${Outgoing.MAX_CONTENT_TOKENS} tokens; nothing is cut without you seeing it.",
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             if (current.found.isNotEmpty()) {
                 Text(
                     "Removed or trimmed before showing: " + current.found.entries.joinToString { "${it.value} ${it.key}" } + ".",
@@ -79,7 +91,7 @@ fun AnalyseScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long) {
                 )
             }
             Text("Automatic removal misses things. Read the text before sending.", style = MaterialTheme.typography.bodySmall)
-            if (current.truncated) Text("Too long to send whole: only the start is included.", style = MaterialTheme.typography.bodySmall)
+            if (current.truncated) Text("The item was too long to send whole: only its start is in the text below.", style = MaterialTheme.typography.bodySmall)
             if (current.excerpt) {
                 Panel(onClick = null) {
                     Text(
@@ -90,10 +102,8 @@ fun AnalyseScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long) {
                 }
             } else {
                 Check("Remove detected details", redact) { redact = it }
-                if (item?.kind == dev.tuckcue.app.storage.Kind.URL && !item?.body.isNullOrBlank() && item?.body != item?.sourceUrl) {
-                    Check("Include my notes on this link", notes) { notes = it }
-                }
             }
+            if (hasNotes) Check("Include my notes on this link", notes) { notes = it }
         }
         item {
             OutlinedTextField(
@@ -120,7 +130,8 @@ fun AnalyseScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long) {
                 TextButton(onClick = { viewModel.open(Route.INTELLIGENCE) }) { Text("Intelligence settings") }
             }
             Button(
-                enabled = mode == NetworkMode.CLOUD && hasKey && text.isNotBlank() && (!current.excerpt || reviewed),
+                enabled = mode == NetworkMode.CLOUD && hasKey && text.isNotBlank() && (!current.excerpt || reviewed) &&
+                    Outgoing.tokens(text) <= Outgoing.MAX_CONTENT_TOKENS,
                 onClick = {
                     val sending = text
                     val truncated = current.truncated

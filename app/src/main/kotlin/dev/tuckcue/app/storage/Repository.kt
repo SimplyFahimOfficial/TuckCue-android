@@ -65,6 +65,8 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
         val image = db.withWriteTransaction {
             val source = online.source(itemId) ?: return@withWriteTransaction null
             online.dropSource(itemId)
+            // An approved request may hold the removed text.
+            online.dropJob(itemId)
             items.get(itemId)?.let {
                 val updated = it.copy(linkState = null)
                 items.update(updated)
@@ -154,6 +156,8 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
         }
         online.result(row.id)?.takeIf { online.result(twin.id) == null && kept.body == twin.body }?.let {
             online.put(it.copy(itemId = twin.id, revision = kept.revision))
+            // Search finds AI results through these columns, so they move with the result.
+            kept = kept.copy(summary = row.summary, tags = row.tags, aiRevision = kept.revision)
         }
         library.collectionsOf(row.id).forEach { library.join(it.id, twin.id) }
         if (kept.folderId == null) kept = kept.copy(folderId = row.folderId)
@@ -372,6 +376,7 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
             val item = items.get(id)?.takeIf(eligible) ?: return@withWriteTransaction null
             val files = listOfNotNull(item.attachment, online.source(id)?.imageFile) + library.attachments(id).map { it.file }
             library.dropDraft(id)
+            online.dropEntries(id)
             items.unindex(id)
             items.delete(id)
             files.filter { items.attachmentUses(it) == 0 }
@@ -449,6 +454,7 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
         val unused = db.withWriteTransaction {
             val row = library.attachment(attachmentId) ?: return@withWriteTransaction null
             library.deleteAttachment(attachmentId)
+            online.dropJob(row.itemId)
             items.get(row.itemId)?.let {
                 derive(it)
                 reindex(it)

@@ -223,7 +223,7 @@ class AiQueueTest {
         assertEquals(AiQueue.MAX_ATTEMPTS, transport.bodies.size)
         assertEquals(AiQueue.NEVER, fixture.job(saved.id)!!.nextAttemptAt)
         transport.replies.clear()
-        ai.retry(saved.id)
+        assertTrue(ai.retry(saved.id, fixture.job(saved.id)!!.requestId))
         online.run()
         assertNotNull(fixture.result(saved.id))
     }

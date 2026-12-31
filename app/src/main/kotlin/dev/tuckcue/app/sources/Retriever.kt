@@ -9,6 +9,7 @@ import dev.tuckcue.app.network.Gate
 import dev.tuckcue.app.network.NetworkMode
 import dev.tuckcue.app.network.OnlineSettings
 import dev.tuckcue.app.network.UrlRules
+import dev.tuckcue.app.storage.BatchState
 import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
@@ -69,7 +70,7 @@ class Retriever(
         repository.putSource(
             Source(
                 itemId, LinkState.AWAITING, url = url, pending = true, auto = batch == null, batchId = batch,
-                nextAttemptAt = if (batch == null) now() + GRACE else 0,
+                nextAttemptAt = if (batch == null) now() + GRACE else 0, requestId = newRequest(),
             ),
         )
     }
@@ -89,6 +90,7 @@ class Retriever(
                     old.copy(
                         state = if (old.hasContent) old.state else LinkState.AWAITING, note = "", url = url,
                         pending = true, manual = true, auto = false, attempts = 0, nextAttemptAt = 0, batchId = null,
+                        requestId = newRequest(),
                     ),
                 )
                 null
@@ -102,12 +104,7 @@ class Retriever(
     }
 
     suspend fun drop(source: Source, note: String) {
-        repository.putSource(
-            source.copy(
-                state = if (source.hasContent) source.state else LinkState.LINK_ONLY,
-                note = if (source.hasContent) "" else note, pending = false, auto = false,
-            ),
-        )
+        repository.putSource(source.dropped(note))
     }
 
     /**
@@ -150,24 +147,38 @@ class Retriever(
         class Waiting(val gate: Gate) : Outcome
     }
 
+    /**
+     * Whether [request] may still use the network or write: the same request is still queued, its item
+     * exists outside the trash and is not private, networking is on and its import is not paused.
+     * Asked before the page, before every redirect, before the picture and before keeping anything.
+     */
+    private suspend fun wanted(request: Source): Boolean {
+        val current = online.source(request.itemId) ?: return false
+        if (!current.pending || current.requestId != request.requestId) return false
+        val item = repository.items.get(request.itemId) ?: return false
+        if (item.deletedAt != null || private(item) || settings.mode == NetworkMode.OFFLINE) return false
+        val batch = current.batchId?.let { online.batch(it)?.state }
+        return batch != BatchState.PAUSED && batch != BatchState.CANCELLED
+    }
+
     private suspend fun fetchOne(queued: Source) {
         // Read again: it may have been removed, paused or refreshed since the list was made.
-        val source = online.source(queued.itemId)?.takeIf { it.pending } ?: return
+        val source = online.source(queued.itemId)?.takeIf { it.pending && it.requestId == queued.requestId } ?: return
         val item = repository.items.get(source.itemId) ?: return
         val url = link(item)
-        if (url == null || item.deletedAt != null) return drop(source, "Not fetched.")
-        if (private(item)) return drop(source, "Private links are not fetched.")
-        val allowed: suspend () -> Boolean = {
-            val current = repository.items.get(item.id)
-            current != null && current.deletedAt == null && !private(current) && settings.mode != NetworkMode.OFFLINE
-        }
+        if (url == null || item.deletedAt != null) return finish(source) { it.dropped("Not fetched.") }
+        if (private(item)) return finish(source) { it.dropped("Private links are not fetched.") }
+        // Paused: left queued, untouched, for when the import resumes.
+        if (!wanted(source)) return
         val outcome = try {
-            retrieve(url, source.manual, allowed)
+            retrieve(url, source.manual) { wanted(source) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Outcome.End(LinkState.FAILED, "The page could not be read (${e.javaClass.simpleName}).")
         }
+        // Removed, refreshed, paused or made private meanwhile: this answer is no longer anyone's.
+        if (!wanted(source)) return
         when (outcome) {
             is Outcome.Content -> keep(source, item, outcome)
             is Outcome.End -> finish(source) {
@@ -192,11 +203,15 @@ class Retriever(
         }
     }
 
-    /** Applies [change] only if the row is still queued, so a removal or cancel made meanwhile wins. */
+    /** Applies [change] only if the same request is still queued, so a removal, cancel or refresh made meanwhile wins. */
     private suspend fun finish(source: Source, change: (Source) -> Source) = repository.db.withWriteTransaction {
-        online.source(source.itemId)?.takeIf { it.pending }?.let { repository.putSource(change(it)) }
+        online.source(source.itemId)?.takeIf { it.pending && it.requestId == source.requestId }?.let { repository.putSource(change(it)) }
         Unit
     }
+
+    private fun Source.dropped(note: String) = copy(
+        state = if (hasContent) state else LinkState.LINK_ONLY, note = if (hasContent) "" else note, pending = false, auto = false,
+    )
 
     private suspend fun retrieve(url: String, manual: Boolean, allowed: suspend () -> Boolean): Outcome {
         // Trackers are removed, but a signed link is requested exactly as saved.
@@ -234,14 +249,15 @@ class Retriever(
 
     private suspend fun keep(queued: Source, item: Item, content: Outcome.Content) {
         val page = content.page
-        val image = page.image?.let { picture(item, it, queued.manual) }
+        val image = page.image?.let { picture(queued, it) }
         var replaced: String? = null
         val fetchedAt = now()
         val kept = try {
             repository.db.withWriteTransaction {
-                val current = online.source(queued.itemId)?.takeIf { it.pending } ?: return@withWriteTransaction false
+                val current = online.source(queued.itemId)?.takeIf { it.pending && it.requestId == queued.requestId }
+                    ?: return@withWriteTransaction false
                 val latest = repository.items.get(item.id) ?: return@withWriteTransaction false
-                if (private(latest)) return@withWriteTransaction false
+                if (latest.deletedAt != null || private(latest)) return@withWriteTransaction false
                 replaced = current.imageFile
                 val full = page.article.isNotEmpty() || page.recipe != null
                 val partial = full && (page.paywalled || content.truncated)
@@ -276,13 +292,12 @@ class Retriever(
         if (kept && queued.auto) retrieved(item.id)
     }
 
-    /** A preview picture is a nicety: any failure leaves the page without one. */
-    private suspend fun picture(item: Item, url: String, manual: Boolean): StoredFile? = try {
-        // The address came from the public page, so image CDNs that sign their links are accepted.
-        val fetched = fetcher.fetch(url, Accept.IMAGE, manual = true) {
-            val current = repository.items.get(item.id)
-            current != null && !private(current) && settings.mode != NetworkMode.OFFLINE
-        }
+    /**
+     * A preview picture is a nicety: any failure leaves the page without one. The owner never saw its
+     * address, so it gets no exemption from the sensitive-link check, even when the page was asked for.
+     */
+    private suspend fun picture(request: Source, url: String): StoredFile? = try {
+        val fetched = if (wanted(request)) fetcher.fetch(url, Accept.IMAGE, manual = false) { wanted(request) } else null
         (fetched as? Fetch.Ok)?.let { shrink(it.bytes) }?.let { repository.attachments.write(it.inputStream()) }
     } catch (e: CancellationException) {
         throw e
@@ -291,6 +306,8 @@ class Retriever(
     }
 
     companion object {
+        fun newRequest(): String = java.util.UUID.randomUUID().toString()
+
         /** How long after saving a link before anything is requested for it. */
         const val GRACE = 30_000L
         private const val PARALLEL = 3

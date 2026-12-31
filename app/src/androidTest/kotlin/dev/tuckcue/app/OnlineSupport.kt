@@ -41,11 +41,16 @@ fun picture(): ByteArray = ByteArrayOutputStream().also { out ->
 class FakeFetcher : Fetcher {
     val pages = mutableMapOf<String, Fetch>()
     val requested = mutableListOf<String>()
+    /** Every request made, with whether it was let past the sensitive-link check. */
+    val manualFlags = mutableMapOf<String, Boolean>()
     var during: suspend (String) -> Unit = {}
 
     override suspend fun fetch(url: String, accept: Accept, manual: Boolean, allowed: suspend () -> Boolean): Fetch {
         if (!allowed()) return Fetch.Refused("No longer allowed to fetch this item.")
-        synchronized(requested) { requested += url }
+        synchronized(requested) {
+            requested += url
+            manualFlags[url] = manual
+        }
         during(url)
         return pages[url] ?: Fetch.Status(404, url)
     }

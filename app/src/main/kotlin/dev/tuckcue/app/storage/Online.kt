@@ -1,5 +1,6 @@
 package dev.tuckcue.app.storage
 
+import androidx.room3.ColumnInfo
 import androidx.room3.Dao
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
@@ -51,6 +52,8 @@ data class Source(
     @kotlinx.serialization.Transient val attempts: Int = 0,
     @kotlinx.serialization.Transient val nextAttemptAt: Long = 0,
     @kotlinx.serialization.Transient val batchId: Long? = null,
+    /** Changes every time it is queued, so a fetch started for an earlier request cannot write into a later one. */
+    @kotlinx.serialization.Transient @ColumnInfo(defaultValue = "") val requestId: String = "",
 ) {
     val hasContent get() = fetchedAt != null
 }
@@ -59,6 +62,8 @@ data class Source(
 @Entity(tableName = "ai_jobs", foreignKeys = [ForeignKey(Item::class, ["id"], ["itemId"], onDelete = ForeignKey.CASCADE)])
 data class AiJob(
     @PrimaryKey val itemId: Long,
+    /** Random and unique to this approval. Every later change to the job must name it. */
+    @ColumnInfo(defaultValue = "") val requestId: String,
     val provider: String,
     val model: String,
     /** The item revision and effective privacy when this was approved. Any change cancels it. */
@@ -154,7 +159,7 @@ data class BatchProgress(
 
 data class Failure(val url: String, val reason: String)
 
-data class PendingRequest(val itemId: Long, val title: String, val provider: String, val auto: Boolean, val note: String)
+data class PendingRequest(val itemId: Long, val requestId: String, val title: String, val provider: String, val auto: Boolean, val note: String)
 
 @Dao
 interface OnlineDao {
@@ -186,8 +191,16 @@ interface OnlineDao {
     @Query("SELECT * FROM sources WHERE pending")
     suspend fun pendingSources(): List<Source>
 
-    @Query("SELECT * FROM sources WHERE batchId = :batchId")
+    /** Pages of the links this import saved, including ones the owner later asked to refresh. */
+    @Query(
+        "SELECT sources.* FROM sources JOIN import_entries e ON e.itemId = sources.itemId " +
+            "WHERE e.batchId = :batchId AND e.state = 'SAVED'",
+    )
     suspend fun sourcesOfBatch(batchId: Long): List<Source>
+
+    /** A permanently deleted item leaves no copy of its link in an import record. */
+    @Query("DELETE FROM import_entries WHERE itemId = :itemId")
+    suspend fun dropEntries(itemId: Long)
 
     @Query("SELECT * FROM ai_jobs WHERE itemId = :itemId")
     suspend fun job(itemId: Long): AiJob?
@@ -200,6 +213,10 @@ interface OnlineDao {
     @Query("DELETE FROM ai_jobs WHERE itemId = :itemId")
     suspend fun dropJob(itemId: Long)
 
+    /** Removes the job only if it is still [requestId]. Returns how many rows went. */
+    @Query("DELETE FROM ai_jobs WHERE itemId = :itemId AND requestId = :requestId")
+    suspend fun dropJob(itemId: Long, requestId: String): Int
+
     @Query("DELETE FROM ai_jobs")
     suspend fun clearJobs()
 
@@ -207,7 +224,7 @@ interface OnlineDao {
     suspend fun jobs(): List<AiJob>
 
     @Query(
-        "SELECT ai_jobs.itemId, items.title, provider, auto, note FROM ai_jobs JOIN items ON items.id = ai_jobs.itemId " +
+        "SELECT ai_jobs.itemId, requestId, items.title, provider, auto, note FROM ai_jobs JOIN items ON items.id = ai_jobs.itemId " +
             "ORDER BY ai_jobs.createdAt",
     )
     fun observePending(): Flow<List<PendingRequest>>

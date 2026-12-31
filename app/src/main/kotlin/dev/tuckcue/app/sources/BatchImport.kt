@@ -115,7 +115,9 @@ class BatchImport(
     /** Stops what has not happened yet. Links already saved stay. */
     suspend fun cancel(batch: Long) = repository.db.withWriteTransaction {
         online.skipPending(batch)
-        online.sourcesOfBatch(batch).filter { it.pending }.forEach { retriever.drop(it, "Import cancelled before it was fetched.") }
+        // A refresh the owner asked for separately is not part of the import's queue.
+        online.sourcesOfBatch(batch).filter { it.pending && it.batchId == batch }
+            .forEach { retriever.drop(it, "Import cancelled before it was fetched.") }
         online.setBatchState(batch, BatchState.CANCELLED)
     }
 
@@ -125,7 +127,12 @@ class BatchImport(
         online.sourcesOfBatch(batch)
             .filter { !it.pending && !it.hasContent && it.state in RETRYABLE }
             .forEach {
-                repository.putSource(it.copy(state = LinkState.AWAITING, note = "", pending = true, attempts = 0, nextAttemptAt = 0))
+                repository.putSource(
+                    it.copy(
+                        state = LinkState.AWAITING, note = "", pending = true, attempts = 0, nextAttemptAt = 0,
+                        batchId = batch, requestId = Retriever.newRequest(),
+                    ),
+                )
             }
         online.setBatchState(batch, BatchState.RUNNING)
     }

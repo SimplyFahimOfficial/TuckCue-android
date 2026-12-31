@@ -145,7 +145,7 @@ class Online(
         credentials.remove(provider)
         settings.pause(provider, null)
         if (settings.consent == provider) settings.revokeAutomatic()
-        repository.online.jobs().filter { it.provider == provider.name }.forEach { ai.cancel(it.itemId) }
+        repository.online.jobs().filter { it.provider == provider.name }.forEach { ai.cancel(it.itemId, it.requestId) }
         kick()
     }
 

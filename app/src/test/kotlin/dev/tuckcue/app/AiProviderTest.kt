@@ -137,6 +137,22 @@ class AiProviderTest {
     }
 
     @Test
+    fun aDateIsKeptOnlyWhenTheQuoteStatesTheWholeDate() {
+        fun date(quote: String, date: String, content: String = quote) =
+            ResponseValidator.validate(aiReply(fact("deadline", "Pay", quote, date = date)), content).facts.single().date
+        assertEquals(null, date("Pay 5 dollars by Friday", "2030-12-05"))
+        assertEquals(null, date("due on the 5th", "2027-01-05"))
+        assertEquals(null, date("5 January", "2027-01-05"))
+        assertEquals(null, date("on 5 March 2027", "2027-01-05"))
+        assertEquals("2027-01-01", date("by 1 January 2027", "2027-01-01"))
+        assertEquals("2027-01-05", date("on Jan 5, 2027", "2027-01-05"))
+        assertEquals("2027-01-05", date("on 2027-01-05", "2027-01-05"))
+        assertEquals("2027-01-05", date("on 05/01/2027", "2027-01-05"))
+        assertEquals("2027-05-01", date("on 05/01/2027", "2027-05-01"))
+        assertEquals(null, date("on 05/01/2027", "2027-01-06"))
+    }
+
+    @Test
     fun wrongTypesFormatsAndLengthsRejectTheWholeReply() {
         fun rejected(json: String, strict: Boolean = false) =
             runCatching { ResponseValidator.validate(json, CONTENT, strict) }.exceptionOrNull() is InvalidResponseException

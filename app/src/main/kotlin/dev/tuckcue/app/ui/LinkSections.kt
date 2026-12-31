@@ -216,8 +216,11 @@ fun AiSection(viewModel: MainViewModel, online: OnlineViewModel, item: Item, rea
             TextButton(onClick = { menu = true }) { Text("AI options") }
             DropdownMenu(menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem({ Text("Analyse with AI…") }, onClick = { menu = false; viewModel.open(Route.analyse(item.id)) })
-                if (job != null) {
-                    DropdownMenuItem({ Text("Cancel pending request") }, onClick = { menu = false; online.act { ai.cancel(item.id); "Cancelled." } })
+                job?.let { waiting ->
+                    DropdownMenuItem(
+                        { Text("Cancel pending request") },
+                        onClick = { menu = false; online.act { ai.cancel(item.id, waiting.requestId); "Cancelled." } },
+                    )
                 }
                 if (result != null) {
                     DropdownMenuItem({ Text("Remove AI results") }, onClick = { menu = false; online.act { ai.removeResult(item.id); null } })
@@ -234,8 +237,10 @@ fun AiSection(viewModel: MainViewModel, online: OnlineViewModel, item: Item, rea
                 Text(waiting.note.ifEmpty { "Queued." }, style = MaterialTheme.typography.bodySmall)
                 if (waiting.nextAttemptAt != Long.MAX_VALUE) LinearProgressIndicator(Modifier.fillMaxWidth())
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                    TextButton(onClick = { online.act { ai.retry(item.id); kick(); null } }) { Text("Retry now") }
-                    TextButton(onClick = { online.act { ai.cancel(item.id); "Cancelled." } }) { Text("Cancel") }
+                    TextButton(onClick = {
+                        online.act { if (ai.retry(item.id, waiting.requestId)) kick().let { null } else "This request is no longer waiting." }
+                    }) { Text("Retry now") }
+                    TextButton(onClick = { online.act { ai.cancel(item.id, waiting.requestId); "Cancelled." } }) { Text("Cancel") }
                 }
             }
         }

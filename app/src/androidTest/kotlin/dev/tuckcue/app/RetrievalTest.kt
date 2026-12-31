@@ -229,7 +229,7 @@ class RetrievalTest {
         fixture.fetcher.during = { fixture.setPrivacy(private.id, Privacy.PRIVATE) }
         online.run()
         assertFalse(fixture.source(private.id)!!.hasContent)
-        assertEquals("A note that is not the title", fixture.item(private.id).let { "A note that is not the title" })
+        assertEquals(private.title, fixture.item(private.id).title)
 
         val deleted = fixture.link("https://example.com/other")
         fixture.fetcher.pages["https://example.com/other"] = page("https://example.com/other", html("Gone"))

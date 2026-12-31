@@ -608,12 +608,13 @@ interface LibraryDao {
         Folder::class, ItemCollection::class, Membership::class, Attachment::class, EditDraft::class,
         Source::class, AiJob::class, AiResult::class, Usage::class, ImportBatch::class, ImportEntry::class,
     ],
-    version = 5,
+    version = 6,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
         AutoMigration(from = 2, to = 3),
         AutoMigration(from = 3, to = 4, spec = ReadAttachments::class),
         AutoMigration(from = 4, to = 5),
+        AutoMigration(from = 5, to = 6, spec = RequestIds::class),
     ],
 )
 abstract class TuckCueDatabase : RoomDatabase() {
@@ -621,6 +622,14 @@ abstract class TuckCueDatabase : RoomDatabase() {
     abstract fun reminders(): ReminderDao
     abstract fun library(): LibraryDao
     abstract fun online(): OnlineDao
+}
+
+/** Gives requests queued by version 5 an identity of their own. */
+class RequestIds : AutoMigrationSpec {
+    override suspend fun onPostMigrate(connection: SQLiteConnection) {
+        connection.execSQL("UPDATE ai_jobs SET requestId = lower(hex(randomblob(16))) WHERE requestId = ''")
+        connection.execSQL("UPDATE sources SET requestId = lower(hex(randomblob(16))) WHERE requestId = ''")
+    }
 }
 
 /** Version 3 stored "" both for "nothing found" and "stopped while reading": read those once more. */
