@@ -18,6 +18,7 @@ import dev.tuckcue.app.security.AppLock
 import dev.tuckcue.app.storage.Recurrence
 import dev.tuckcue.app.storage.Reminder
 import dev.tuckcue.app.storage.ReminderDao
+import dev.tuckcue.app.storage.Repository
 import dev.tuckcue.app.storage.ReminderState
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -81,13 +82,9 @@ class ReminderScheduler(
     private val notifications = context.getSystemService(NotificationManager::class.java)
     private val mutex = Mutex()
 
-    fun canUseExactAlarms() = Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()
+    fun canUseExactAlarms() = canUseExactAlarms(context)
 
-    fun notificationsEnabled(): Boolean {
-        createChannel()
-        return notifications.areNotificationsEnabled() &&
-            notifications.getNotificationChannel(CHANNEL).importance != NotificationManager.IMPORTANCE_NONE
-    }
+    fun notificationsEnabled() = notificationsEnabled(context)
 
     /** Returns the stored reminder, or null when the time is already past. */
     suspend fun create(itemId: Long, text: String, start: LocalDateTime, recurrence: Recurrence): Reminder? = mutex.withLock {
@@ -131,15 +128,27 @@ class ReminderScheduler(
     /**
      * Deletes, trashes or completes an item, silencing its reminders under the same lock alarms, Done and Snooze take. An alarm
      * that already read its row therefore finishes first, and its alert and alarm are removed here,
-     * or it runs afterwards and finds nothing.
+     * or it runs afterwards and finds nothing. [delete] returns false if it decided to leave the
+     * item alone, and then its alarms and alerts are left alone too.
      */
-    suspend fun deleteItem(itemId: Long, delete: suspend () -> Unit) = mutex.withLock {
+    suspend fun deleteItem(itemId: Long, delete: suspend () -> Boolean): Boolean = mutex.withLock {
         val ids = dao.forItem(itemId).map { it.id }
-        delete()
+        if (!delete()) return@withLock false
         ids.forEach {
             disarm(it)
             notifications.cancel(it.toInt())
         }
+        true
+    }
+
+    /**
+     * Permanently deletes what has been in the trash since before [before]. Each item is checked
+     * again as it is deleted; [listed] lets a test change one in between. Returns what was deleted.
+     */
+    suspend fun purgeTrash(repository: Repository, before: Long, listed: suspend () -> Unit = {}): List<Long> {
+        val ids = repository.items.trashedBefore(before)
+        listed()
+        return ids.filter { id -> deleteItem(id) { repository.deleteTrashed(id, before) } }
     }
 
     /**
@@ -240,11 +249,7 @@ class ReminderScheduler(
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-    private fun createChannel() {
-        notifications.createNotificationChannel(
-            NotificationChannel(CHANNEL, context.getString(R.string.channel_reminders), NotificationManager.IMPORTANCE_HIGH),
-        )
-    }
+    private fun createChannel() = createChannel(context)
 
     private fun notify(reminder: Reminder, delivery: Long) {
         createChannel()
@@ -283,6 +288,23 @@ class ReminderScheduler(
     }
 
     companion object {
+        // These need no storage, so screens can ask before the library has opened.
+        fun canUseExactAlarms(context: Context) =
+            Build.VERSION.SDK_INT < 31 || context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
+
+        fun notificationsEnabled(context: Context): Boolean {
+            createChannel(context)
+            val notifications = context.getSystemService(NotificationManager::class.java)
+            return notifications.areNotificationsEnabled() &&
+                notifications.getNotificationChannel(CHANNEL).importance != NotificationManager.IMPORTANCE_NONE
+        }
+
+        private fun createChannel(context: Context) {
+            context.getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(CHANNEL, context.getString(R.string.channel_reminders), NotificationManager.IMPORTANCE_HIGH),
+            )
+        }
+
         const val CHANNEL = "reminders"
         const val ACTION_FIRE = "dev.tuckcue.app.FIRE"
         const val ACTION_DONE = "dev.tuckcue.app.DONE"

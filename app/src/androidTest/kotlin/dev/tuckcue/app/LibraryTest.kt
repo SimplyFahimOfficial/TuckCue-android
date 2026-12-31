@@ -1,5 +1,6 @@
 package dev.tuckcue.app
 
+import androidx.room3.useWriterConnection
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.tuckcue.app.capture.Importer
@@ -15,6 +16,8 @@ import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.storage.ReadableExport
 import dev.tuckcue.app.storage.Reminder
+import dev.tuckcue.app.storage.ReminderState
+import dev.tuckcue.app.storage.isOutOfSpace
 import dev.tuckcue.app.storage.Repository
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -228,6 +231,63 @@ class LibraryTest {
         assertTrue(entries.values.any { it == "attached" })
         assertFalse(entries.values.any { "thrown away" in it })
         assertTrue(entries.keys.none { ".." in it.split('/') })
+    }
+
+    @Test
+    fun aTrashedItemsDraftWaitsWithIt(): Unit = runBlocking {
+        val item = note("drafted")
+        repository.library.putDraft(item.id, item.title, "typed", item.title, item.body, 1)
+        repository.trash(item.id, 5)
+        assertEquals(0, repository.library.observeDrafts(-1).first().size)
+        repository.restoreFromTrash(item.id)
+        assertEquals("typed", repository.library.observeDrafts(-1).first().single().body)
+    }
+
+    @Test
+    fun aBackupThatBringsAnItemOutOfTheTrashDoesNotLeaveAMissedAlertDue(): Unit = runBlocking {
+        val item = note("old reminder")
+        repository.reminders.insert(Reminder(itemId = item.id, text = "t", startLocal = "2020-01-01T09:00", nextAt = 1))
+        val archive = ByteArrayOutputStream().also { Backup(repository, iterations = 10_000).export(it, passphrase) }.toByteArray()
+        repository.trash(item.id, 5)
+        Backup(repository).restore(archive.inputStream(), passphrase)
+        assertEquals(ReminderState.FIRED, repository.reminders.forItem(item.id).single().state)
+    }
+
+    @Test
+    fun aRestoreReportsAFileThatIsNoLongerOnThePhone(): Unit = runBlocking {
+        val item = note("had a file")
+        val file = attach(item.id, "x.txt", "x")
+        val archive = ByteArrayOutputStream().also { Backup(repository, iterations = 10_000).export(it, passphrase) }.toByteArray()
+        assertEquals(0, Backup(repository).restore(archive.inputStream(), passphrase).conflicts.size)
+        repository.detach(file.id)
+        assertEquals(listOf(item.title), Backup(repository).restore(archive.inputStream(), passphrase).conflicts)
+    }
+
+    @Test
+    fun foldingARowOutOfAPrivateFolderKeepsTheResultPrivate(): Unit = runBlocking {
+        val secret = repository.library.insert(Folder(name = "secret", isPrivate = true))
+        val open = repository.library.insert(Folder(name = "open"))
+        val failed = repository.insert(
+            Item(kind = Kind.FILE, title = "f", body = "note", captureStatus = CaptureStatus.FAILED, folderId = secret, createdAt = 1),
+        )
+        val stored = repository.attachments.write("y".byteInputStream())
+        val saved = repository.insert(
+            Item(kind = Kind.FILE, title = "s", attachment = stored.name, sha256 = stored.sha256, folderId = open, createdAt = 2),
+        )
+        repository.replaceFailed(failed.id, saved.id, 3)
+        assertEquals(Privacy.PRIVATE, repository.effectivePrivacy(repository.items.get(saved.id)!!))
+    }
+
+    @Test
+    fun aFullDatabaseIsReportedAsFullStorage(): Unit = runBlocking {
+        val item = note("fits")
+        library.db.useWriterConnection { connection ->
+            val pages = connection.usePrepared("PRAGMA page_count") { it.step(); it.getLong(0) }
+            connection.usePrepared("PRAGMA max_page_count = $pages") { it.step() }
+        }
+        val failure = runCatching { repository.edit(item.id, 2) { it.copy(body = "word ".repeat(200_000)) } }.exceptionOrNull()
+        assertTrue("$failure", failure!!.isOutOfSpace())
+        assertEquals("fits", repository.items.get(item.id)!!.body)
     }
 
     @Test

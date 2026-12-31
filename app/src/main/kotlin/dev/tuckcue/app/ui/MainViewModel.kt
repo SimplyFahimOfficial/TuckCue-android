@@ -59,6 +59,8 @@ import java.io.File
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.random.Random
 
 /** [conflicts] are items that differ from the backup; the phone's copy was kept. */
 data class RestoreResult(val summary: String, val conflicts: List<String> = emptyList())
@@ -70,16 +72,44 @@ data class ListState(
     val loading: Boolean = true,
 )
 
-/** What an open editor started from. [title] and [body] are the text to show, recovered or current. */
-data class EditorState(
+/**
+ * One editing session of one item. Keystrokes and pending writes belong to the session they were
+ * made in, so they cannot land on whichever editor happens to be open by the time they run.
+ */
+class EditorState(
     val itemId: Long,
-    val title: String,
-    val body: String,
-    val baseTitle: String,
-    val baseBody: String,
-    /** True when [title] and [body] come from a draft that was never applied. */
+    title: String,
+    body: String,
+    /** The item's text when the edit started, for the three-way merge. */
+    @Volatile var baseTitle: String,
+    @Volatile var baseBody: String,
+    /** True when the text comes from a draft that was never applied. */
     val recovered: Boolean = false,
-)
+) {
+    /** Unrepeatable, so the screen never restores text fields saved by another session. */
+    val session = Random.nextLong()
+
+    /** The latest title and body typed, kept together. */
+    @Volatile var text = title to body
+    val title get() = text.first
+    val body get() = text.second
+
+    /** Set once the text was applied or discarded; nothing may be written for it again. */
+    @Volatile var closed = false
+        private set
+
+    /** Ignored once closed, so a keystroke is either seen by whoever closes the session or refused. */
+    @Synchronized fun type(title: String, body: String) {
+        if (!closed) text = title to body
+    }
+
+    @Synchronized fun close() {
+        closed = true
+    }
+
+    /** Set when the item changed underneath the edit and the owner has to choose. */
+    var conflict by mutableStateOf<Item?>(null)
+}
 
 data class Draft(val text: String = "", val revision: Long = 0)
 
@@ -444,14 +474,22 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Removes for good. Used from the trash and for captures that never finished. */
     fun delete(id: Long) = run {
-        app.reminders.deleteItem(id) { app.repository.delete(id) }
+        // Only what is still in the trash: it may have been restored since the question was asked.
+        if (app.reminders.deleteItem(id) { app.repository.deleteTrashed(id, Long.MAX_VALUE) }) forget(id)
+    }
+
+    private fun forget(id: Long) {
+        sessions.remove(id)?.close()
         // If its file is still arriving, stop waiting for it so the rest of the batch continues.
         app.importer.stop(id)
         closeItem(id)
     }
 
     fun trash(id: Long) = run {
-        app.reminders.deleteItem(id) { app.repository.trash(id, System.currentTimeMillis()) }
+        app.reminders.deleteItem(id) {
+            app.repository.trash(id, System.currentTimeMillis())
+            true
+        }
         app.importer.stop(id)
         closeItem(id)
         undoable.value = "Moved to trash." to { restoreFromTrash(id) }
@@ -462,16 +500,16 @@ class MainViewModel @JvmOverloads constructor(
         app.reminders.rearm(id)
     }
 
-    fun emptyTrash() = run {
-        app.repository.items.trashedBefore(Long.MAX_VALUE).forEach { id ->
-            app.reminders.deleteItem(id) { app.repository.delete(id) }
-        }
+    fun emptyTrash() {
+        // What was in the trash when the owner confirmed, not what arrives while this runs.
+        val confirmed = System.currentTimeMillis() + 1
+        run { app.reminders.purgeTrash(app.repository, confirmed).forEach(::forget) }
     }
 
     fun setDone(id: Long, done: Boolean) = run {
         val now = System.currentTimeMillis()
         if (done) {
-            app.reminders.deleteItem(id) { app.repository.setDone(id, true, now) }
+            app.reminders.deleteItem(id) { app.repository.setDone(id, true, now) != null }
         } else {
             app.repository.setDone(id, false, now)
             app.reminders.rearm(id)
@@ -554,128 +592,178 @@ class MainViewModel @JvmOverloads constructor(
     var editor by mutableStateOf<EditorState?>(null)
         private set
 
-    /** Set when the item changed underneath the edit and the owner has to choose. */
-    var conflict by mutableStateOf<Item?>(null)
-        private set
+    /** The newest session of each item edited and not yet applied or discarded. */
+    private val sessions = ConcurrentHashMap<Long, EditorState>()
+
+    /** Serialises every draft read and write. */
+    private val draftWrites = Mutex()
+
+    /** Counts editor requests, so a slow load never replaces a newer one. */
+    private var loads = 0
 
     /** Loads a draft if one was left behind, otherwise the item as it is. */
     fun startEditing(itemId: Long) {
-        if (editor?.itemId == itemId) return
-        editor = null
-        conflict = null
+        val request = ++loads
+        if (editor?.itemId != itemId) editor = null
         run {
-            val draft = app.repository.library.draft(itemId)
-            val item = app.repository.items.get(itemId)
-            val state = when {
-                draft != null -> EditorState(itemId, draft.title, draft.body, draft.baseTitle, draft.baseBody, recovered = true)
-                item != null -> EditorState(itemId, item.title, item.body, item.title, item.body)
-                itemId == EditDraft.NEW_NOTE -> EditorState(itemId, "", "", "", "")
-                else -> null
-            }
-            withContext(Dispatchers.Main) {
-                if (state == null) {
-                    message.value = GONE
-                    closeItem(itemId)
-                } else {
-                    editor = state
+            draftWrites.withLock {
+                // Whatever an earlier session of this item still holds is written before reading.
+                val previous = sessions[itemId]
+                val before = previous?.text
+                val flushed = previous == null || runCatching { write(previous) }.isSuccess
+                val draft = app.repository.library.draft(itemId)
+                val item = app.repository.items.get(itemId)
+                val loaded = when {
+                    !flushed -> previous
+                    draft != null -> EditorState(itemId, draft.title, draft.body, draft.baseTitle, draft.baseBody, recovered = true)
+                    item != null -> EditorState(itemId, item.title, item.body, item.title, item.body)
+                    itemId == EditDraft.NEW_NOTE -> EditorState(itemId, "", "", "", "")
+                    else -> null
+                }
+                withContext(Dispatchers.Main) {
+                    if (request != loads) return@withContext
+                    if (loaded == null) {
+                        message.value = GONE
+                        closeItem(itemId)
+                        return@withContext
+                    }
+                    // Keep the session, and its cursor, if it was typed into meanwhile or nothing differs,
+                    // as after a rotation or a short detour.
+                    val same = previous != null && !previous.closed && (
+                        previous.text != before || previous.text == loaded.text &&
+                            previous.baseTitle == loaded.baseTitle && previous.baseBody == loaded.baseBody
+                        )
+                    val session = if (same) previous!! else loaded
+                    sessions[itemId] = session
+                    editor = session
                 }
             }
         }
     }
 
-    private val draftWrites = Mutex()
+    /** Remembers what was typed at once, so no later step can work from older text. */
+    fun typed(session: EditorState, title: String, body: String) = session.type(title, body)
 
     /** Called as the owner types. Keeps the text safe without touching the item. */
-    fun keepDraft(title: String, body: String) {
-        val state = editor ?: return
-        val changed = title != state.baseTitle || body != state.baseBody
-        editor = state.copy(title = title, body = body)
-        run {
-            draftWrites.withLock {
-                // A newer call may already be waiting, or the edit may have been applied: write only the latest.
-                val latest = editor?.takeIf { it.itemId == state.itemId } ?: return@withLock
-                if (changed) {
-                    app.repository.library.putDraft(
-                        latest.itemId, latest.title, latest.body, latest.baseTitle, latest.baseBody, System.currentTimeMillis(),
-                    )
-                } else {
-                    app.repository.library.dropDraft(latest.itemId)
-                }
-            }
+    fun keepDraft(session: EditorState, title: String, body: String) {
+        if (session.closed) return
+        typed(session, title, body)
+        run { draftWrites.withLock { write(session) } }
+    }
+
+    /** Call with [draftWrites] held. Decides from the latest text, whenever it gets to run. */
+    private suspend fun write(session: EditorState) {
+        if (session.closed || sessions[session.itemId] !== session) return
+        val (title, body) = session.text
+        if (title != session.baseTitle || body != session.baseBody) {
+            app.repository.library.putDraft(
+                session.itemId, title, body, session.baseTitle, session.baseBody, System.currentTimeMillis(),
+            )
+        } else {
+            app.repository.library.dropDraft(session.itemId)
         }
     }
 
     /** Applies the edit and leaves the editor, unless it conflicts or cannot be written. */
-    fun finishEditing(title: String, body: String) = run {
-        draftWrites.withLock {
-            // Read under the lock: a second tap on Done finds nothing left to apply.
-            val state = editor ?: return@run
-            val now = System.currentTimeMillis()
-            if (state.itemId == EditDraft.NEW_NOTE) {
-                if (title.isNotBlank() || body.isNotBlank()) insertNote(title, body)
-                app.repository.library.dropDraft(EditDraft.NEW_NOTE)
-            } else {
-                val draft = EditDraft(state.itemId, title, body, state.baseTitle, state.baseBody, now)
-                when (val result = app.repository.commit(draft, now)) {
-                    Repository.Commit.Saved -> {
-                        AnalysisWorker.enqueue(app, state.itemId)
-                        message.value = "Saved."
-                    }
-                    Repository.Commit.Unchanged -> Unit
-                    Repository.Commit.Gone -> {
-                        // Merged or deleted under the editor: the typed text must not be lost.
-                        insertNote(title, body)
-                        app.repository.library.dropDraft(state.itemId)
-                        message.value = "The item no longer exists, so your text was saved as a new note."
-                    }
-                    is Repository.Commit.Conflict -> {
-                        app.repository.library.putDraft(state.itemId, title, body, state.baseTitle, state.baseBody, now)
-                        withContext(Dispatchers.Main) {
-                            editor = state.copy(title = title, body = body)
-                            conflict = result.current
-                        }
-                        return@run
-                    }
+    fun finishEditing(session: EditorState, title: String, body: String) {
+        typed(session, title, body)
+        run { if (draftWrites.withLock { apply(session) }) leave(session) }
+    }
+
+    /** Call with [draftWrites] held. False if there was nothing to apply or a choice is needed. */
+    private suspend fun apply(session: EditorState): Boolean {
+        // A second tap on Done finds nothing left to apply.
+        if (session.closed) return false
+        val applied = session.text
+        val (title, body) = applied
+        val now = System.currentTimeMillis()
+        var target: Long? = session.itemId
+        if (session.itemId == EditDraft.NEW_NOTE) {
+            target = if (title.isNotBlank() || body.isNotBlank()) insertNote(title, body).id else null
+            app.repository.library.dropDraft(EditDraft.NEW_NOTE)
+        } else {
+            val draft = EditDraft(session.itemId, title, body, session.baseTitle, session.baseBody, now)
+            when (val result = app.repository.commit(draft, now)) {
+                Repository.Commit.Saved -> {
+                    AnalysisWorker.enqueue(app, session.itemId)
+                    message.value = "Saved."
+                }
+                Repository.Commit.Unchanged -> Unit
+                Repository.Commit.Gone -> {
+                    // Merged or deleted under the editor: the typed text must not be lost.
+                    target = insertNote(title, body).id
+                    app.repository.library.dropDraft(session.itemId)
+                    message.value = "The item no longer exists, so your text was saved as a new note."
+                }
+                is Repository.Commit.Conflict -> {
+                    app.repository.library.putDraft(session.itemId, title, body, session.baseTitle, session.baseBody, now)
+                    withContext(Dispatchers.Main) { session.conflict = result.current }
+                    return false
                 }
             }
-            editor = null
         }
-        withContext(Dispatchers.Main) { back() }
+        close(session)
+        // Typed while the save was running: offered again as an unsaved edit.
+        val later = session.text
+        if (later != applied && target != null) {
+            app.repository.library.putDraft(target, later.first, later.second, title, body, now)
+        }
+        return true
+    }
+
+    private fun close(session: EditorState) {
+        session.close()
+        sessions.remove(session.itemId, session)
+    }
+
+    private suspend fun leave(session: EditorState) = withContext(Dispatchers.Main) {
+        if (editor === session) editor = null
+        // Only if that editor is still in front; the owner may have moved on.
+        if (stack.value.last() == Route.edit(session.itemId)) back()
     }
 
     enum class Resolution { MINE, SAVED, BOTH }
 
-    fun resolveConflict(resolution: Resolution) {
-        val state = editor ?: return
-        val current = conflict ?: return
-        conflict = null
+    fun resolveConflict(session: EditorState, resolution: Resolution) {
+        val current = session.conflict ?: return
+        session.conflict = null
         if (resolution == Resolution.MINE) {
-            editor = state.copy(baseTitle = current.title, baseBody = current.body)
-            finishEditing(state.title, state.body)
+            session.baseTitle = current.title
+            session.baseBody = current.body
+            finishEditing(session, session.title, session.body)
             return
         }
         run {
             draftWrites.withLock {
-                if (resolution == Resolution.BOTH) insertNote(state.title, state.body)
-                app.repository.library.dropDraft(state.itemId)
-                editor = null
+                if (session.closed) return@run
+                if (resolution == Resolution.BOTH) insertNote(session.title, session.body)
+                app.repository.library.dropDraft(session.itemId)
+                close(session)
             }
-            withContext(Dispatchers.Main) { back() }
+            leave(session)
         }
     }
 
     /** Creates the note now, so files can be added to it, and continues editing it. */
-    fun saveNewNoteForAttachments(title: String, body: String, then: (Long) -> Unit) = run {
-        val id = draftWrites.withLock {
-            if (editor?.itemId != EditDraft.NEW_NOTE) return@run
-            val item = insertNote(title, body)
-            app.repository.library.dropDraft(EditDraft.NEW_NOTE)
-            editor = EditorState(item.id, item.title, body, item.title, body)
-            item.id
-        }
-        withContext(Dispatchers.Main) {
-            saved[STACK] = ArrayList(stack.value.dropLast(1) + Route.edit(id))
-            then(id)
+    fun saveNewNoteForAttachments(session: EditorState, title: String, body: String, then: (Long) -> Unit) {
+        typed(session, title, body)
+        run {
+            val next = draftWrites.withLock {
+                if (session.closed) return@run
+                val item = insertNote(session.title, session.body)
+                app.repository.library.dropDraft(EditDraft.NEW_NOTE)
+                close(session)
+                // Anything typed while the note was being created carries over.
+                val (laterTitle, laterBody) = session.text
+                EditorState(item.id, laterTitle.ifEmpty { item.title }, laterBody, item.title, item.body)
+                    .also { sessions[item.id] = it }
+            }
+            withContext(Dispatchers.Main) {
+                if (stack.value.last() != Route.edit(EditDraft.NEW_NOTE)) return@withContext
+                editor = next
+                saved[STACK] = ArrayList(stack.value.dropLast(1) + Route.edit(next.itemId))
+                then(next.itemId)
+            }
         }
     }
 

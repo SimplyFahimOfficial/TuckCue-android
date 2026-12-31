@@ -409,7 +409,11 @@ interface LibraryDao {
     @Query("SELECT * FROM drafts WHERE itemId = :itemId")
     suspend fun draft(itemId: Long): EditDraft?
 
-    @Query("SELECT * FROM drafts WHERE itemId != :except ORDER BY updatedAt DESC")
+    /** A trashed item's draft waits with it, and returns if it is restored. */
+    @Query(
+        "SELECT * FROM drafts WHERE itemId != :except AND itemId NOT IN (SELECT id FROM items WHERE deletedAt IS NOT NULL) " +
+            "ORDER BY updatedAt DESC",
+    )
     fun observeDrafts(except: Long): Flow<List<EditDraft>>
 
     @Query("SELECT count(*) FROM drafts")

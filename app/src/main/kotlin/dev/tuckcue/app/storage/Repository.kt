@@ -63,7 +63,9 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
     /** Moves everything the owner attached to [row] onto [twin], then removes [row]. */
     private suspend fun fold(row: Item, twin: Item, file: StoredFile, now: Long): Item {
         // A new row's default is not a choice; only a changed setting may tighten the saved item.
-        val chosen = row.privacy.takeIf { it != defaultPrivacy(row.kind) }
+        // A private folder or collection on the row being folded in must survive losing its folder.
+        val contained = effectivePrivacy(row.copy(privacy = Privacy.PUBLIC)) == Privacy.PRIVATE
+        val chosen = if (contained) Privacy.PRIVATE else row.privacy.takeIf { it != defaultPrivacy(row.kind) }
         val otherTitle = row.title.takeIf { row.titleEdited && twin.titleEdited && it != twin.title }
         // Whole blocks are compared, so "Pay" is not considered present in "Payment done".
         val notes = listOfNotNull(otherTitle, row.body.takeIf { it.isNotEmpty() })
@@ -163,16 +165,28 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
 
     /** Removes the item for good, with every file, reminder and draft it owns. */
     suspend fun delete(id: Long) {
+        deleteIf(id) { true }
+    }
+
+    /**
+     * Permanent deletion of an item that is still in the trash, and has been since before [before].
+     * False leaves everything as it was: the item was restored, or trashed again, after it was listed.
+     */
+    suspend fun deleteTrashed(id: Long, before: Long): Boolean = deleteIf(id) { it.deletedAt != null && it.deletedAt < before }
+
+    /** [eligible] is checked in the transaction that deletes, so nothing can change in between. */
+    private suspend fun deleteIf(id: Long, eligible: (Item) -> Boolean): Boolean {
         // Read inside the transaction so a file attached a moment ago is not left behind.
         val files = db.withWriteTransaction {
-            val item = items.get(id) ?: return@withWriteTransaction emptyList()
+            val item = items.get(id)?.takeIf(eligible) ?: return@withWriteTransaction null
             val files = listOfNotNull(item.attachment) + library.attachments(id).map { it.file }
             library.dropDraft(id)
             items.unindex(id)
             items.delete(id)
             files.filter { items.attachmentUses(it) == 0 }
         }
-        files.forEach(attachments::delete)
+        files?.forEach(attachments::delete)
+        return files != null
     }
 
     /** Recoverable deletion. Failed captures too: their notes, reminders and added files are real. */

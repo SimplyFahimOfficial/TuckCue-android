@@ -127,11 +127,13 @@ fun TuckCueScreen(viewModel: MainViewModel) {
         }
     }
 
+    // Locking removes the screens; this keeps what was typed into them until they return.
+    val screens = rememberSaveableStateHolder()
     Surface(Modifier.fillMaxSize()) {
         if (lock.locked) {
             LockScreen(lock, activity)
         } else {
-            Shell(viewModel, pickers, activity)
+            screens.SaveableStateProvider("screens") { Shell(viewModel, pickers, activity) }
             if (exporting) {
                 PassphraseDialog(exporting = true, onDismiss = { exporting = false }) { passphrase ->
                     exporting = false

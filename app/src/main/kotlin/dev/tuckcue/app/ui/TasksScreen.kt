@@ -37,9 +37,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.tuckcue.app.App
 import dev.tuckcue.app.R
 import dev.tuckcue.app.storage.Item
+import dev.tuckcue.app.tasks.ReminderScheduler
 import dev.tuckcue.app.tasks.TaskGroups
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -95,13 +95,12 @@ fun TaskRow(viewModel: MainViewModel, task: Item, modifier: Modifier = Modifier)
 @Composable
 fun ReminderPermissions() {
     val context = LocalContext.current
-    val scheduler = (context.applicationContext as App).reminders
     var notifications by remember { mutableStateOf(true) }
     var exact by remember { mutableStateOf(true) }
     // Checked again on every return, since access can be revoked at any time.
     LifecycleResumeEffect(Unit) {
-        notifications = scheduler.notificationsEnabled()
-        exact = scheduler.canUseExactAlarms()
+        notifications = ReminderScheduler.notificationsEnabled(context)
+        exact = ReminderScheduler.canUseExactAlarms(context)
         onPauseOrDispose {}
     }
     fun open(intent: Intent) = context.startActivity(intent)

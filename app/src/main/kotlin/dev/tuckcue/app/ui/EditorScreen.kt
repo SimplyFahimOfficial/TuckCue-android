@@ -31,7 +31,8 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import dev.tuckcue.app.R
 import dev.tuckcue.app.storage.EditDraft
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.onEach
 
 private fun TextFieldState.apply(change: Markdown.Change) = edit {
     replace(change.from, change.to, change.text)
@@ -47,7 +48,7 @@ fun ColumnScope.EditorScreen(viewModel: MainViewModel, id: Long, pickers: Picker
         Loading()
         return
     }
-    key(id) { Editor(viewModel, state, pickers) }
+    key(state.session) { Editor(viewModel, state, pickers) }
 }
 
 @Composable
@@ -55,15 +56,20 @@ private fun ColumnScope.Editor(viewModel: MainViewModel, state: EditorState, pic
     val title = rememberTextFieldState(state.title)
     val body = rememberTextFieldState(state.body)
     val isNew = state.itemId == EditDraft.NEW_NOTE
-    fun keep() = viewModel.keepDraft(title.text.toString(), body.text.toString())
-    fun finish() = viewModel.finishEditing(title.text.toString(), body.text.toString())
+    fun keep() = viewModel.keepDraft(state, title.text.toString(), body.text.toString())
+    fun finish() = viewModel.finishEditing(state, title.text.toString(), body.text.toString())
 
     // Autosave: the draft follows typing, and is flushed when the app leaves the screen.
     LaunchedEffect(Unit) {
-        snapshotFlow { title.text.toString() to body.text.toString() }.collectLatest {
-            delay(400)
-            if (it.first != viewModel.editor?.title || it.second != viewModel.editor?.body) keep()
-        }
+        snapshotFlow { title.text.toString() to body.text.toString() }
+            // Every change is remembered at once; the disk write follows at most every 400 ms, so
+            // typing without a pause cannot hold it off.
+            .onEach { viewModel.typed(state, it.first, it.second) }
+            .conflate()
+            .collect {
+                keep()
+                delay(400)
+            }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { keep() }
     // Navigating away by another route, such as the rail or a notification, keeps the last keystrokes.
@@ -96,7 +102,7 @@ private fun ColumnScope.Editor(viewModel: MainViewModel, state: EditorState, pic
         ActionIcon(R.drawable.ic_checklist, "Checklist") { prefix("- [ ] ") }
         ActionIcon(R.drawable.ic_attach, "Add files", !isNew || title.text.isNotBlank() || body.text.isNotBlank()) {
             if (isNew) {
-                viewModel.saveNewNoteForAttachments(title.text.toString(), body.text.toString(), pickers.attach)
+                viewModel.saveNewNoteForAttachments(state, title.text.toString(), body.text.toString(), pickers.attach)
             } else {
                 keep()
                 pickers.attach(state.itemId)
@@ -104,13 +110,13 @@ private fun ColumnScope.Editor(viewModel: MainViewModel, state: EditorState, pic
         }
     }
 
-    viewModel.conflict?.let { current ->
+    state.conflict?.let { current ->
         ChoiceDialog("This item changed while you were editing", onDismiss = {}) {
             Text("Saved now: " + current.body.take(300).ifEmpty { current.title })
             Text("Yours: " + body.text.toString().take(300).ifEmpty { title.text.toString() })
-            TextButton(onClick = { viewModel.resolveConflict(MainViewModel.Resolution.MINE) }) { Text("Keep mine") }
-            TextButton(onClick = { viewModel.resolveConflict(MainViewModel.Resolution.SAVED) }) { Text("Keep the saved version") }
-            TextButton(onClick = { viewModel.resolveConflict(MainViewModel.Resolution.BOTH) }) { Text("Keep both") }
+            TextButton(onClick = { viewModel.resolveConflict(state, MainViewModel.Resolution.MINE) }) { Text("Keep mine") }
+            TextButton(onClick = { viewModel.resolveConflict(state, MainViewModel.Resolution.SAVED) }) { Text("Keep the saved version") }
+            TextButton(onClick = { viewModel.resolveConflict(state, MainViewModel.Resolution.BOTH) }) { Text("Keep both") }
         }
     }
 }

@@ -84,9 +84,7 @@ class App : Application() {
                 repository.attachments.deleteLeftovers(repository.items.attachmentNames().toSet(), processStart)
                 repository.items.needingAnalysis().forEach { AnalysisWorker.enqueue(this@App, it) }
                 reminders.reconcile()
-                repository.items.trashedBefore(processStart - TRASH_DAYS * 86_400_000L).forEach { id ->
-                    reminders.deleteItem(id) { repository.delete(id) }
-                }
+                reminders.purgeTrash(repository, processStart - TRASH_DAYS * 86_400_000L)
             } catch (e: Exception) {
                 // Recovery runs again next launch; a failure here must not crash the app.
                 Log.e("TuckCue", "Startup recovery failed: ${e.javaClass.simpleName}")

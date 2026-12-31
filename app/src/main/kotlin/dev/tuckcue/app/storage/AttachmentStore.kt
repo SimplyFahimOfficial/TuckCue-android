@@ -22,7 +22,9 @@ fun streamingAead(keyMaterial: ByteArray) = AesGcmHkdfStreaming(keyMaterial, "Hm
 
 /** Whether [this] or one of its causes is the storage-full error. */
 fun Throwable.isOutOfSpace(): Boolean = generateSequence(this) { it.cause }.take(8).any {
-    (it is ErrnoException && it.errno == OsConstants.ENOSPC) || it.message?.contains("ENOSPC") == true
+    (it is ErrnoException && it.errno == OsConstants.ENOSPC) || it.message?.contains("ENOSPC") == true ||
+        // The database reports a full disk in its own words.
+        it.message?.contains("database or disk is full") == true
 }
 
 class FileTooLargeException(val limit: Long) : IOException("File exceeds the ${limit / (1 shl 20)} MB import limit")

@@ -183,7 +183,10 @@ class ShareViewModel @JvmOverloads constructor(
     /** Removes what this share created; earlier duplicates stay. */
     fun undo() = change {
         state.value.results.filterNot { it.duplicate }.forEach { saved ->
-            app.reminders.deleteItem(saved.item.id) { app.repository.delete(saved.item.id) }
+            app.reminders.deleteItem(saved.item.id) {
+                app.repository.delete(saved.item.id)
+                true
+            }
         }
     }
 

@@ -242,10 +242,13 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
         val ids = mutableMapOf<Long, Long>()
         /** The new row the added files that follow belong to; null if their item was already here. */
         var owner: Long? = null
+        /** Contents of the files already on this phone's copy of that item, by digest. */
+        var kept: Pair<String, Set<String>>? = null
         while (entry != null && (entry.name.startsWith(ITEM) || entry.name.startsWith(ADDED))) {
             if (entry.name.startsWith(ADDED)) {
                 val file = zip.decode(Attachment.serializer())
                 if (zip.nextEntry?.name != FILES + file.file) throw BackupException("Backup is missing files.")
+                kept?.let { (title, digests) -> if (file.sha256 !in digests && title !in conflicts) conflicts += title }
                 owner?.let { itemId ->
                     val stored = stage(zip, file.sha256, staged)
                     repository.attach(itemId, stored, file.name, file.mime)
@@ -260,12 +263,20 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
                 if (zip.nextEntry?.name != FILES + name) throw BackupException("Backup is missing files.")
                 if (existing == null) item = item.copy(attachment = stage(zip, item.sha256, staged).name)
             }
+            kept = existing?.let { found -> found.title to repository.library.attachments(found.id).map { it.sha256 }.toSet() }
             if (existing != null) {
                 owner = null
                 if (existing.title != item.title || existing.body != item.body) conflicts += existing.title
                 if (existing.deletedAt != null && item.deletedAt == null) {
                     // Restoring is how the owner gets a deleted item back.
                     repository.restoreFromTrash(existing.id)
+                    // As after Undo: what fell due while it was in the trash is skipped, not alerted late.
+                    for (stored in repository.reminders.forItem(existing.id)) {
+                        val next = Schedule.restored(stored, System.currentTimeMillis(), ZoneId.systemDefault())
+                        repository.reminders.updateSchedule(
+                            next.id, next.nextAt, next.occurrence, next.snoozedUntil, next.state, next.deliveredAt,
+                        )
+                    }
                     added++
                 } else {
                     present++
