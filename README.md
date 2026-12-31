@@ -4,7 +4,7 @@
 
 TuckCue is a personal Android organizer for links, notes, screenshots, files and tasks. The goal is to find something again using words from its contents and turn dates or commitments into reminders you control.
 
-**Status** · Planning and feasibility testing. This repository has no buildable Android app or APK yet.
+**Status** · M0 feasibility prototype. It builds and passes emulator tests on API 28 and 36; it has not run on a physical phone. See the [M0 report](docs/M0_FEASIBILITY.md). Each CI run attaches a debug APK (`tuckcue-debug-apk`).
 
 ## How it should work
 
@@ -35,17 +35,25 @@ TuckCue is designed for one person, with no social feed, collaboration, advertis
 | Setting | Planned value |
 | --- | --- |
 | Application ID and Kotlin namespace | `dev.tuckcue.app` |
-| Initial version target | `0.1.0` |
+| Version | `0.1.0` |
 | Interface | Kotlin and Jetpack Compose |
 | Storage and search | Room and SQLite full-text search |
 | Background work | WorkManager and AlarmManager |
 
-The first milestone will test real Android share payloads, English, Hindi and Bengali OCR, encrypted search, reminder delivery after reboot and backup recovery.
+Build with JDK 17 or newer and Android SDK platform 37.2:
+
+```sh
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+./gradlew connectedDebugAndroidTest   # needs an emulator or device; uses synthetic data
+```
+
+The scripts in `scripts/` uninstall TuckCue, clear its data, change the clock, disable keyboards and reboot. They run only on an emulator and only with `TUCKCUE_DISPOSABLE_DEVICE=1` set. The release smoke test deletes only the files it created, by exact path, and fails if any `.tcbk` file that existed before it ran was changed or removed.
 
 ## Project documentation
 
 - [Master plan](docs/MASTER_PLAN.md) covers the product and workflows.
 - [Roadmap](docs/ROADMAP.md) lists M0–M10 and release checks.
+- [M0 report](docs/M0_FEASIBILITY.md) records decisions, measurements, limits and the device checklist.
 - [Android architecture](docs/ARCHITECTURE.md) defines the data model and processing queue.
 - [AI providers](docs/AI_PROVIDERS.md) compares routing, quotas and costs.
 - [Privacy](docs/PRIVACY.md) describes consent, encryption and recovery.

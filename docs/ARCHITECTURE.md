@@ -1,6 +1,8 @@
 # Android implementation
 
-Use `dev.tuckcue.app` for the application ID and namespace. Start with a small native project, one app module and clear Kotlin packages. Split Gradle modules only where isolation or build time warrants it. Use Compose and Material 3, ViewModels with StateFlow, coroutines, Room migrations, WorkManager, AlarmManager, OkHttp, Jsoup, Coil, Media3 and Android media APIs. Evaluate SQLCipher for Android with Room, Tesseract language packs and MapLibre. Pin verified compatible versions and record licences. Choose the minimum SDK against the owner's phone and actual dependencies at project setup.
+Use `dev.tuckcue.app` for the application ID and namespace. One app module with clear Kotlin packages; the `ocrbench` module exists only to compare OCR engines in tests and ships nothing. Use Compose and Material 3, ViewModels with StateFlow, coroutines, Room migrations, WorkManager and AlarmManager.
+
+M0 chose Room 3 on the SQLCipher `SQLiteDriver`, FTS5, Tesseract for OCR, Tink streaming AEAD for files and backups, platform `HttpURLConnection` for provider calls, and minSdk 28. Versions are pinned in `gradle/libs.versions.toml`; reasons and measurements are in the [M0 report](M0_FEASIBILITY.md). OkHttp, Jsoup, Coil, Media3, Navigation, DataStore and MapLibre are not dependencies of the app until a milestone needs them.
 
 | Boundary | Responsibility |
 |---|---|

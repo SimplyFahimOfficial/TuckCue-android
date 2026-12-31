@@ -1,6 +1,6 @@
 # Working on TuckCue
 
-Read [the roadmap](docs/ROADMAP.md) and the relevant sections of [the product plan](docs/MASTER_PLAN.md) before changing a feature. The current repository is documentation only. Start with the requested milestone and preserve unrelated work.
+Read [the roadmap](docs/ROADMAP.md) and the relevant sections of [the product plan](docs/MASTER_PLAN.md) before changing a feature. The repository holds the M0 prototype; [docs/M0_FEASIBILITY.md](docs/M0_FEASIBILITY.md) records its decisions and open checks. Start with the requested milestone and preserve unrelated work.
 
 ## Product decisions
 
@@ -16,4 +16,4 @@ Use synthetic fixtures. Never commit personal captures, API tokens, signing keys
 
 ## Verification
 
-Check documentation links for docs-only changes. Once Gradle exists, inspect the wrapper, modules and actual task names before running relevant tests, lint and a debug build. Add migration coverage for schema changes and regression tests for failed saves, consent and retries. Distinguish automated checks from real device testing. Report anything untested and update milestone status only with evidence.
+Check documentation links for docs-only changes. For code changes run `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`; CI also runs instrumentation tests on emulators. Add migration coverage for schema changes and regression tests for failed saves, consent and retries. Distinguish automated checks from real device testing. Report anything untested and update milestone status only with evidence.

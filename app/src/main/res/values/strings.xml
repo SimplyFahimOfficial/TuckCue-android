@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TuckCue</string>
+    <string name="share_label">Save to TuckCue</string>
+    <string name="channel_reminders">Reminders</string>
+    <string name="reminder_title">TuckCue reminder</string>
+    <string name="action_done">Done</string>
+    <string name="action_snooze">Snooze 10 min</string>
+</resources>

@@ -18,6 +18,10 @@
 - Restore into staging, verify schema and files, report conflicts, then commit atomically. Rebuild search and reconcile future alarms. Test wrong password, tampered archive, interrupted restore, clean reinstall and key loss. Keep cloud disabled after restore until explicitly configured.
 - Provider ZDR limits storage. It cannot prevent processing, disclosure of request metadata or all breach risks. Check the account's Data Controls manually before activation. If uncertain, use local mode. Do not describe a setting in the app as proof that ZDR is enabled remotely.
 
+## What M0 enforces
+
+The M0 build declares no `INTERNET` permission, so it cannot send anything. Database, attachments and backups are encrypted as described in the [M0 report](M0_FEASIBILITY.md#5-database-and-encryption-results), which also lists what is not yet done: biometric app lock, strict locked mode and the optional readable export.
+
 ## Provider boundaries
 
 Consent applies to a specific destination, input type and purpose. Check the most restrictive policy across the item, attachments, collection and retrieved assistant context. A provider failure never grants permission to send the same request elsewhere. See [AI providers](AI_PROVIDERS.md).

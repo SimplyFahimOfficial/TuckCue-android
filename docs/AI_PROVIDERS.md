@@ -1,6 +1,6 @@
 # AI providers and cost controls
 
-These are candidates for M0 testing. No provider is configured. The target is ₹0 in recurring service costs on existing hardware.
+These are candidates. M0 checked the official documentation on 29 December 2026 and tested request handling against mocks. No provider is configured and no live inference has been run. The target is ₹0 in recurring service costs on existing hardware. Findings and sources are in the [M0 report](M0_FEASIBILITY.md#7-ai-provider-comparison).
 
 ## Routing
 
@@ -18,7 +18,7 @@ Before dispatch check [privacy rules](PRIVACY.md), consent, revision, account li
 
 ## Cloudflare Workers AI
 
-Test stateless REST inference with GPT-OSS 20B for text. Keep the Workers account on its free plan. Standard stateless processing has documented exceptions, including legal obligations. Operational metadata may remain. Avoid gateway logging, file retention and third-party forwarding.
+Test stateless REST inference with GPT-OSS 20B for text. Cloudflare's JSON Mode model list does not include GPT-OSS, so treat its output as free text and validate it locally. Keep the Workers account on its free plan; some models are refused without a paid plan. Standard stateless processing has documented exceptions, including legal obligations. Operational metadata may remain. Avoid gateway logging, file retention and third-party forwarding.
 
 The planning allowance is 10,000 neurons per day. At 18,182 neurons per million input tokens and 27,273 per million output tokens, 2,000 input plus 500 output tokens consume about 50 neurons. At 75 such operations expect about 3,750 neurons. Recheck current model availability, reasoning tokens and rates before relying on this estimate.
 
@@ -33,8 +33,10 @@ Confirm Zero Data Retention in account settings before activation. Use only stan
 | Candidate | Published free limits to verify in the account |
 |---|---|
 | GPT-OSS 20B or 120B for text | 10 requests/min, 100/day, 8,000 tokens/min, 200,000/day per published row |
-| Qwen3.8 27B for selected images | 10 requests/min, 100/day, 8,000 tokens/min, 200,000/day per published row |
+| Qwen3.8 27B for selected images (Groq lists it as Preview) | 10 requests/min, 100/day, 8,000 tokens/min, 200,000/day per published row |
 | Whisper Large V3 Turbo for approved audio | 10 requests/min, 100/day, 30 audio minutes/hour, 120/day |
+
+These rows are on the Free Plan tab of the rate-limit page. GPT-OSS supports strict JSON schema output. Groq warns that Preview models can be withdrawn at short notice, so image features must not depend on one: test Workers AI Gemma 4 26B (vision) as the alternative.
 
 These are planning inputs, not guaranteed entitlements. Check actual organization limits before enabling a model. Never require a paid fallback. Keep billing off. Model IDs and capabilities belong in a small replaceable adapter. If a model disappears, pause its queue and ask before changing the destination.
 

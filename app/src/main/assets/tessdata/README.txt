@@ -1,0 +1,5 @@
+tessdata_fast 4.1.0 from https://github.com/tesseract-ocr/tessdata_fast (Apache License 2.0).
+SHA-256
+7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2  eng.traineddata
+4c73ffc59d497c186b19d1e90f5d721d678ea6b2e277b719bee4e2af12271825  hin.traineddata
+31163084c279aaebd376216f0c3d5c17ad4b5fee8db49dae79c20000b5de5964  ben.traineddata

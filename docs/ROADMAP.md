@@ -1,6 +1,15 @@
 # TuckCue roadmap
 
-**Current stage** · M0 pending. Only repository documentation exists. All exit checks below are targets.
+**Current stage** · M0 in progress (29 December 2026). The Android project and feasibility prototype exist and pass emulator checks. M0 stays open until the exit checks below marked pending are done. Details are in the [M0 report](M0_FEASIBILITY.md).
+
+| M0 exit check | State |
+|---|---|
+| Real shares from Instagram, YouTube and a browser | Pending, needs the owner's phone |
+| OCR in three scripts | Partial: synthetic text only |
+| Encrypted Room and FTS compatibility | Done on emulators: Room 3, SQLCipher, FTS5 |
+| Cloudflare and Groq limits and retention settings | Partial: documentation checked and mocks tested; live calls and account settings need credentials |
+| Alarm delivery after reboot | Partial: emulator; phone pending |
+| Record failures and fallback choices | Done in the report |
 
 ## Build and release sequence
 
@@ -26,7 +35,7 @@ For a solo developer, budget roughly 4–7 focused development weeks for the off
 
 ### First engineering session
 
-1. Initialize the native Android project in this repository with `dev.tuckcue.app`. Keep the release signing key and its backup outside Git.
+1. Initialize the native Android project in this repository with `dev.tuckcue.app` (done). Keep the release signing key and its backup outside Git (M1; no key exists yet).
 2. Build an incoming-share inspector that displays only payload type and available fields locally. Test the owner's normal share paths. No payload logs or uploads.
 3. Prove one complete vertical workflow with a note, a screenshot and a URL. Save, index, query, confirm a reminder, reboot and recover from backup.
 4. Compare at least ten mixed-language OCR samples per requested script. Record missing or incorrect dates. If accuracy is weak, require corrections rather than silently scheduling.
@@ -60,4 +69,4 @@ Keep a signed personal APK, release notes, schema version and backup instruction
 - [Groq data controls](https://console.groq.com/docs/your-data), [published limits](https://console.groq.com/docs/rate-limits), [account limits](https://console.groq.com/settings/limits) and [vision](https://console.groq.com/docs/vision). Recheck before activation and model changes.
 - [Tesseract language files](https://github.com/tesseract-ocr/tessdata_fast), [YouTube caption permissions](https://developers.google.com/youtube/v3/docs/captions/download), [TMDB attribution](https://developer.themoviedb.org/docs/faq) and [OpenStreetMap tile policy](https://operations.osmfoundation.org/policies/tiles/). Use offline map data whose licence and distribution terms permit the intended use.
 
-The plan assumes one Android owner, no continuous cloud backup and no paid account. Real account quotas, device benchmarks, notification delivery, recognition quality and individual source coverage still require testing. Nothing in this document implies that an APK has been built or that any provider has been configured.
+The plan assumes one Android owner, no continuous cloud backup and no paid account. Real account quotas, phone benchmarks, notification delivery on a phone, recognition quality on real images and individual source coverage still require testing. CI builds a debug APK; no provider has been configured.

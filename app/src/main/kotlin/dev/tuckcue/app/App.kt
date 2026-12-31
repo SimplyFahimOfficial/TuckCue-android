@@ -1,0 +1,101 @@
+package dev.tuckcue.app
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import android.util.Log
+import dev.tuckcue.app.analysis.AnalysisPipeline
+import dev.tuckcue.app.analysis.AnalysisWorker
+import dev.tuckcue.app.capture.Importer
+import dev.tuckcue.app.extract.ContentExtractor
+import dev.tuckcue.app.extract.Ocr
+import dev.tuckcue.app.storage.AttachmentStore
+import dev.tuckcue.app.storage.Backup
+import dev.tuckcue.app.storage.EncryptedDatabase
+import dev.tuckcue.app.storage.Repository
+import dev.tuckcue.app.storage.Vault
+import dev.tuckcue.app.tasks.ReminderScheduler
+import dev.tuckcue.app.ui.SharedGrants
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import java.io.File
+
+/** Manual dependency wiring. Fields after [ready] exist only when storage opened successfully. */
+class App : Application() {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** Outcome of the last action, held here so work that outlives its screen can still report it. */
+    val message = MutableStateFlow<String?>(null)
+
+    /** Completes once storage is open, or fails with the reason it cannot be. */
+    val ready = CompletableDeferred<Unit>()
+
+    lateinit var repository: Repository
+        private set
+    /** Read grants on picked files, for as long as an import needs them. */
+    val importGrants = SharedGrants<Uri>(
+        take = { contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) },
+        release = { contentResolver.releasePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) },
+    )
+    lateinit var importer: Importer
+        private set
+    lateinit var reminders: ReminderScheduler
+        private set
+    lateinit var pipeline: AnalysisPipeline
+        private set
+    lateinit var backup: Backup
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        val processStart = System.currentTimeMillis()
+        scope.launch(Dispatchers.IO) {
+            // First, so it runs even when the library cannot be opened.
+            releaseAbandonedGrants(processStart)
+            try {
+                val vault = Vault(File(noBackupFilesDir, "keys"))
+                val db = EncryptedDatabase.open(this@App, vault)
+                // Force the open now so a wrong or lost key surfaces here, not in a later screen.
+                db.items().needingAnalysis()
+                repository = Repository(db, AttachmentStore(this@App, vault))
+                importer = Importer(this@App, repository, { AnalysisWorker.enqueue(this@App, it) })
+                reminders = ReminderScheduler(this@App, repository.reminders)
+                pipeline = AnalysisPipeline(repository, ContentExtractor(repository.attachments, Ocr(this@App)))
+                backup = Backup(repository)
+                ready.complete(Unit)
+            } catch (e: Throwable) {
+                // Type only: messages may contain paths or content.
+                Log.e("TuckCue", "Storage unavailable: ${e.javaClass.simpleName}")
+                ready.completeExceptionally(e)
+                return@launch
+            }
+            try {
+                importer.failInterrupted(processStart)
+                repository.attachments.deleteLeftovers(repository.items.attachmentNames().toSet(), processStart)
+                repository.items.needingAnalysis().forEach { AnalysisWorker.enqueue(this@App, it) }
+                reminders.reconcile()
+            } catch (e: Exception) {
+                // Recovery runs again next launch; a failure here must not crash the app.
+                Log.e("TuckCue", "Startup recovery failed: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /**
+     * TuckCue keeps no document access between runs. Grants an import or export persisted for its
+     * own length are left behind only if the process died, so any from before this start goes.
+     */
+    private fun releaseAbandonedGrants(processStart: Long) {
+        val grants = runCatching { contentResolver.persistedUriPermissions }.getOrDefault(emptyList())
+        for (grant in grants) {
+            if (grant.persistedTime >= processStart) continue
+            val flags = (if (grant.isReadPermission) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
+                (if (grant.isWritePermission) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+            runCatching { contentResolver.releasePersistableUriPermission(grant.uri, flags) }
+        }
+    }
+}
