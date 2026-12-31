@@ -40,14 +40,31 @@ class ExtractionTest {
     @Test
     fun recognisesThreeScriptsAndACroppedScreenshot(): Unit = runBlocking {
         val bitmap = page("Registration closes Friday", "किताब खरीदनी है", "বই কিনতে হবে")
-        val text = ocr.recognize(bitmap)
+        val text = ocr.recognize(bitmap).text
         assertTrue(text, text.contains("Registration", ignoreCase = true))
         assertTrue(text, text.contains("किताब"))
         assertTrue(text, text.contains("বই"))
         // Cropping is a platform bitmap operation applied before recognition.
-        val top = ocr.recognize(Bitmap.createBitmap(bitmap, 0, 0, 1080, 170))
+        val top = ocr.recognize(Bitmap.createBitmap(bitmap, 0, 0, 1080, 170)).text
         assertTrue(top, top.contains("Registration", ignoreCase = true))
         assertFalse(top, top.contains("किताब"))
+    }
+
+    @Test
+    fun readsASidewaysDarkScreenshot(): Unit = runBlocking {
+        val upright = page("Registration closes Friday", "Library fee 500 rupees", width = 900, height = 300)
+        val dark = Bitmap.createBitmap(upright.width, upright.height, Bitmap.Config.ARGB_8888)
+        Canvas(dark).drawBitmap(
+            upright, 0f, 0f,
+            Paint().apply {
+                colorFilter = android.graphics.ColorMatrixColorFilter(
+                    floatArrayOf(-1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f, 0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f),
+                )
+            },
+        )
+        val sideways = Bitmap.createBitmap(dark, 0, 0, dark.width, dark.height, android.graphics.Matrix().apply { postRotate(90f) }, true)
+        val text = ocr.recognize(sideways).text
+        assertTrue(text, text.contains("Registration", ignoreCase = true))
     }
 
     private suspend fun extract(library: TestLibrary, bytes: ByteArray, kind: Kind, mime: String): String {

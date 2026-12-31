@@ -3,7 +3,9 @@ package dev.tuckcue.app
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import androidx.room3.RoomRawQuery
 import androidx.room3.withWriteTransaction
+import kotlinx.coroutines.flow.first
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.tuckcue.app.storage.Fact
 import dev.tuckcue.app.storage.FactType
@@ -71,7 +73,8 @@ class SearchBenchmarkTest {
                 repository.search(query)
                 val times = List(40) {
                     val from = System.nanoTime()
-                    repository.search(query)
+                    // What the screen does: the search and the matching text under each result.
+                    repository.search(query).let { (parsed, results) -> repository.snippets(parsed, results) }
                     (System.nanoTime() - from) / 1e6
                 }.sorted()
                 val results = repository.search(query).second.size
@@ -80,6 +83,30 @@ class SearchBenchmarkTest {
                 // A sanity ceiling only; the 250 ms product target is judged from the logged values.
                 assertTrue("$name p95 ${times[37]}", times[37] < 3_000)
             }
+
+            // The list before and after: 200 whole rows, against one page of the light projection.
+            suspend fun time(block: suspend () -> Int): String {
+                block()
+                val times = List(20) {
+                    val from = System.nanoTime()
+                    block()
+                    (System.nanoTime() - from) / 1e6
+                }.sorted()
+                return "p50Ms=%.1f p95Ms=%.1f".format(times[9], times[18])
+            }
+            val old = time { repository.items.search(RoomRawQuery("SELECT * FROM items WHERE deletedAt IS NULL ORDER BY createdAt DESC LIMIT 200")).size }
+            Log.i(TAG, "BENCH list=before200FullRows $old")
+            Log.i(TAG, "BENCH list=after60ProjectedRows " + time { repository.items.observePage(60).first().size })
+            Log.i(TAG, "BENCH list=after960ProjectedRows " + time { repository.items.observePage(960).first().size })
+            fun heap(): Long {
+                Runtime.getRuntime().gc()
+                return Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }
+            }
+            val empty = heap()
+            val full = repository.items.search(RoomRawQuery("SELECT * FROM items ORDER BY createdAt DESC LIMIT 200"))
+            val withFull = heap()
+            val light = repository.items.observePage(200).first()
+            Log.i(TAG, "BENCH heapBytes full200=${withFull - empty} projected200=${heap() - withFull} rows=${full.size + light.size}")
 
             val rebuild = SystemClock.elapsedRealtime()
             repository.rebuildIndex()

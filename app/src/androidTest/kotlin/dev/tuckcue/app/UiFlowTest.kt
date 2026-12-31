@@ -79,6 +79,8 @@ class UiFlowTest {
 
         compose.onNode(hasText("Pay $marker fee tomorrow") and hasText("Note · local complete")).performClick()
         waitFor("Suggested: Pay $marker fee tomorrow")
+        // The "Saved." message can cover the button on a slow device.
+        compose.waitUntil(30_000) { compose.onAllNodesWithText("Saved.").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithText("Choose time and confirm").performScrollTo().performClick()
         // Nothing exists until both the date and the time are confirmed.
         onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())

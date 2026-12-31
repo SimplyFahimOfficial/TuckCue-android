@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.tuckcue.app.capture.Importer
 import dev.tuckcue.app.capture.OpenedSource
+import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.storage.Backup
 import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.EditDraft
@@ -65,7 +66,7 @@ class LibraryTest {
         repository.reminders.insert(Reminder(itemId = item.id, text = "pay", startLocal = "2099-01-01T09:00", nextAt = Long.MAX_VALUE / 2))
         repository.trash(item.id, now = 5)
         assertEquals(emptyList<Long>(), found("quartz"))
-        assertEquals(emptyList<Item>(), repository.items.observeRecent().first())
+        assertEquals(emptyList<Item>(), repository.items.observePage(200).first())
         assertEquals("a trashed item's reminder is not scheduled", 0, repository.reminders.scheduled().size)
         assertTrue(repository.items.isQuiet(item.id))
         assertNull("a new identical note must not merge into the trash", repository.items.sameText(Kind.NOTE, item.body))
@@ -325,6 +326,47 @@ class LibraryTest {
         assertNull(item.folderId)
         assertNull(item.deletedAt)
         upgraded.library().join(upgraded.library().insert(ItemCollection(name = "new")), 1)
+        upgraded.close()
+        targetContext.deleteDatabase(name)
+    }
+
+    @Test
+    fun aVersionThreeLibraryReadsItsHalfReadFilesAgain(): Unit = runBlocking {
+        val name = "schema3-${System.nanoTime()}.db"
+        val file = targetContext.getDatabasePath(name).apply { parentFile!!.mkdirs() }
+        val key = library.vault.secret("database", mayCreate = false)
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        val schema = JSONObject(assets.open("dev.tuckcue.app.storage.TuckCueDatabase/3.json").bufferedReader().readText())
+            .getJSONObject("database")
+        EncryptedDatabase.driver(key).open(file.path).use { db ->
+            fun run(sql: String) = db.prepare(sql).use { it.step() }
+            val entities = schema.getJSONArray("entities")
+            for (i in 0 until entities.length()) {
+                val entity = entities.getJSONObject(i)
+                val table = entity.getString("tableName")
+                run(entity.getString("createSql").replace("\${TABLE_NAME}", table))
+                val indices = entity.optJSONArray("indices") ?: continue
+                for (j in 0 until indices.length()) {
+                    run(indices.getJSONObject(j).getString("createSql").replace("\${TABLE_NAME}", table))
+                }
+            }
+            val setup = schema.getJSONArray("setupQueries")
+            for (i in 0 until setup.length()) run(setup.getString(i))
+            run(
+                "INSERT INTO items (id,uuid,kind,title,titleEdited,body,sizeBytes,meta,extractedText,summary,tags,captureStatus," +
+                    "analysisStatus,analysisNote,privacy,revision,analyzedRevision,aiRevision,createdAt,updatedAt) VALUES " +
+                    "(1,'u3','NOTE','Kept',0,'from version three',0,'','','','','SAVED','LOCAL_COMPLETE','','PRIVATE',1,1,0,5,5)",
+            )
+            run("INSERT INTO attachments (id,uuid,itemId,file,name,sizeBytes,sha256,extractedText) VALUES (1,'a',1,'f1','n',1,'s','read')")
+            run("INSERT INTO attachments (id,uuid,itemId,file,name,sizeBytes,sha256,extractedText) VALUES (2,'b',1,'f2','n',1,'s','')")
+            run("PRAGMA user_version = 3")
+        }
+        val upgraded = EncryptedDatabase.open(targetContext, library.vault, name)
+        assertEquals(
+            listOf(AnalysisStatus.LOCAL_COMPLETE, AnalysisStatus.PENDING),
+            upgraded.library().attachments(1).map { it.status },
+        )
+        assertEquals(listOf(1L), upgraded.items().needingAnalysis())
         upgraded.close()
         targetContext.deleteDatabase(name)
     }
