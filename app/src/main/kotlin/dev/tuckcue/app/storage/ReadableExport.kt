@@ -60,6 +60,9 @@ class ReadableExport(private val repository: Repository) {
                         put("collections", collections.joinToString(", "))
                         put("private", repository.effectivePrivacy(item) == Privacy.PRIVATE)
                         put("done", item.completedAt != null)
+                        put("tags", Tags.list(item.userTags).joinToString(", "))
+                        put("favourite", item.favorite)
+                        put("archived", item.archivedAt != null)
                         put("due", item.dueDay?.let { LocalDate.ofEpochDay(it).toString() })
                         put("file", "$base.md")
                     }

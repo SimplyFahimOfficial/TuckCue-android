@@ -8,11 +8,14 @@ import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.TuckCueDatabase
 import java.math.BigDecimal
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.format.DateTimeParseException
 
 /**
  * Parsed search box input. Filters: `type:url`, `amount<1000`, `amount>500`, `date:2027-01-01`,
- * `before:2027-01-31`, `after:2027-01-01`. Everything else is a prefix-matched word.
+ * `before:2027-01-31`, `after:2027-01-01` (dates written in the item), `savedafter:`, `savedbefore:`,
+ * `tag:home`, `is:favorite`, `is:archived`, `sort:newest|oldest|title`. Everything else is a
+ * prefix-matched word.
  */
 data class SearchQuery(
     val terms: List<String>,
@@ -23,7 +26,21 @@ data class SearchQuery(
     val currency: String = "INR",
     val fromDay: Long? = null,
     val toDay: Long? = null,
+    val savedFromDay: Long? = null,
+    val savedToDay: Long? = null,
+    val tags: List<String> = emptyList(),
+    val favorite: Boolean = false,
+    /** Archived items are left out unless asked for. */
+    val archived: Boolean = false,
+    val sort: Sort = Sort.RELEVANCE,
+    /** The terms and their spelling corrections actually searched, for highlighting. */
+    val matched: List<String> = terms,
 ) {
+    enum class Sort { RELEVANCE, NEWEST, OLDEST, TITLE }
+
+    /** False when there is nothing to search or filter by. */
+    val isEmpty get() = terms.isEmpty() && copy(sort = Sort.RELEVANCE) == SearchQuery(emptyList())
+
     /** Human-readable filters so a misread filter is visible to the user. */
     fun describe(): String = listOfNotNull(
         kind?.let { "type ${it.name.lowercase()}" },
@@ -31,6 +48,12 @@ data class SearchQuery(
         maxAmount?.let { "amount ≤ ${major(it)} $currency" },
         fromDay?.let { "date from ${LocalDate.ofEpochDay(it)}" },
         toDay?.let { "date to ${LocalDate.ofEpochDay(it)}" },
+        savedFromDay?.let { "saved from ${LocalDate.ofEpochDay(it)}" },
+        savedToDay?.let { "saved to ${LocalDate.ofEpochDay(it)}" },
+        tags.takeIf { it.isNotEmpty() }?.joinToString(" ") { "#$it" },
+        "favourites".takeIf { favorite },
+        "archived".takeIf { archived },
+        sort.takeIf { it != Sort.RELEVANCE }?.let { "${it.name.lowercase()} first" },
     ).joinToString(" · ")
 
     /** Minor units back to the exact value typed, without rounding: 1999 is 19.99, 50 is 0.5. */
@@ -38,18 +61,43 @@ data class SearchQuery(
         // Older stripTrailingZeros implementations keep the scale of zero ("0.00").
         if (minor == 0L) "0" else BigDecimal.valueOf(minor, 2).stripTrailingZeros().toPlainString()
 
-    fun toSql(limit: Int, termGroups: List<List<String>> = terms.map { listOf(it) }): RoomRawQuery {
-        val where = mutableListOf("items.deletedAt IS NULL")
+    fun toSql(
+        limit: Int,
+        termGroups: List<List<String>> = terms.map { listOf(it) },
+        folderId: Long? = null,
+        collectionId: Long? = null,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): RoomRawQuery {
+        val where = mutableListOf("items.deletedAt IS NULL", "items.archivedAt IS ${if (archived) "NOT " else ""}NULL")
         val args = mutableListOf<Any>()
         if (termGroups.isNotEmpty()) {
             where += "search_doc MATCH ?"
             args += matchExpression(termGroups)
         }
         kind?.let { where += "items.kind = ?"; args += it.name }
+        if (favorite) where += "items.favorite = 1"
+        tags.forEach {
+            // The wildcard characters are literal in a tag.
+            where += "items.userTags LIKE ? ESCAPE '!'"
+            args += "% " + it.replace("!", "!!").replace("%", "!%").replace("_", "!_") + " %"
+        }
+        fun startOf(day: Long) = LocalDate.ofEpochDay(day).atStartOfDay(zone).toInstant().toEpochMilli()
+        savedFromDay?.let { where += "items.createdAt >= ?"; args += startOf(it) }
+        savedToDay?.let { where += "items.createdAt < ?"; args += startOf(it + 1) }
+        // A folder includes its subfolders.
+        folderId?.let {
+            where += "items.folderId IN (WITH RECURSIVE tree(id) AS (SELECT ? UNION " +
+                "SELECT folders.id FROM folders JOIN tree ON folders.parentId = tree.id) SELECT id FROM tree)"
+            args += it
+        }
+        collectionId?.let {
+            where += "items.id IN (SELECT itemId FROM memberships WHERE collectionId = ?)"
+            args += it
+        }
         // Both ends of a range must hold for the same fact.
         fun range(type: String, from: Long?, to: Long?, currency: String?) {
             if (from == null && to == null) return
-            val conditions = mutableListOf("facts.itemId = items.id", "type = '$type'")
+            val conditions = mutableListOf("facts.itemId = items.id", "type = '$type'", "state != 'DISMISSED'")
             from?.let { conditions += "value >= ?"; args += it }
             to?.let { conditions += "value <= ?"; args += it }
             currency?.let { conditions += "currency = ?"; args += it }
@@ -59,7 +107,12 @@ data class SearchQuery(
         range("DATE", fromDay, toDay, null)
 
         val from = if (termGroups.isEmpty()) "items" else "search_doc JOIN items ON items.id = search_doc.rowid"
-        val order = if (termGroups.isEmpty()) "items.createdAt DESC" else "bm25(search_doc), items.createdAt DESC"
+        val order = when {
+            sort == Sort.OLDEST -> "items.createdAt"
+            sort == Sort.TITLE -> "items.title COLLATE NOCASE, items.createdAt DESC"
+            sort == Sort.NEWEST || termGroups.isEmpty() -> "items.createdAt DESC"
+            else -> "bm25(search_doc), items.createdAt DESC"
+        }
         val condition = " WHERE ${where.joinToString(" AND ")}"
         return RoomRawQuery("SELECT items.* FROM $from$condition ORDER BY $order LIMIT $limit") { statement ->
             args.forEachIndexed { i, arg ->
@@ -78,7 +131,8 @@ data class SearchQuery(
             var query = SearchQuery(emptyList())
             val terms = mutableListOf<String>()
             for (token in LocalAnalyzer.normalize(input).split(Regex("\\s+")).filter { it.isNotBlank() }) {
-                val filter = Regex("(?i)^(type:|amount<|amount>|date:|before:|after:)(.+)$").find(token)
+                val filter = Regex("(?i)^(type:|amount<|amount>|date:|before:|after:|savedafter:|savedbefore:|tag:|is:|sort:)(.+)$")
+                    .find(token)
                 val (name, value) = filter?.destructured ?: run {
                     // Split the way unicode61 does, so "e-mail" or "youtu.be" become separate prefixes.
                     terms += token.split(Regex("[^\\p{L}\\p{M}\\p{N}]+")).filter { it.isNotEmpty() }
@@ -94,11 +148,20 @@ data class SearchQuery(
                     "amount>" -> amount()?.let { query.copy(minAmount = it, currency = code) }
                     "date:" -> day()?.let { query.copy(fromDay = it, toDay = it) }
                     "before:" -> day()?.let { query.copy(toDay = it) }
+                    "savedafter:" -> day()?.let { query.copy(savedFromDay = it) }
+                    "savedbefore:" -> day()?.let { query.copy(savedToDay = it) }
+                    "tag:" -> query.copy(tags = query.tags + value.removePrefix("#").lowercase())
+                    "is:" -> when (value.lowercase()) {
+                        "favorite", "favourite" -> query.copy(favorite = true)
+                        "archived" -> query.copy(archived = true)
+                        else -> null
+                    }
+                    "sort:" -> Sort.entries.find { it.name.equals(value, true) }?.let { query.copy(sort = it) }
                     else -> day()?.let { query.copy(fromDay = it) }
                 }
                 if (updated != null) query = updated else terms += value
             }
-            return query.copy(terms = terms)
+            return query.copy(terms = terms, matched = terms)
         }
 
         /** Damerau-Levenshtein (adjacent swaps) over code points, returning `max + 1` once exceeded. */
@@ -130,14 +193,27 @@ data class SearchQuery(
 }
 
 class Search(private val db: TuckCueDatabase) {
-    /** Exact-prefix search first; only when it finds nothing, retry with close terms from the index. */
-    suspend fun run(input: String, limit: Int): Pair<SearchQuery, List<Item>> {
+    /**
+     * Exact-prefix search first; only when it finds nothing, retry with close terms from the index for
+     * the words that match nothing on their own.
+     */
+    suspend fun run(input: String, limit: Int, folderId: Long? = null, collectionId: Long? = null): Pair<SearchQuery, List<Item>> {
         val query = SearchQuery.parse(input)
-        val exact = db.items().search(query.toSql(limit))
+        fun sql(groups: List<List<String>>) = query.toSql(limit, groups, folderId, collectionId)
+        val exact = db.items().search(sql(query.terms.map { listOf(it) }))
         if (exact.isNotEmpty() || query.terms.isEmpty()) return query to exact
-        val corrected = query.terms.map { corrections(it) }
+        val corrected = query.terms.map { if (known(it)) listOf(it) else corrections(it) }
         if (corrected.all { it.size == 1 }) return query to exact
-        return query to db.items().search(query.toSql(limit, corrected))
+        return query.copy(matched = corrected.flatten()) to db.items().search(sql(corrected))
+    }
+
+    /** True if some indexed term starts with [typed]. */
+    private suspend fun known(typed: String): Boolean = db.useReaderConnection { connection ->
+        connection.usePrepared("SELECT 1 FROM search_vocab WHERE term >= ? AND term < ? LIMIT 1") {
+            it.bindText(1, typed.lowercase())
+            it.bindText(2, typed.lowercase() + "\uFFFF")
+            it.step()
+        }
     }
 
     private suspend fun corrections(typed: String): List<String> {

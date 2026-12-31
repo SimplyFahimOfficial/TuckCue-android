@@ -1,5 +1,11 @@
 package dev.tuckcue.app.ui
 
+import androidx.compose.runtime.produceState
+import dev.tuckcue.app.storage.NO_DAY
+import dev.tuckcue.app.storage.FactState
+import dev.tuckcue.app.storage.FactType
+import dev.tuckcue.app.storage.Tags
+import dev.tuckcue.app.storage.AnalysisStatus
 import android.Manifest
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
@@ -64,7 +70,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tuckcue.app.BuildConfig
 import dev.tuckcue.app.R
 import dev.tuckcue.app.capture.SharedText
-import dev.tuckcue.app.extract.ActionHit
 import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Privacy
@@ -204,15 +209,54 @@ private fun Detail(viewModel: MainViewModel, state: DetailState, pickers: Picker
                     Column(Modifier.padding(Space.m)) {
                         Text(file.name, style = MaterialTheme.typography.titleSmall)
                         Text(Formatter.formatShortFileSize(context, file.sizeBytes), style = small)
+                        val reading = file.status == AnalysisStatus.PENDING || file.status == AnalysisStatus.RUNNING
+                        Text(
+                            (if (reading) "waiting to read" else file.status.name.lowercase().replace('_', ' ')) +
+                                if (file.note.isEmpty()) "" else " · ${file.note}",
+                            style = small,
+                            color = if (file.status == AnalysisStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (!trashed && !reading) TextButton(onClick = { viewModel.retryAnalysis(item.id) }) { Text("Read this item's files again") }
                         Preview(file.file, file.mime, Kind.FILE, file.sizeBytes, file.name)
                         if (!trashed) TextButton(onClick = { viewModel.detach(file.id) }) { Text("Remove") }
                     }
                 }
             }
             if (item.extractedText.isNotEmpty()) ExtractedText(item.extractedText, state.searchTerms)
+            if (trashed || item.completedAt != null) FoundSection(viewModel, state.facts, editable = !trashed)
 
             if (!trashed) {
-                if (item.completedAt == null) Reminders(viewModel, state)
+                if (item.completedAt == null) {
+                    // What can be acted on comes first, then the details it was read from.
+                    Reminders(viewModel, state)
+                    FoundSection(viewModel, state.facts, editable = true)
+                }
+
+                SectionHeader("Tags")
+                var tagging by rememberSaveable { mutableStateOf(false) }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    Tags.list(item.userTags).forEach { AssistChip(onClick = { tagging = true }, label = { Text("#$it") }) }
+                    TextButton(onClick = { tagging = true }) { Text(if (item.userTags.isEmpty()) "Add tags" else "Edit tags") }
+                }
+                if (tagging) {
+                    TextDialog("Tags, separated by spaces", Tags.list(item.userTags).joinToString(" "), onDismiss = { tagging = false }) {
+                        viewModel.setTags(item.id, it)
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    FilterChip(
+                        selected = item.favorite,
+                        onClick = { viewModel.setFavorite(listOf(item.id), !item.favorite) },
+                        label = { Text("Favourite") },
+                    )
+                    FilterChip(
+                        selected = item.archivedAt != null,
+                        onClick = { viewModel.setArchived(listOf(item.id), item.archivedAt == null) },
+                        label = { Text(if (item.archivedAt == null) "Archive" else "Archived") },
+                    )
+                    if (item.kind != Kind.TASK) AssistChip(onClick = { viewModel.makeTask(item.id) }, label = { Text("Make a task") })
+                }
+                item.sourceUuid?.let { SourceLink(viewModel, it) }
 
                 SectionHeader("Organize")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
@@ -250,6 +294,26 @@ private fun Detail(viewModel: MainViewModel, state: DetailState, pickers: Picker
                             label = { Text(item.dueDay?.let { "Due ${formatDay(it)}" } ?: "Set due date") },
                         )
                         if (item.dueDay != null) TextButton(onClick = { viewModel.setDue(item.id, null) }) { Text("Clear date") }
+                        item.dueDay?.let {
+                            AssistChip(onClick = { addToCalendar(context, item.title, it) }, label = { Text("Add to calendar") })
+                        }
+                        FilterChip(
+                            selected = item.priority > 0,
+                            onClick = { viewModel.setPriority(item.id, item.priority == 0) },
+                            label = { Text("High priority") },
+                        )
+                    }
+                    if (item.completedAt == null) {
+                        Text("Repeat this task", style = small)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                            Recurrence.entries.forEach {
+                                FilterChip(
+                                    selected = item.recurrence == it,
+                                    onClick = { viewModel.setRepeat(item.id, it) },
+                                    label = { Text(it.name.lowercase()) },
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -350,27 +414,35 @@ private data class PendingReminder(
     val text: String,
     val at: LocalDateTime,
     val recurrence: Recurrence,
+    val interval: Int,
+    /** The suggestion it came from, if any. */
+    val fact: Long?,
 ) : java.io.Serializable
 
 @Composable
 private fun Reminders(viewModel: MainViewModel, state: DetailState) {
     val context = LocalContext.current
     var pending by rememberSaveable { mutableStateOf<PendingReminder?>(null) }
-    var recurrence by remember { mutableStateOf(Recurrence.NONE) }
+    var recurrence by rememberSaveable { mutableStateOf(Recurrence.NONE) }
+    var interval by rememberSaveable { mutableIntStateOf(1) }
+    fun schedule(it: PendingReminder) {
+        viewModel.remind(it.itemId, it.text, it.at, it.recurrence, it.interval, it.fact)
+    }
     // Asked only when the first reminder is confirmed. A denial still keeps the reminder listed.
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        pending?.let { viewModel.remind(it.itemId, it.text, it.at, it.recurrence) }
+        pending?.let(::schedule)
         pending = null
     }
 
-    fun confirm(text: String, at: LocalDateTime) {
+    fun confirm(text: String, at: LocalDateTime, fact: Long? = null) {
+        val wanted = PendingReminder(state.item.id, text, at, recurrence, interval, fact)
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            pending = PendingReminder(state.item.id, text, at, recurrence)
+            pending = wanted
             permission.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            viewModel.remind(state.item.id, text, at, recurrence)
+            schedule(wanted)
         }
     }
 
@@ -382,11 +454,19 @@ private fun Reminders(viewModel: MainViewModel, state: DetailState) {
                 Text(reminder.text)
                 Text(
                     "${format(reminder.snoozedUntil ?: reminder.nextAt)} · " +
+                        (if (reminder.interval > 1) "every ${reminder.interval}, " else "") +
                         "${reminder.recurrence.name.lowercase()} · ${reminder.state.name.lowercase()}",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                if (reminder.state == ReminderState.SCHEDULED) {
-                    TextButton(onClick = { viewModel.cancelReminder(reminder.id) }) { Text("Cancel reminder") }
+                FlowRow {
+                    if (reminder.state == ReminderState.SCHEDULED) {
+                        TextButton(onClick = { viewModel.cancelReminder(reminder.id) }) { Text("Cancel reminder") }
+                    }
+                    if (reminder.state == ReminderState.SCHEDULED || reminder.state == ReminderState.FIRED) {
+                        TextButton(onClick = { pickDateTime(context, null, null) { viewModel.snooze(reminder.id, it) } }) {
+                            Text("Snooze until…")
+                        }
+                    }
                 }
             }
         }
@@ -397,16 +477,33 @@ private fun Reminders(viewModel: MainViewModel, state: DetailState) {
             FilterChip(selected = recurrence == it, onClick = { recurrence = it }, label = { Text("repeat ${it.name.lowercase()}") })
         }
     }
-    state.suggestions.forEach { suggestion ->
+    if (recurrence != Recurrence.NONE && recurrence != Recurrence.WEEKDAYS) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { if (interval > 1) interval-- }) { Text("Less") }
+            Text("Every $interval")
+            TextButton(onClick = { interval++ }) { Text("More") }
+        }
+    }
+    state.facts.filter { it.type == FactType.ACTION && it.state == FactState.FOUND }.take(10).forEach { suggestion ->
+        val due = suggestion.value.takeIf { it != NO_DAY }?.let(LocalDate::ofEpochDay)
+        val time = suggestion.minutes?.let { LocalTime.of(it / 60, it % 60) }
         Panel(onClick = null) {
             Column(Modifier.padding(12.dp)) {
                 Text("Suggested: ${suggestion.text}")
-                Text(describeDue(suggestion), style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(
-                    onClick = {
-                        pickDateTime(context, suggestion.due?.date, suggestion.time) { confirm(suggestion.text, it) }
-                    },
-                ) { Text("Choose time and confirm") }
+                Text(
+                    (due?.let { formatDay(it.toEpochDay()) } ?: "No date found") +
+                        if (suggestion.low) " · uncertain, check it" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { pickDateTime(context, due, time) { confirm(suggestion.text, it, suggestion.id) } }) {
+                        Text("Choose time and confirm")
+                    }
+                    if (state.item.kind != Kind.TASK) {
+                        TextButton(onClick = { viewModel.accept(suggestion.id, suggestion.text, due) }) { Text("Add task") }
+                    }
+                    TextButton(onClick = { viewModel.dismiss(suggestion.id) }) { Text("Ignore") }
+                }
             }
         }
     }
@@ -427,14 +524,14 @@ private fun Reminders(viewModel: MainViewModel, state: DetailState) {
     }
 }
 
-private fun describeDue(suggestion: ActionHit): String {
-    val due = suggestion.due ?: return "No date found"
-    val date = due.date?.toString() ?: "unresolved"
-    return "“${due.dateText}” → $date" + (due.note?.let { " ($it)" } ?: "")
+@Composable
+private fun SourceLink(viewModel: MainViewModel, uuid: String) {
+    val source by produceState<Long?>(null, uuid) { value = viewModel.sourceId(uuid) }
+    source?.let { id -> TextButton(onClick = { viewModel.open(Route.item(id)) }) { Text("Open the source item") } }
 }
 
 /** Both pickers must be completed; nothing is scheduled from a suggestion alone. */
-private fun pickDateTime(context: Context, date: LocalDate?, time: LocalTime?, onPicked: (LocalDateTime) -> Unit) {
+fun pickDateTime(context: Context, date: LocalDate?, time: LocalTime?, onPicked: (LocalDateTime) -> Unit) {
     val initialDate = date ?: LocalDate.now().plusDays(1)
     val initialTime = time ?: LocalTime.of(9, 0)
     DatePickerDialog(

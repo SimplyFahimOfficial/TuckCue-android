@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
+import java.util.zip.ZipInputStream
 import kotlin.coroutines.coroutineContext
 
 data class Extraction(
@@ -37,6 +38,7 @@ class ContentExtractor(private val attachments: AttachmentStore, private val ocr
                 attachments.read(name).bufferedReader().use { it.readUpTo(MAX_TEXT) },
                 status = if (item.sizeBytes > MAX_TEXT) AnalysisStatus.PARTIAL else AnalysisStatus.LOCAL_COMPLETE,
             )
+            item.mime in OFFICE -> office(name, OFFICE.getValue(item.mime!!))
             item.kind == Kind.AUDIO || item.kind == Kind.VIDEO -> Extraction(
                 status = AnalysisStatus.UNSUPPORTED,
                 note = "Media saved. Transcription is not available on this device.",
@@ -65,8 +67,36 @@ class ContentExtractor(private val attachments: AttachmentStore, private val ocr
         } else {
             decoded.copy(Bitmap.Config.ARGB_8888, false).also { decoded.recycle() }
         }
-        val text = try { ocr.recognize(bitmap) } finally { bitmap.recycle() }
-        return Extraction(text, dimensions, note = if (text.isEmpty()) "No text found in the image." else "")
+        val read = try { ocr.recognize(bitmap) } finally { bitmap.recycle() }
+        val note = when {
+            read.text.isEmpty() -> "No text found in the image."
+            read.hardToRead -> LocalFacts.HARD_TO_READ
+            else -> ""
+        }
+        return Extraction(read.text, dimensions, note = note)
+    }
+
+    /** Word, PowerPoint and OpenDocument files are ZIP archives of XML; only their text is read. */
+    private fun office(name: String, parts: Regex): Extraction {
+        val text = StringBuilder()
+        var cut = false
+        ZipInputStream(attachments.read(name)).use { zip ->
+            while (text.length < MAX_TEXT) {
+                val entry = zip.nextEntry ?: break
+                if (!parts.matches(entry.name)) continue
+                // Bounded, so a crafted archive cannot expand without limit.
+                val reader = zip.reader()
+                val xml = reader.readUpTo(MAX_XML)
+                cut = cut || xml.length >= MAX_XML
+                text.appendLine(plainText(xml))
+            }
+        }
+        cut = cut || text.length > MAX_TEXT
+        return Extraction(
+            text.toString().trim().take(MAX_TEXT),
+            status = if (cut) AnalysisStatus.PARTIAL else AnalysisStatus.LOCAL_COMPLETE,
+            note = if (cut) "Only the start of this document was read." else "",
+        )
     }
 
     private suspend fun pdf(name: String, size: Long): Extraction {
@@ -86,7 +116,7 @@ class ContentExtractor(private val attachments: AttachmentStore, private val ocr
                 pdf.openPage(index).use { page ->
                     // Text layer extraction exists from Android 15; scans and older phones use OCR.
                     val layer = if (Build.VERSION.SDK_INT >= 35) page.textContents.joinToString("\n") { it.text } else ""
-                    text.appendLine(layer.ifBlank { ocrPage(page) })
+                    text.appendLine(layer.ifBlank { ocr.recognize(page) })
                 }
             }
             val partial = pdf.pageCount > pages
@@ -99,12 +129,12 @@ class ContentExtractor(private val attachments: AttachmentStore, private val ocr
         }
     }
 
-    private suspend fun ocrPage(page: PdfRenderer.Page): String {
+    private suspend fun Ocr.recognize(page: PdfRenderer.Page): String {
         val scale = minOf(2f, MAX_SIDE.toFloat() / maxOf(page.width, page.height))
         val bitmap = Bitmap.createBitmap((page.width * scale).toInt(), (page.height * scale).toInt(), Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(Color.WHITE)
         page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-        return try { ocr.recognize(bitmap) } finally { bitmap.recycle() }
+        return try { recognize(bitmap).text } finally { bitmap.recycle() }
     }
 
     private fun java.io.Reader.readUpTo(limit: Int): String {
@@ -118,7 +148,23 @@ class ContentExtractor(private val attachments: AttachmentStore, private val ocr
         return out.toString()
     }
 
-    private companion object {
+    companion object {
+        private val OFFICE = mapOf(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" to Regex("word/document\\.xml"),
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation" to Regex("ppt/slides/slide\\d+\\.xml"),
+            "application/vnd.oasis.opendocument.text" to Regex("content\\.xml"),
+            "application/vnd.oasis.opendocument.presentation" to Regex("content\\.xml"),
+        )
+
+        /** Paragraph ends become new lines, every other tag goes. */
+        fun plainText(xml: String): String = xml
+            .replace(Regex("</(w:p|a:p|text:p|text:h)>|<(w:br|w:tab|text:tab|text:line-break)\\s*/>"), "\n")
+            .replace(Regex("<[^>]*>"), "")
+            .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+
+        private const val MAX_XML = 2_000_000
         const val MAX_TEXT = 200_000
         const val MAX_PAGES = 20
         const val MAX_SIDE = 3000

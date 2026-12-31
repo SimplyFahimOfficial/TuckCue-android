@@ -33,12 +33,17 @@ class AppLock(private val context: Context, private val now: () -> Long = System
     /** Also true once the grace period has run out, before any screen has come back to notice. */
     val locked: Boolean get() = enabled && (!unlocked || expired(leftAt, now(), graceMillis))
 
+    /** Lets the app hide what is already on screen when the lock is turned on. */
+    var onEnabled: () -> Unit = {}
+
     fun set(enabled: Boolean, grace: Long = graceMillis) {
+        val turnedOn = enabled && !this.enabled
         this.enabled = enabled
         graceMillis = grace
         // Turning it on happens after authenticating, so this session stays open.
         unlocked = true
         prefs.edit().putBoolean(ENABLED, enabled).putLong(GRACE, grace).apply()
+        if (turnedOn) onEnabled()
     }
 
     fun unlock() {

@@ -38,7 +38,9 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tuckcue.app.R
-import dev.tuckcue.app.storage.Item
+import dev.tuckcue.app.storage.ListEntry
+import dev.tuckcue.app.storage.Recurrence
+import androidx.compose.material3.FilterChip
 import dev.tuckcue.app.tasks.ReminderScheduler
 import dev.tuckcue.app.tasks.TaskGroups
 import java.time.LocalDate
@@ -58,7 +60,7 @@ fun pickDate(context: Context, initial: LocalDate, onPicked: (LocalDate) -> Unit
 }
 
 @Composable
-fun TaskRow(viewModel: MainViewModel, task: Item, modifier: Modifier = Modifier) {
+fun TaskRow(viewModel: MainViewModel, task: ListEntry, modifier: Modifier = Modifier) {
     val haptics = LocalHapticFeedback.current
     val done = task.completedAt != null
     Panel(onClick = { viewModel.open(Route.item(task.id)) }, modifier = modifier) {
@@ -78,10 +80,18 @@ fun TaskRow(viewModel: MainViewModel, task: Item, modifier: Modifier = Modifier)
                     textDecoration = if (done) TextDecoration.LineThrough else null,
                     maxLines = 3,
                 )
-                task.dueDay?.let {
-                    val overdue = !done && it < LocalDate.now().toEpochDay()
+                // Checklist lines in a task's text are its subtasks.
+                val steps = remember(task.preview) { Markdown.parse(task.preview).filterIsInstance<Markdown.Block.Check>() }
+                val overdue = !done && task.dueDay != null && task.dueDay < LocalDate.now().toEpochDay()
+                val details = listOfNotNull(
+                    "High priority".takeIf { task.priority > 0 },
+                    task.dueDay?.let { (if (overdue) "Overdue · " else "Due ") + formatDay(it) },
+                    "repeats ${task.recurrence.name.lowercase()}".takeIf { task.recurrence != Recurrence.NONE },
+                    "${steps.count { it.done }}/${steps.size} steps".takeIf { steps.isNotEmpty() },
+                ).joinToString(" · ")
+                if (details.isNotEmpty()) {
                     Text(
-                        (if (overdue) "Overdue · " else "Due ") + formatDay(it),
+                        details,
                         style = MaterialTheme.typography.bodySmall,
                         color = if (overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -143,7 +153,23 @@ fun TasksScreen(viewModel: MainViewModel) {
         due = null
     }
 
+    val tab by viewModel.tasksTab.collectAsStateWithLifecycle()
+    val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
+    val alerts by viewModel.alerts.collectAsStateWithLifecycle()
+
     TopBar("Tasks") { SettingsAction(viewModel) }
+    Row(Modifier.padding(horizontal = Space.m), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+        TasksTab.entries.forEach {
+            val count = if (it == TasksTab.REVIEW && suggestions.isNotEmpty()) " (${suggestions.size})" else ""
+            FilterChip(selected = tab == it, onClick = { viewModel.tasksTab.value = it }, label = { Text(it.label + count) })
+        }
+    }
+    val other = when (tab) {
+        TasksTab.LIST -> null
+        TasksTab.REVIEW -> reviewInbox(viewModel, suggestions)
+        TasksTab.CALENDAR -> calendar(viewModel, tasks, alerts)
+    }
+    if (other != null) return Page(content = other)
     Page {
         item(key = "add") {
             OutlinedTextField(

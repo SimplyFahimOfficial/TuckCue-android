@@ -111,6 +111,7 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
                             zip.closeEntry()
                         }
                     }
+                    zip.entry(FACTS, records.record(), "There are too many corrected details to back up.")
                     zip.entry(
                         REMINDERS,
                         records.record(),
@@ -148,6 +149,8 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
             out.record(Json.encodeToString(ListSerializer(Attachment.serializer()), repository.library.attachments(id)))
             count++
         }
+        val decisions = ids.flatMap { repository.items.decisions(it) }
+        out.record(Json.encodeToString(ListSerializer(Fact.serializer()), decisions))
         val reminders = repository.reminders.all().filter { it.itemId in included }
         out.record(Json.encodeToString(ListSerializer(Reminder.serializer()), reminders))
         count to (ids.lastOrNull() ?: 0L)
@@ -251,8 +254,12 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
                 kept?.let { (title, digests) -> if (file.sha256 !in digests && title !in conflicts) conflicts += title }
                 owner?.let { itemId ->
                     val stored = stage(zip, file.sha256, staged)
-                    repository.attach(itemId, stored, file.name, file.mime)
-                        ?.let { row -> file.extractedText?.let { repository.setAttachmentText(row.id, it) } }
+                    repository.attach(itemId, stored, file.name, file.mime)?.let { row ->
+                        // Version 2 had no status: text that is present was read.
+                        val read = file.extractedText ?: return@let
+                        val status = file.status.takeUnless { it == AnalysisStatus.PENDING } ?: AnalysisStatus.LOCAL_COMPLETE
+                        repository.setAttachmentText(row.id, read, status, file.note)
+                    }
                 }
                 entry = zip.nextEntry
                 continue
@@ -294,6 +301,11 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
                 }
                 added++
             }
+            entry = zip.nextEntry
+        }
+        if (entry?.name == FACTS) {
+            val restored = zip.decode(ListSerializer(Fact.serializer()))
+            repository.items.addFacts(restored.mapNotNull { fact -> ids[fact.itemId]?.let { fact.copy(id = 0, itemId = it) } })
             entry = zip.nextEntry
         }
         if (entry?.name != REMINDERS) throw BackupException("Backup is incomplete.")
@@ -380,13 +392,15 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
 
     companion object {
         const val MIN_PASSPHRASE = 10
-        private const val VERSION = 2
+        // 3 added the owner's corrections, and tags, favourites and repeating tasks on items.
+        private const val VERSION = 3
         private const val LIBRARY = "library.json"
         private const val ADDED = "added/"
         private const val MANIFEST = "version.json"
         private const val ITEM = "item/"
         private const val FILES = "files/"
         private const val REMINDERS = "reminders.json"
+        private const val FACTS = "facts.json"
         internal const val MAX_RECORD_BYTES = 20 shl 20
         private val MAGIC = "TCBK1".toByteArray()
         private val HEADER_BYTES = MAGIC.size + 16 + 4

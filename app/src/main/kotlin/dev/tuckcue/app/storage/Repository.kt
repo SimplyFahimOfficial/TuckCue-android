@@ -1,10 +1,16 @@
 package dev.tuckcue.app.storage
 
 import androidx.room3.withWriteTransaction
+import dev.tuckcue.app.capture.SharedText
 import dev.tuckcue.app.extract.LocalAnalyzer
 import dev.tuckcue.app.extract.LocalFacts
 import dev.tuckcue.app.search.SearchQuery
 import dev.tuckcue.app.search.Search
+import dev.tuckcue.app.search.Snippet
+import dev.tuckcue.app.tasks.Schedule
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.util.UUID
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
@@ -61,14 +67,19 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
     }
 
     /** Moves everything the owner attached to [row] onto [twin], then removes [row]. */
-    private suspend fun fold(row: Item, twin: Item, file: StoredFile, now: Long): Item {
+    private suspend fun fold(row: Item, twin: Item, file: StoredFile?, now: Long): Item {
         // A new row's default is not a choice; only a changed setting may tighten the saved item.
         // A private folder or collection on the row being folded in must survive losing its folder.
         val contained = effectivePrivacy(row.copy(privacy = Privacy.PUBLIC)) == Privacy.PRIVATE
         val chosen = if (contained) Privacy.PRIVATE else row.privacy.takeIf { it != defaultPrivacy(row.kind) }
         val otherTitle = row.title.takeIf { row.titleEdited && twin.titleEdited && it != twin.title }
         // Whole blocks are compared, so "Pay" is not considered present in "Payment done".
-        val notes = listOfNotNull(otherTitle, row.body.takeIf { it.isNotEmpty() })
+        // The same file saved from two places keeps both links.
+        val otherUrl = row.sourceUrl?.takeIf { url ->
+            val kept = twin.sourceUrl
+            kept != null && SharedText.comparisonUrl(url) != SharedText.comparisonUrl(kept) && url !in row.body
+        }
+        val notes = listOfNotNull(otherTitle, row.body.takeIf { it.isNotEmpty() }, otherUrl)
             .filterNot { "\n\n$it\n\n" in "\n\n${twin.body}\n\n" }
         var kept = twin.copy(
             privacy = minOf(twin.privacy, chosen ?: twin.privacy),
@@ -77,7 +88,16 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
             body = (listOf(twin.body) + notes).filter { it.isNotEmpty() }.joinToString("\n\n"),
             sourceUrl = twin.sourceUrl ?: row.sourceUrl,
             // If the saved file has gone missing, this identical copy replaces it.
-            attachment = twin.attachment?.takeIf(attachments::exists) ?: file.name,
+            attachment = twin.attachment?.takeIf(attachments::exists) ?: file?.name
+                ?: row.attachment?.takeIf { row.sha256 == twin.sha256 && attachments.exists(it) } ?: twin.attachment,
+            favorite = twin.favorite || row.favorite,
+            userTags = Tags.store(Tags.list(twin.userTags) + Tags.list(row.userTags)),
+            archivedAt = twin.archivedAt.takeIf { row.archivedAt != null },
+            dueDay = twin.dueDay ?: row.dueDay,
+            priority = maxOf(twin.priority, row.priority),
+            recurrence = if (twin.recurrence == Recurrence.NONE) row.recurrence else twin.recurrence,
+            repeatFrom = twin.repeatFrom ?: row.repeatFrom,
+            sourceUuid = twin.sourceUuid ?: row.sourceUuid,
         )
         if (kept.title != twin.title || kept.body != twin.body) {
             kept = kept.copy(revision = twin.revision + 1, updatedAt = now, analysisStatus = AnalysisStatus.PENDING, analysisNote = "")
@@ -87,11 +107,93 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
         library.moveAttachments(row.id, twin.id)
         library.collectionsOf(row.id).forEach { library.join(it.id, twin.id) }
         if (kept.folderId == null) kept = kept.copy(folderId = row.folderId)
+        val decided = items.decisions(row.id)
+        items.repointSource(row.uuid, twin.uuid)
         items.unindex(row.id)
         items.delete(row.id)
         items.update(kept)
+        items.addFacts(decided.map { it.copy(id = 0, itemId = twin.id) })
+        derive(kept)
         reindex(kept)
         return kept
+    }
+
+    private class MergeRefused(reason: String) : Exception(reason)
+
+    suspend fun merge(keepId: Long, otherId: Long, now: Long): Boolean = merge(listOf(keepId, otherId), now) == null
+
+    /**
+     * Merges every other item of [ids] into the first, at the owner's request. The rows are checked
+     * again in the transaction that merges them, because they may have changed since they were listed.
+     * All of them merge or none does. Returns why not, or null when merged.
+     */
+    suspend fun merge(ids: List<Long>, now: Long): String? {
+        fun refuse(reason: String): Nothing = throw MergeRefused(reason)
+        val dropped: List<String> = try {
+            db.withWriteTransaction {
+                val rows = ids.distinct().mapNotNull { items.get(it) }
+                    .filter { it.captureStatus == CaptureStatus.SAVED && it.deletedAt == null }
+                if (rows.size < 2 || rows.size != ids.size) refuse("One of them is gone, in the trash or not fully saved.")
+                // Typing on either side would be lost, or land on text it did not start from.
+                if (rows.any { library.draft(it.id) != null }) refuse("One of them has unsaved edits. Finish or discard them first.")
+                val keep = rows.first()
+                val others = rows.drop(1)
+                others.forEach { other -> mismatch(keep, other)?.let(::refuse) }
+                if (rows.mapNotNull { it.folderId }.distinct().size > 1) {
+                    refuse("They are in different folders. Move them into one folder first.")
+                }
+                val decisions = rows.flatMap { items.decisions(it.id) }
+                val conflicting = decisions.filter { it.type != FactType.ACTION }.groupBy { it.key }.values.any { same ->
+                    same.distinctBy { listOf(it.state, it.value, it.minutes, it.currency, it.text) }.size > 1
+                }
+                if (conflicting) refuse("They correct the same detail differently. Make the corrections match first.")
+
+                var kept = keep.copy(
+                    privacy = minOf(
+                        minOf(keep.privacy, wantedPrivacy[keep.id] ?: keep.privacy),
+                        others.minOf { minOf(effectivePrivacy(it), wantedPrivacy[it.id] ?: Privacy.PUBLIC) },
+                    ),
+                )
+                others.forEach { kept = fold(it, kept, null, now) }
+                val survived = items.decisions(keep.id).mapTo(HashSet()) { it.key }
+                // Thrown inside the transaction, so everything above is undone.
+                if (!survived.containsAll(decisions.map { it.key })) {
+                    refuse("A correction or ignored suggestion would be lost, because the words it came from would not be kept.")
+                }
+                others.mapNotNull { it.attachment }
+            }
+        } catch (e: MergeRefused) {
+            return e.message
+        }
+        dropped.forEach { discardIfUnused(it) }
+        return null
+    }
+
+    /** Why [other] cannot be folded into [keep] as they are now, or null if it can. */
+    private fun mismatch(keep: Item, other: Item): String? {
+        fun bare(item: Item) = item.kind == Kind.URL && item.body == item.sourceUrl
+        val same = keep.kind == other.kind && when {
+            keep.attachment != null || other.attachment != null ->
+                keep.attachment != null && other.attachment != null && keep.sha256 != null && keep.sha256 == other.sha256
+            keep.body.isNotEmpty() && keep.body == other.body -> true
+            else -> bare(keep) && bare(other) && SharedText.comparisonUrl(keep.body) == SharedText.comparisonUrl(other.body)
+        }
+        fun anchor(item: Item) = item.repeatFrom ?: item.dueDay
+        return when {
+            !same -> "They are no longer the same; one changed after they were found."
+            keep.completedAt != other.completedAt -> "One is completed and the other is not, or they were completed separately."
+            keep.dueDay != other.dueDay -> "They have different due dates."
+            keep.recurrence != other.recurrence || keep.recurrence != Recurrence.NONE && anchor(keep) != anchor(other) ->
+                "They repeat differently."
+            else -> null
+        }
+    }
+
+    /** Saved items holding the same file, text or link, oldest first in each group. */
+    suspend fun duplicates(): List<List<Item>> {
+        val links = items.bareLinks().groupBy { SharedText.comparisonUrl(it.body) }.values.map { group -> group.map { it.id } }
+        val groups = items.duplicateGroups().map { row -> row.split(',').map(String::toLong) } + links.filter { it.size > 1 }
+        return groups.map { it.sorted() }.distinct().map { ids -> ids.mapNotNull { items.get(it) } }.filter { it.size > 1 }
     }
 
     /** Deletes a copied file only if no row ended up pointing at it. */
@@ -124,7 +226,12 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
         val old = items.get(id) ?: return@withWriteTransaction null
         var edited = change(old).copy(revision = old.revision + 1, updatedAt = now)
         if (old.captureStatus == CaptureStatus.SAVED) {
-            edited = edited.copy(analysisStatus = AnalysisStatus.PENDING, analysisNote = "")
+            // The file was read already and has not changed, so editing the words reads nothing again.
+            edited = if (old.attachment != null && old.extractorVersion > 0 && old.analyzedRevision >= old.revision) {
+                edited.copy(analyzedRevision = edited.revision)
+            } else {
+                edited.copy(analysisStatus = AnalysisStatus.PENDING, analysisNote = "")
+            }
         }
         items.update(sourceChanged(old, edited))
         val saved = items.get(id)!!
@@ -137,13 +244,47 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
      * are derived again, all inside the caller's transaction.
      */
     private suspend fun sourceChanged(old: Item, new: Item): Item {
-        // Facts and AI output come from the body and the file, never the title.
-        if (old.body == new.body) return new
-        val fresh = new.copy(summary = "", tags = "", aiRevision = 0)
-        items.clearFacts(new.id)
-        items.addFacts(LocalFacts.of(fresh))
+        if (old.body == new.body && old.title == new.title) return new
+        // AI output comes from the body and the file, never the title.
+        val fresh = if (old.body == new.body) new else new.copy(summary = "", tags = "", aiRevision = 0)
+        derive(fresh)
         return fresh
     }
+
+    /**
+     * Rebuilds what was read from [item]. A correction, dismissal or accepted suggestion is kept, and
+     * not offered again, for as long as the words it came from are still there.
+     */
+    private suspend fun derive(item: Item, own: List<Fact> = LocalFacts.of(item)) {
+        val files = library.attachments(item.id)
+        val source = LocalFacts.source(item, files)
+        val kept = items.decisions(item.id).filter { LocalAnalyzer.normalize(it.quote) in source }.distinctBy { it.key }
+        val decided = kept.mapTo(HashSet()) { it.key }
+        items.clearFacts(item.id)
+        items.addFacts(kept + (own + LocalFacts.ofAttachments(item, files)).filter { it.key !in decided }.distinctBy { it.key })
+    }
+
+    suspend fun refreshFacts(itemId: Long) = db.withWriteTransaction { items.get(itemId)?.let { derive(it) } }
+
+    /** The owner's value for something that was read, or that it is wrong. */
+    suspend fun decide(factId: Long, state: FactState, change: (Fact) -> Fact = { it }) = db.withWriteTransaction {
+        items.fact(factId)?.let { items.update(change(it).copy(state = state, low = false)) }
+    }
+
+    /** Turns a suggestion into a task that points back at its source. Null if already decided or gone. */
+    suspend fun accept(factId: Long, title: String, due: Long?, now: Long): Item? = db.withWriteTransaction {
+        val fact = items.fact(factId)?.takeIf { it.state == FactState.FOUND } ?: return@withWriteTransaction null
+        val source = items.get(fact.itemId)?.takeIf { it.deletedAt == null } ?: return@withWriteTransaction null
+        items.update(fact.copy(state = FactState.ACCEPTED))
+        taskFrom(source, title, due, now)
+    }
+
+    suspend fun taskFrom(source: Item, title: String, due: Long?, now: Long): Item = insert(
+        Item(
+            kind = Kind.TASK, title = title.trim().take(120), titleEdited = true, body = title.trim(), dueDay = due,
+            sourceUuid = source.uuid, privacy = effectivePrivacy(source), createdAt = now,
+        ),
+    )
 
     /**
      * Writes analysis output only if the item still has the analysed [revision].
@@ -155,10 +296,7 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
             if (current == null || current.revision != revision) return@withWriteTransaction false
             val updated = change(current)
             items.update(updated)
-            if (facts != null) {
-                items.clearFacts(id)
-                items.addFacts(facts)
-            }
+            if (facts != null) derive(updated, facts)
             reindex(updated)
             true
         }
@@ -196,7 +334,33 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
 
     suspend fun restoreFromTrash(id: Long) = modify(id) { it.copy(deletedAt = null) }
 
-    suspend fun setDone(id: Long, done: Boolean, now: Long) = modify(id) { it.copy(completedAt = now.takeIf { _ -> done }) }
+    /**
+     * Completing a repeating task records a completed copy for the history and moves the task on to
+     * its next day, so reminders on it keep running.
+     */
+    suspend fun setDone(id: Long, done: Boolean, now: Long, today: LocalDate = LocalDate.now()) = db.withWriteTransaction {
+        val task = items.get(id) ?: return@withWriteTransaction null
+        if (done && task.recurrence != Recurrence.NONE && task.completedAt == null) {
+            insert(
+                task.copy(
+                    id = 0, uuid = UUID.randomUUID().toString(), completedAt = now, recurrence = Recurrence.NONE, repeatFrom = null,
+                    attachment = null, sha256 = null, sizeBytes = 0, sourceUuid = task.uuid, createdAt = now, updatedAt = now,
+                ),
+            )
+            val from = LocalDate.ofEpochDay(task.repeatFrom ?: task.dueDay ?: today.toEpochDay())
+            // The next one after this, and not already in the past.
+            val after = maxOf(task.dueDay ?: today.toEpochDay(), today.toEpochDay() - 1)
+            // A weekend anchor's first working day is occurrence 0 itself.
+            var n = if (task.recurrence == Recurrence.WEEKDAYS && from.dayOfWeek >= DayOfWeek.SATURDAY) 0 else 1
+            var next = from
+            while (next.toEpochDay() <= after) {
+                next = Schedule.occurrence(from.atStartOfDay(), task.recurrence, n++).toLocalDate()
+            }
+            modify(id) { it.copy(dueDay = next.toEpochDay(), repeatFrom = from.toEpochDay()) }
+        } else {
+            modify(id) { it.copy(completedAt = now.takeIf { _ -> done }) }
+        }
+    }
 
     /** Deletes a folder but nothing in it: items and subfolders move up one level. */
     suspend fun deleteFolder(id: Long) = db.withWriteTransaction {
@@ -229,17 +393,34 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
         val unused = db.withWriteTransaction {
             val row = library.attachment(attachmentId) ?: return@withWriteTransaction null
             library.deleteAttachment(attachmentId)
-            items.get(row.itemId)?.let { reindex(it) }
+            items.get(row.itemId)?.let {
+                derive(it)
+                reindex(it)
+            }
             row.file.takeIf { items.attachmentUses(it) == 0 }
         }
         unused?.let(attachments::delete)
     }
 
     /** Records what was read from an added file, unless it was removed meanwhile. */
-    suspend fun setAttachmentText(id: Long, text: String) = db.withWriteTransaction {
+    suspend fun setAttachmentText(
+        id: Long, text: String, status: AnalysisStatus = AnalysisStatus.LOCAL_COMPLETE, note: String = "",
+    ) = db.withWriteTransaction {
         val row = library.attachment(id) ?: return@withWriteTransaction
-        library.update(row.copy(extractedText = text))
-        items.get(row.itemId)?.let { reindex(it) }
+        library.update(row.copy(extractedText = text, status = status, note = note, attempts = 0))
+        items.get(row.itemId)?.let {
+            derive(it)
+            reindex(it)
+        }
+    }
+
+    /** Asks for the file and every added file to be read again, keeping the old text until then. */
+    suspend fun requestReading(id: Long): Item? = db.withWriteTransaction {
+        library.attachments(id).forEach { library.update(it.copy(status = AnalysisStatus.PENDING, note = "", attempts = 0)) }
+        modify(id) {
+            if (it.captureStatus != CaptureStatus.SAVED) it
+            else it.copy(analyzedRevision = 0, extractorVersion = -1, analysisStatus = AnalysisStatus.PENDING, analysisNote = "")
+        }
     }
 
     /**
@@ -280,19 +461,41 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
         Commit.Saved
     }
 
-    suspend fun search(text: String, limit: Int = 50): Pair<SearchQuery, List<Item>> = Search(db).run(text, limit)
+    suspend fun search(text: String, limit: Int = 50, folderId: Long? = null, collectionId: Long? = null): Pair<SearchQuery, List<Item>> =
+        Search(db).run(text, limit, folderId, collectionId)
 
+    /** Where each result matched, for showing under it. A title-only match has none. */
+    suspend fun snippets(query: SearchQuery, results: List<Item>): Map<Long, Snippet> {
+        if (query.matched.isEmpty()) return emptyMap()
+        return results.mapNotNull { item ->
+            val own = listOf(item.body, item.extractedText, item.sourceUrl.orEmpty(), item.summary)
+            val snippet = Snippet.of(own, query.matched)
+                ?: Snippet.of(library.attachments(item.id).map { it.extractedText.orEmpty() }, query.matched)
+            snippet?.let { item.id to it }
+        }.toMap()
+    }
+
+    /** One transaction, so searches see the old index until the new one is complete. Reads in batches. */
     suspend fun rebuildIndex() {
         db.withWriteTransaction {
             items.clearIndex()
-            items.all().forEach { reindex(it) }
+            var after = 0L
+            while (true) {
+                val ids = items.idsAfter(after)
+                if (ids.isEmpty()) break
+                ids.forEach { id -> items.get(id)?.let { reindex(it) } }
+                after = ids.last()
+            }
         }
+    }
+
+    suspend fun repairIndexIfDamaged() {
+        if (items.indexDamage() > 0) rebuildIndex()
     }
 
     private suspend fun reindex(item: Item) {
         val added = library.attachments(item.id).flatMap { listOfNotNull(it.name, it.extractedText) }
-        // shortcut: date and amount filters do not read added files, extend LocalFacts if that is missed.
-        val text = listOf(item.title, item.body, item.sourceUrl.orEmpty(), item.extractedText, item.summary, item.tags) + added
+        val text = listOf(item.title, item.body, item.sourceUrl.orEmpty(), item.extractedText, item.summary, item.tags, item.userTags) + added
         items.index(item.id, LocalAnalyzer.normalize(text.joinToString("\n")))
     }
 }

@@ -23,21 +23,38 @@ import dev.tuckcue.app.storage.ReminderState
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.time.DayOfWeek
 import java.time.LocalDateTime
 import java.time.ZoneId
 
 object Schedule {
     /** Counted from the first occurrence, so 31 January monthly gives 28 February then 31 March. */
-    fun occurrence(start: LocalDateTime, recurrence: Recurrence, n: Int): LocalDateTime = when (recurrence) {
-        Recurrence.NONE -> start
-        Recurrence.DAILY -> start.plusDays(n.toLong())
-        Recurrence.WEEKLY -> start.plusWeeks(n.toLong())
-        Recurrence.MONTHLY -> start.plusMonths(n.toLong())
+    fun occurrence(start: LocalDateTime, recurrence: Recurrence, n: Int, interval: Int = 1): LocalDateTime {
+        val steps = n.toLong() * interval
+        return when (recurrence) {
+            Recurrence.NONE -> start
+            Recurrence.DAILY -> start.plusDays(steps)
+            Recurrence.WEEKDAYS -> weekday(start, steps)
+            Recurrence.WEEKLY -> start.plusWeeks(steps)
+            Recurrence.MONTHLY -> start.plusMonths(steps)
+            Recurrence.YEARLY -> start.plusYears(steps)
+        }
+    }
+
+    /** The [n]th Monday-to-Friday after the first one on or after [start]. */
+    private fun weekday(start: LocalDateTime, n: Long): LocalDateTime {
+        var day = start
+        while (day.dayOfWeek >= DayOfWeek.SATURDAY) day = day.plusDays(1)
+        day = day.plusWeeks(n / 5)
+        repeat((n % 5).toInt()) {
+            do day = day.plusDays(1) while (day.dayOfWeek >= DayOfWeek.SATURDAY)
+        }
+        return day
     }
 
     /** A wall time skipped by daylight saving moves forward; a repeated one uses the earlier instant. */
     fun instant(reminder: Reminder, n: Int, currentZone: ZoneId): Long =
-        occurrence(LocalDateTime.parse(reminder.startLocal), reminder.recurrence, n)
+        occurrence(LocalDateTime.parse(reminder.startLocal), reminder.recurrence, n, reminder.interval)
             .atZone(reminder.zone?.let(ZoneId::of) ?: currentZone)
             .toInstant().toEpochMilli()
 
@@ -87,8 +104,13 @@ class ReminderScheduler(
     fun notificationsEnabled() = notificationsEnabled(context)
 
     /** Returns the stored reminder, or null when the time is already past. */
-    suspend fun create(itemId: Long, text: String, start: LocalDateTime, recurrence: Recurrence): Reminder? = mutex.withLock {
-        val draft = Reminder(itemId = itemId, text = text.take(200), startLocal = start.toString(), recurrence = recurrence, nextAt = 0)
+    suspend fun create(itemId: Long, text: String, start: LocalDateTime, recurrence: Recurrence, interval: Int = 1): Reminder? = mutex.withLock {
+        val draft = Reminder(
+            itemId = itemId, text = text.take(200), startLocal = start.toString(), recurrence = recurrence,
+            // Once and weekdays have no "every N".
+            interval = if (recurrence == Recurrence.NONE || recurrence == Recurrence.WEEKDAYS) 1 else interval.coerceIn(1, 999),
+            nextAt = 0,
+        )
         val at = Schedule.instant(draft, 0, zone())
         if (at <= now()) return null
         val reminder = draft.copy(nextAt = at)
@@ -173,6 +195,50 @@ class ReminderScheduler(
         arm(snoozed)
     }
 
+    /**
+     * Runs [merge], which may move the reminders of the items [from] to another item, under the lock
+     * alarms and buttons take. Schedules and delivery identities stay as they are. Only alerts still
+     * showing are posted again, silently, so that they open the item that now holds them.
+     */
+    suspend fun moving(from: List<Long>, merge: suspend () -> Boolean) = mutex.withLock {
+        val moved = from.flatMap { dao.forItem(it) }.map { it.id }
+        if (!merge()) return@withLock
+        val showing = notifications.activeNotifications.filter { it.notification.channelId == CHANNEL }.map { it.id }.toSet()
+        for (id in moved) {
+            val reminder = dao.get(id) ?: continue
+            val delivery = reminder.deliveredAt ?: continue
+            if (id.toInt() in showing) notify(reminder, delivery, quietly = true)
+        }
+    }
+
+    /** Snooze to a time chosen in the app. False if the reminder is finished or the time has passed. */
+    suspend fun snoozeUntil(id: Long, until: Long): Boolean = mutex.withLock {
+        val reminder = dao.get(id)?.takeIf { it.state == ReminderState.SCHEDULED || it.state == ReminderState.FIRED }
+        if (reminder == null || until <= now() || quiet(reminder.itemId)) return@withLock false
+        notifications.cancel(id.toInt())
+        val snoozed = reminder.copy(state = ReminderState.SCHEDULED, snoozedUntil = until, deliveredAt = null)
+        save(snoozed)
+        arm(snoozed)
+        true
+    }
+
+    /** Clears an item's alerts and their buttons but leaves the schedule, for a repeating task done. */
+    suspend fun dismiss(itemId: Long) = mutex.withLock {
+        for (reminder in dao.forItem(itemId)) {
+            notifications.cancel(reminder.id.toInt())
+            if (reminder.deliveredAt != null) save(reminder.copy(deliveredAt = null))
+        }
+    }
+
+    /** Called when app lock turns on: alerts already showing are replaced by the generic text. */
+    suspend fun redactPosted() = mutex.withLock {
+        for (shown in notifications.activeNotifications.filter { it.notification.channelId == CHANNEL }) {
+            val reminder = dao.get(shown.id.toLong())
+            val delivery = reminder?.deliveredAt
+            if (reminder == null || delivery == null) notifications.cancel(shown.id) else notify(reminder, delivery, quietly = true)
+        }
+    }
+
     private suspend fun save(r: Reminder) =
         dao.updateSchedule(r.id, r.nextAt, r.occurrence, r.snoozedUntil, r.state, r.deliveredAt)
 
@@ -251,7 +317,7 @@ class ReminderScheduler(
 
     private fun createChannel() = createChannel(context)
 
-    private fun notify(reminder: Reminder, delivery: Long) {
+    private fun notify(reminder: Reminder, delivery: Long, quietly: Boolean = false) {
         createChannel()
         val open = PendingIntent.getActivity(
             context,
@@ -273,6 +339,7 @@ class ReminderScheduler(
         // With app lock on, the alert says nothing about the item.
         val text = if (AppLock.isEnabled(context)) context.getString(R.string.reminder_locked) else reminder.text
         val notification = base()
+            .setOnlyAlertOnce(quietly)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setCategory(Notification.CATEGORY_REMINDER)
@@ -282,6 +349,8 @@ class ReminderScheduler(
             .setPublicVersion(base().build())
             .addAction(action(R.string.action_done, ACTION_DONE))
             .addAction(action(R.string.action_snooze, ACTION_SNOOZE))
+            // A chosen time needs the pickers, so this one opens the item.
+            .addAction(Notification.Action.Builder(null, context.getString(R.string.action_later), open).build())
             .build()
         // Without the permission this is a no-op; the in-app list still shows the reminder.
         notifications.notify(reminder.id.toInt(), notification)
@@ -330,12 +399,16 @@ class ReminderReceiver : BroadcastReceiver() {
                     ReminderScheduler.ACTION_FIRE -> app.reminders.onAlarm(id, at)
                     ReminderScheduler.ACTION_DONE -> app.reminders.done(id, at)
                     ReminderScheduler.ACTION_SNOOZE -> app.reminders.snooze(id, at)
+                    Briefing.ACTION -> Briefing.deliver(context, app.repository.db)
                     Intent.ACTION_BOOT_COMPLETED,
                     Intent.ACTION_MY_PACKAGE_REPLACED,
                     Intent.ACTION_TIME_CHANGED,
                     Intent.ACTION_TIMEZONE_CHANGED,
                     AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
-                    -> app.reminders.reconcile()
+                    -> {
+                        app.reminders.reconcile()
+                        Briefing.schedule(context)
+                    }
                 }
             } catch (e: Exception) {
                 // A broadcast must not crash the process; the next launch reconciles.

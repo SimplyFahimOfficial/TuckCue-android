@@ -14,12 +14,22 @@ class AnalysisWorker(context: Context, params: WorkerParameters) : CoroutineWork
     override suspend fun doWork(): Result {
         val app = applicationContext as App
         app.ready.await()
-        app.pipeline.analyze(inputData.getLong(ITEM_ID, -1))
+        val id = inputData.getLong(ITEM_ID, ALL)
+        // The backlog after an upgrade, restore or crash is one job, not one per item.
+        // shortcut: no progress is kept between runs; finished items simply stop being listed.
+        if (id == ALL) app.repository.items.needingAnalysis().forEach { app.pipeline.analyze(it) } else app.pipeline.analyze(id)
         return Result.success()
     }
 
     companion object {
         private const val ITEM_ID = "item"
+        private const val ALL = -1L
+
+        /** Finishes whatever is unread. Does nothing but one query when there is nothing to do. */
+        fun enqueuePending(context: Context) {
+            WorkManager.getInstance(context)
+                .enqueueUniqueWork("analyze-pending", ExistingWorkPolicy.APPEND_OR_REPLACE, OneTimeWorkRequestBuilder<AnalysisWorker>().build())
+        }
 
         fun enqueue(context: Context, itemId: Long) {
             val request = OneTimeWorkRequestBuilder<AnalysisWorker>().setInputData(workDataOf(ITEM_ID to itemId)).build()

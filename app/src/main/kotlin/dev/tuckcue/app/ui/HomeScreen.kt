@@ -20,6 +20,9 @@ import dev.tuckcue.app.storage.EditDraft
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.tasks.TaskGroups
 import java.time.LocalDate
+import java.time.ZoneId
+import androidx.compose.material3.MaterialTheme
+import dev.tuckcue.app.tasks.BriefingCounts
 
 @Composable
 fun HomeScreen(viewModel: MainViewModel, pickers: Pickers) {
@@ -32,8 +35,33 @@ fun HomeScreen(viewModel: MainViewModel, pickers: Pickers) {
     val today = LocalDate.now().toEpochDay()
     val due = tasks.filter { it.completedAt == null && it.dueDay != null && it.dueDay <= today }
 
+    val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
+    val alerts by viewModel.alerts.collectAsStateWithLifecycle()
+    val zone = ZoneId.systemDefault()
+    val tomorrow = LocalDate.ofEpochDay(today + 1).atStartOfDay(zone).toInstant().toEpochMilli()
+    val counts = BriefingCounts(
+        overdue = due.count { it.dueDay!! < today },
+        today = due.count { it.dueDay == today },
+        reminders = alerts.count { it.at < tomorrow },
+        suggestions = suggestions.size,
+    ).line()
+
     TopBar("TuckCue") { SettingsAction(viewModel) }
     Page {
+        // Always present: an item inserted later, above the first visible one, would start off screen.
+        item(key = "briefing") {
+            if (counts.isNotEmpty()) {
+                Panel(onClick = {
+                    viewModel.tasksTab.value = if (due.isEmpty() && suggestions.isNotEmpty()) TasksTab.REVIEW else TasksTab.LIST
+                    viewModel.tab(Route.TASKS)
+                }) {
+                    Column(Modifier.padding(Space.m)) {
+                        Text("Today", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(counts, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        }
         item(key = "capture") {
             Panel(onClick = null) {
                 Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.s)) {

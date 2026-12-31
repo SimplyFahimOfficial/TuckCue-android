@@ -52,7 +52,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.tuckcue.app.R
 import dev.tuckcue.app.storage.CaptureStatus
-import dev.tuckcue.app.storage.Item
+import dev.tuckcue.app.storage.Listed
+import dev.tuckcue.app.search.Snippet
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import dev.tuckcue.app.storage.Kind
 import kotlinx.coroutines.launch
 
@@ -132,15 +140,31 @@ fun Panel(onClick: (() -> Unit)?, modifier: Modifier = Modifier, content: @Compo
  * screen readers, so the gesture is never the only way.
  */
 @Composable
-fun ItemRow(item: Item, onClick: () -> Unit, modifier: Modifier = Modifier, onTrash: (() -> Unit)? = null, note: String? = null) {
+fun ItemRow(
+    item: Listed,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onTrash: (() -> Unit)? = null,
+    note: String? = null,
+    snippet: Snippet? = null,
+    /** Starts choosing several items. */
+    onLongClick: (() -> Unit)? = null,
+    /** Set while several items are being chosen. */
+    selected: Boolean? = null,
+) {
     val row: @Composable () -> Unit = {
-        Panel(
-            onClick,
-            Modifier.semantics {
-                if (onTrash != null) {
-                    customActions = listOf(CustomAccessibilityAction("Move to trash") { onTrash(); true })
-                }
-            },
+        Card(
+            Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
+                .combinedClickable(onLongClickLabel = "Select", onLongClick = onLongClick, onClick = onClick)
+                .semantics {
+                    if (selected != null) this.selected = selected
+                    if (onTrash != null) {
+                        customActions = listOf(CustomAccessibilityAction("Move to trash") { onTrash(); true })
+                    }
+                },
+            colors = CardDefaults.cardColors(
+                containerColor = if (selected == true) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+            ),
         ) {
             Row(Modifier.padding(Space.m).heightIn(min = 40.dp), horizontalArrangement = Arrangement.spacedBy(Space.m)) {
                 Icon(
@@ -157,7 +181,9 @@ fun ItemRow(item: Item, onClick: () -> Unit, modifier: Modifier = Modifier, onTr
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    snippet?.let { Text(highlighted(it), style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis) }
                 }
+                if (selected != null) Checkbox(selected, null)
             }
         }
     }
@@ -187,6 +213,19 @@ fun ItemRow(item: Item, onClick: () -> Unit, modifier: Modifier = Modifier, onTr
                 }
             },
         ) { row() }
+    }
+}
+
+@Composable
+private fun highlighted(snippet: Snippet): AnnotatedString {
+    val mark = SpanStyle(
+        background = MaterialTheme.colorScheme.primaryContainer,
+        color = MaterialTheme.colorScheme.onPrimaryContainer,
+        fontWeight = FontWeight.SemiBold,
+    )
+    return buildAnnotatedString {
+        append(snippet.text)
+        snippet.highlights.forEach { if (it.last < snippet.text.length) addStyle(mark, it.first, it.last + 1) }
     }
 }
 

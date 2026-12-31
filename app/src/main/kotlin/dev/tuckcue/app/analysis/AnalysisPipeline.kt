@@ -2,6 +2,7 @@ package dev.tuckcue.app.analysis
 
 import android.util.Log
 import dev.tuckcue.app.extract.ContentExtractor
+import dev.tuckcue.app.extract.Extraction
 import dev.tuckcue.app.extract.LocalFacts
 import dev.tuckcue.app.policy.Consent
 import dev.tuckcue.app.policy.Dispatch
@@ -14,6 +15,10 @@ import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Repository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Saved item → local extraction → facts and index → optional approved AI → validated metadata.
@@ -27,28 +32,48 @@ class AnalysisPipeline(
     private val online: () -> Boolean = { false },
     private val ledger: UsageLedger? = null,
 ) {
-    suspend fun analyze(itemId: Long) {
-        val item = repository.items.get(itemId) ?: return
-        if (item.captureStatus != CaptureStatus.SAVED) return
-        if (item.analyzedRevision < item.revision) local(item)
+    private val mutex = Mutex()
+
+    /** One item at a time: a second run must never mistake a first one still reading for a crash. */
+    suspend fun analyze(itemId: Long) = mutex.withLock {
+        val item = repository.items.get(itemId) ?: return@withLock
+        if (item.captureStatus != CaptureStatus.SAVED) return@withLock
+        when {
+            item.analyzedRevision < item.revision || item.extractorVersion < 0 -> local(item)
+            // Read by an earlier version: derive what is new from the text already held, with no new OCR.
+            item.extractorVersion == 0 -> repository.applyAnalysis(item.id, item.revision, LocalFacts.of(item)) {
+                it.copy(extractorVersion = READ_PARTLY)
+            }
+        }
         readAttachments(itemId)
         provider?.let { remote(it, itemId) }
     }
 
     private suspend fun readAttachments(itemId: Long) {
         val item = repository.items.get(itemId) ?: return
-        for (file in repository.library.attachments(itemId).filter { it.extractedText == null }) {
-            // Marked before reading, so a file that crashes a native parser is tried only once.
-            repository.setAttachmentText(file.id, "")
+        val waiting = repository.library.attachments(itemId)
+            .filter { it.status == AnalysisStatus.PENDING || it.status == AnalysisStatus.RUNNING }
+        for (file in waiting) {
+            val previous = file.extractedText.orEmpty()
+            // Two starts that never finished: a file that crashes a native parser is not tried forever.
+            if (file.attempts >= MAX_ATTEMPTS) {
+                repository.setAttachmentText(file.id, previous, AnalysisStatus.FAILED, "Reading stopped unexpectedly twice.")
+                continue
+            }
+            repository.library.update(file.copy(status = AnalysisStatus.RUNNING, attempts = file.attempts + 1))
             val asItem = item.copy(
                 kind = Importer.kindFor(file.mime, file.name), attachment = file.file, mime = file.mime, sizeBytes = file.sizeBytes,
             )
             try {
-                repository.setAttachmentText(file.id, extractor.extract(asItem).text)
+                val result = extractor.extract(asItem)
+                repository.setAttachmentText(file.id, result.text, result.status, result.note)
             } catch (e: CancellationException) {
+                // Stopped by the system, not by the file, so it does not count as an attempt.
+                withContext(NonCancellable) { repository.library.update(file.copy(status = AnalysisStatus.PENDING)) }
                 throw e
             } catch (e: Throwable) {
                 Log.e("TuckCue", "Attachment reading failed: ${e.javaClass.simpleName}")
+                repository.setAttachmentText(file.id, previous, AnalysisStatus.FAILED, "Reading failed (${e.javaClass.simpleName}).")
             }
         }
     }
@@ -63,6 +88,7 @@ class AnalysisPipeline(
                     analysisStatus = AnalysisStatus.FAILED,
                     analysisNote = "Reading stopped unexpectedly twice. The original is saved.",
                     analyzedRevision = it.revision,
+                    extractorVersion = READ_PARTLY,
                 )
             }
             return
@@ -73,8 +99,13 @@ class AnalysisPipeline(
         }
         if (!started) return
         try {
-            val result = extractor.extract(item)
-            val facts = LocalFacts.of(item, result.text)
+            // Editing the words around a fully read file does not read the file again.
+            val result = if (item.attachment != null && item.extractorVersion == READ) {
+                Extraction(item.extractedText)
+            } else {
+                extractor.extract(item)
+            }
+            val facts = LocalFacts.of(item, result.text, result.note == LocalFacts.HARD_TO_READ)
             repository.applyAnalysis(item.id, item.revision, facts) { current ->
                 val firstLine = result.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(80)
                 current.copy(
@@ -84,6 +115,7 @@ class AnalysisPipeline(
                     analysisStatus = result.status,
                     analysisNote = result.note,
                     analyzedRevision = current.revision,
+                    extractorVersion = if (result.status == AnalysisStatus.LOCAL_COMPLETE && result.note.isEmpty()) READ else READ_PARTLY,
                 )
             }
         } catch (e: CancellationException) {
@@ -95,6 +127,7 @@ class AnalysisPipeline(
                     analysisStatus = AnalysisStatus.FAILED,
                     analysisNote = "Reading failed (${e.javaClass.simpleName}). The original is saved.",
                     analyzedRevision = it.revision,
+                    extractorVersion = READ_PARTLY,
                 )
             }
         }
@@ -154,6 +187,10 @@ class AnalysisPipeline(
         private const val MAX_SEGMENT = 12_000
         private const val ESTIMATED_TOKENS = 2_500L
         const val RETRYING = "Retrying."
+        private const val MAX_ATTEMPTS = 2
+        /** [Item.extractorVersion]: read completely, so its text can be reused; or read with gaps. */
+        private const val READ = 1
+        private const val READ_PARTLY = 2
 
         fun placeholderTitle(kind: Kind) = kind.name.lowercase().replaceFirstChar { it.uppercase() }
     }

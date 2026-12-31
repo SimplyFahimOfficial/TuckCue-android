@@ -28,9 +28,16 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dev.tuckcue.app.App
 import dev.tuckcue.app.analysis.AnalysisWorker
-import dev.tuckcue.app.extract.ActionHit
-import dev.tuckcue.app.extract.LocalAnalyzer
 import dev.tuckcue.app.search.SearchQuery
+import dev.tuckcue.app.search.Snippet
+import dev.tuckcue.app.storage.Fact
+import dev.tuckcue.app.storage.FactState
+import dev.tuckcue.app.storage.ListEntry
+import dev.tuckcue.app.storage.Listed
+import dev.tuckcue.app.storage.NO_DAY
+import dev.tuckcue.app.storage.Suggestion
+import dev.tuckcue.app.storage.Tags
+import dev.tuckcue.app.storage.UpcomingAlert
 import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Item
@@ -66,11 +73,18 @@ import kotlin.random.Random
 data class RestoreResult(val summary: String, val conflicts: List<String> = emptyList())
 
 data class ListState(
-    val items: List<Item> = emptyList(),
+    val items: List<Listed> = emptyList(),
     val filters: String = "",
     val searching: Boolean = false,
     val loading: Boolean = true,
+    val snippets: Map<Long, Snippet> = emptyMap(),
+    /** The list was cut off at its current length. */
+    val more: Boolean = false,
 )
+
+private const val PAGE = 60
+
+enum class TasksTab(val label: String) { LIST("Tasks"), REVIEW("Review"), CALENDAR("Calendar") }
 
 /**
  * One editing session of one item. Keystrokes and pending writes belong to the session they were
@@ -135,6 +149,7 @@ object Route {
     const val SETTINGS = "settings"
     const val TRASH = "trash"
     const val ABOUT = "about"
+    const val DUPLICATES = "duplicates"
     const val ITEM = "item/"
     const val EDIT = "edit/"
     const val FOLDER = "folder/"
@@ -187,7 +202,8 @@ private const val GONE = "This item no longer exists, so the change was not save
 data class DetailState(
     val item: Item,
     val reminders: List<Reminder>,
-    val suggestions: List<ActionHit>,
+    /** Dates, amounts, contacts and suggestions read from it, without the dismissed ones. */
+    val facts: List<Fact>,
     /** Words from the search that opened it, so its text can open at the match. */
     val searchTerms: List<String> = emptyList(),
     val attachments: List<Attachment> = emptyList(),
@@ -229,17 +245,22 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** What the last write stored, so queued writes of the same text do nothing. */
+    private var composerStored: String? = null
+
     private fun persistComposer() {
         actions.launch {
             runCatching {
                 app.ready.await()
                 prefsDraftLock.withLock {
                     val text = draft.text
+                    if (text == composerStored) return@withLock
                     if (text.isEmpty()) {
                         app.repository.library.dropDraft(COMPOSER)
                     } else {
                         app.repository.library.putDraft(COMPOSER, "", text, "", "", System.currentTimeMillis())
                     }
+                    composerStored = text
                 }
             }
         }
@@ -300,30 +321,57 @@ class MainViewModel @JvmOverloads constructor(
         ready.flatMapLatest { source() }.flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), initial)
 
-    val list: StateFlow<ListState> = library(ListState()) {
-        combine(query, app.repository.items.observeRecent()) { text, recent -> text to recent }
-            .mapLatest { (text, recent) ->
-                if (text.isBlank()) {
-                    ListState(recent, loading = false)
-                } else {
-                    val (parsed, results) = app.repository.search(text)
-                    ListState(results, parsed.describe(), searching = true, loading = false)
-                }
-            }
+    private val listLimit = MutableStateFlow(PAGE)
+
+    /** Doubling keeps the total rows read within twice what is shown. */
+    fun loadMore() = listLimit.update { it * 2 }
+
+    fun search(text: String) {
+        query.value = text
+        listLimit.value = PAGE
     }
 
-    val recent: StateFlow<ListState> = library(ListState()) {
-        app.repository.items.observeRecent().map { ListState(it.take(20), loading = false) }
+    /** The whole library, or one folder or collection, listed or searched. */
+    private fun listing(text: String, limit: Int, folderId: Long? = null, collectionId: Long? = null): Flow<ListState> {
+        val items = app.repository.items
+        val parsed = SearchQuery.parse(text)
+        if (parsed.isEmpty) {
+            val source = when {
+                folderId != null -> items.observeInFolder(folderId, limit)
+                collectionId != null -> items.observeInCollection(collectionId, limit)
+                else -> items.observePage(limit)
+            }
+            return source.map { ListState(it, parsed.describe(), loading = false, more = it.size >= limit) }
+        }
+        // The one-row page only reports that something changed, so the search runs again.
+        return app.repository.reminders.observeSearchable().mapLatest {
+            val (query, results) = app.repository.search(text, limit, folderId, collectionId)
+            val snippets = app.repository.snippets(query, results)
+            ListState(results, query.describe(), searching = true, loading = false, snippets = snippets, more = results.size >= limit)
+        }
     }
-    val tasks: StateFlow<List<Item>> = library(emptyList()) { app.repository.items.observeTasks() }
-    val trashed: StateFlow<List<Item>> = library(emptyList()) { app.repository.items.observeTrash() }
+
+    val list: StateFlow<ListState> = library(ListState()) {
+        combine(query, listLimit, ::Pair).flatMapLatest { (text, limit) -> listing(text, limit) }
+    }
+
+    fun scoped(text: String, limit: Int, folderId: Long? = null, collectionId: Long? = null): Flow<ListState> =
+        ready.flatMapLatest { listing(text, limit, folderId, collectionId) }.flowOn(Dispatchers.Default)
+
+    val recent: StateFlow<ListState> = library(ListState()) {
+        app.repository.items.observePage(20).map { ListState(it, loading = false) }
+    }
+
+    // shortcut: completed tasks past the newest few hundred are reached through search only.
+    val tasks: StateFlow<List<ListEntry>> = library(emptyList()) { app.repository.items.observeTasks(500) }
+    val trashed: StateFlow<List<ListEntry>> = library(emptyList()) { app.repository.items.observeTrash() }
+    val suggestions: StateFlow<List<Suggestion>> = library(emptyList()) { app.repository.items.observeSuggestions(100) }
+    val alerts: StateFlow<List<UpcomingAlert>> = library(emptyList()) { app.repository.reminders.observeUpcoming() }
     val folders: StateFlow<List<Folder>> = library(emptyList()) { app.repository.library.observeFolders() }
     val collections: StateFlow<List<ItemCollection>> = library(emptyList()) { app.repository.library.observeCollections() }
     val drafts: StateFlow<List<EditDraft>> = library(emptyList()) { app.repository.library.observeDrafts(COMPOSER) }
 
-    fun inFolder(id: Long): Flow<List<Item>> = ready.flatMapLatest { app.repository.items.observeInFolder(id) }
-
-    fun inCollection(id: Long): Flow<List<Item>> = ready.flatMapLatest { app.repository.items.observeInCollection(id) }
+    val tasksTab = MutableStateFlow(TasksTab.LIST)
 
     val detail: StateFlow<DetailState?> = ready.flatMapLatest { stack }
         .map { routes -> Route.id(routes.last(), Route.ITEM) }
@@ -332,7 +380,7 @@ class MainViewModel @JvmOverloads constructor(
             if (id == null) {
                 flowOf(null)
             } else {
-                combine(
+                val stored = combine(
                     app.repository.items.observe(id),
                     app.repository.reminders.observeFor(id),
                     app.repository.library.observeAttachments(id),
@@ -341,22 +389,132 @@ class MainViewModel @JvmOverloads constructor(
                 ) { item, reminders, attachments, collections, folders ->
                     item?.let {
                         DetailState(
-                            it, reminders, suggestions(it), SearchQuery.parse(query.value).terms,
+                            it, reminders, emptyList(), SearchQuery.parse(query.value).terms,
                             attachments, collections, folders.find { folder -> folder.id == it.folderId },
                         )
                     }
                 }
+                combine(stored, app.repository.items.observeFacts(id)) { state, facts ->
+                    state?.copy(facts = facts.filter { it.state != FactState.DISMISSED })
+                }
             }
         }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    private fun suggestions(item: Item): List<ActionHit> {
-        // Relative words are dated only against the owner's own notes and tasks.
-        val reference = if (item.kind == Kind.NOTE || item.kind == Kind.TASK) {
-            Instant.ofEpochMilli(item.createdAt).atZone(ZoneId.systemDefault()).toLocalDate()
-        } else {
-            null
+    // ---- What was read, and what to do about it
+
+    /** Creates a task from a suggestion, and a reminder on it only if a time was confirmed. */
+    fun accept(factId: Long, title: String, due: LocalDate?, remindAt: LocalDateTime? = null) = run {
+        val task = app.repository.accept(factId, title, due?.toEpochDay(), System.currentTimeMillis()) ?: return@run
+        AnalysisWorker.enqueue(app, task.id)
+        if (remindAt != null) schedule(task.id, task.title, remindAt, Recurrence.NONE, 1) else message.value = "Task added."
+    }
+
+    fun acceptAll(chosen: List<Suggestion>) = run {
+        var added = 0
+        for (suggestion in chosen) {
+            val due = suggestion.value.takeIf { it != NO_DAY }
+            val task = app.repository.accept(suggestion.id, suggestion.text, due, System.currentTimeMillis()) ?: continue
+            AnalysisWorker.enqueue(app, task.id)
+            added++
         }
-        return LocalAnalyzer.analyze(Markdown.openText(item.body) + "\n" + item.extractedText, reference).actions.take(10)
+        message.value = "Added $added task(s). No reminders were set."
+    }
+
+    fun dismiss(factId: Long) = run { app.repository.decide(factId, FactState.DISMISSED) }
+
+    fun correct(fact: Fact, value: Long, text: String) = run {
+        app.repository.decide(fact.id, FactState.CORRECTED) { it.copy(value = value, text = text.trim().take(200)) }
+    }
+
+    fun makeTask(id: Long) = run {
+        val source = app.repository.items.get(id) ?: return@run
+        val task = app.repository.taskFrom(source, source.title, null, System.currentTimeMillis())
+        AnalysisWorker.enqueue(app, task.id)
+        message.value = "Task added."
+        withContext(Dispatchers.Main) { open(Route.item(task.id)) }
+    }
+
+    fun setTags(id: Long, text: String) = run {
+        app.repository.modify(id) { it.copy(userTags = Tags.store(text.split(',', ' '))) }
+    }
+
+    fun setFavorite(ids: Collection<Long>, on: Boolean) = run {
+        ids.forEach { id -> app.repository.modify(id) { it.copy(favorite = on) } }
+    }
+
+    fun setArchived(ids: Collection<Long>, on: Boolean) {
+        run {
+            val now = System.currentTimeMillis()
+            ids.forEach { id -> app.repository.modify(id) { it.copy(archivedAt = now.takeIf { _ -> on }) } }
+            undoable.value = (if (on) "Archived ${ids.size}." else "Unarchived ${ids.size}.") to { setArchived(ids, !on) }
+        }
+    }
+
+    fun addTags(ids: Collection<Long>, text: String) = run {
+        ids.forEach { id ->
+            app.repository.modify(id) { it.copy(userTags = Tags.store(Tags.list(it.userTags) + text.split(',', ' '))) }
+        }
+    }
+
+    fun moveAll(ids: Collection<Long>, folderId: Long?) = run {
+        ids.forEach { id -> app.repository.modify(id) { it.copy(folderId = folderId) } }
+    }
+
+    fun addToCollection(ids: Collection<Long>, collectionId: Long) = run {
+        ids.forEach { if (app.repository.items.get(it) != null) app.repository.library.join(collectionId, it) }
+    }
+
+    fun trashAll(ids: Collection<Long>) {
+        run {
+            val now = System.currentTimeMillis()
+            ids.forEach { id ->
+                app.reminders.deleteItem(id) {
+                    app.repository.trash(id, now)
+                    true
+                }
+                app.importer.stop(id)
+            }
+            undoable.value = "Moved ${ids.size} to trash." to { ids.forEach(::restoreFromTrash) }
+        }
+    }
+
+    /** Groups of items with the same file, text or link. Null while looking. */
+    val duplicates = MutableStateFlow<List<List<Item>>?>(null)
+
+    fun findDuplicates() = run { duplicates.value = app.repository.duplicates() }
+
+    /** Keeps the first of [group] and folds the others into it, if they are still duplicates. */
+    fun merge(group: List<Item>) = run {
+        val ids = group.map { it.id }
+        var refused: String? = null
+        app.reminders.moving(ids.drop(1)) {
+            refused = app.repository.merge(ids, System.currentTimeMillis())
+            refused == null
+        }
+        if (refused == null) AnalysisWorker.enqueue(app, ids.first())
+        message.value = refused?.let { "Not merged. $it" } ?: "Merged."
+        duplicates.value = app.repository.duplicates()
+    }
+
+    fun rebuildIndex() = run {
+        app.repository.rebuildIndex()
+        message.value = "Search index rebuilt."
+    }
+
+    fun setRepeat(id: Long, recurrence: Recurrence) = run {
+        app.repository.modify(id) { it.copy(recurrence = recurrence, repeatFrom = null) }
+    }
+
+    fun setPriority(id: Long, high: Boolean) = run { app.repository.modify(id) { it.copy(priority = if (high) 1 else 0) } }
+
+    fun snooze(reminderId: Long, until: LocalDateTime) = run {
+        val at = until.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        message.value = if (app.reminders.snoozeUntil(reminderId, at)) "Snoozed." else "Pick a later time."
+    }
+
+    suspend fun sourceId(uuid: String): Long? {
+        app.ready.await()
+        return app.repository.items.byUuid(uuid)?.takeIf { it.deletedAt == null }?.id
     }
 
     /** Held in memory only, so it survives rotation but is never written to saved instance state. */
@@ -465,10 +623,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Reads a saved original again. A failed capture has nothing to read, so it is left as it is. */
     fun retryAnalysis(id: Long) = run {
-        val reset = app.repository.modify(id) {
-            if (it.captureStatus != CaptureStatus.SAVED) it
-            else it.copy(analyzedRevision = 0, analysisStatus = AnalysisStatus.PENDING, analysisNote = "")
-        }
+        val reset = app.repository.requestReading(id)
         if (reset?.captureStatus == CaptureStatus.SAVED) AnalysisWorker.enqueue(app, id)
     }
 
@@ -508,7 +663,11 @@ class MainViewModel @JvmOverloads constructor(
 
     fun setDone(id: Long, done: Boolean) = run {
         val now = System.currentTimeMillis()
-        if (done) {
+        if (done && app.repository.items.get(id)?.let { it.recurrence != Recurrence.NONE } == true) {
+            // It moves to its next day and keeps its reminders.
+            app.repository.setDone(id, true, now)
+            app.reminders.dismiss(id)
+        } else if (done) {
             app.reminders.deleteItem(id) { app.repository.setDone(id, true, now) != null }
         } else {
             app.repository.setDone(id, false, now)
@@ -526,7 +685,8 @@ class MainViewModel @JvmOverloads constructor(
         AnalysisWorker.enqueue(app, id)
     }
 
-    fun setDue(id: Long, due: LocalDate?) = run { app.repository.modify(id) { it.copy(dueDay = due?.toEpochDay()) } }
+    // A date chosen by hand becomes the new anchor of a repeating task.
+    fun setDue(id: Long, due: LocalDate?) = run { app.repository.modify(id) { it.copy(dueDay = due?.toEpochDay(), repeatFrom = null) } }
 
     fun createFolder(name: String, parentId: Long?) = run {
         app.repository.library.insert(Folder(name = name.trim().take(80), parentId = parentId))
@@ -575,7 +735,10 @@ class MainViewModel @JvmOverloads constructor(
         run {
             val result = app.importer.importUris(listOf(uri)).single()
             if (result.item.captureStatus == CaptureStatus.SAVED) {
-                app.repository.replaceFailed(failedId, result.item.id, System.currentTimeMillis())
+                app.reminders.moving(listOf(failedId)) {
+                    app.repository.replaceFailed(failedId, result.item.id, System.currentTimeMillis())
+                    true
+                }
                 closeItem(failedId)
                 message.value = "Saved."
                 withContext(Dispatchers.Main) { open(Route.item(result.item.id)) }
@@ -788,14 +951,20 @@ class MainViewModel @JvmOverloads constructor(
         return item
     }
 
-    fun remind(itemId: Long, text: String, at: LocalDateTime, recurrence: Recurrence) = run {
-        val reminder = app.reminders.create(itemId, text, at, recurrence)
+    /** [fact] is the suggestion being acted on; it stays open unless a reminder was really set. */
+    fun remind(itemId: Long, text: String, at: LocalDateTime, recurrence: Recurrence, interval: Int = 1, fact: Long? = null) = run {
+        if (schedule(itemId, text, at, recurrence, interval) && fact != null) app.repository.decide(fact, FactState.ACCEPTED)
+    }
+
+    private suspend fun schedule(itemId: Long, text: String, at: LocalDateTime, recurrence: Recurrence, interval: Int): Boolean {
+        val reminder = app.reminders.create(itemId, text, at, recurrence, interval)
         message.value = when {
             reminder == null -> "That time has passed. Pick a later one."
             !app.reminders.notificationsEnabled() -> "Saved, but notifications are off, so it cannot alert you."
             !app.reminders.canUseExactAlarms() -> "Reminder set. It may arrive late until exact alarms are allowed."
             else -> "Reminder set."
         }
+        return reminder != null
     }
 
     fun cancelReminder(id: Long) = run { app.reminders.cancel(id) }
@@ -872,7 +1041,7 @@ class MainViewModel @JvmOverloads constructor(
         try {
             val input = app.contentResolver.openInputStream(uri) ?: error("No input")
             val report = input.use { app.backup.restore(it, passphrase) }
-            app.repository.items.needingAnalysis().forEach { AnalysisWorker.enqueue(app, it) }
+            AnalysisWorker.enqueuePending(app)
             app.reminders.reconcile()
             restored.value = RestoreResult("Restored ${report.added}. ${report.alreadyPresent} already present.", report.conflicts)
         } catch (e: BackupException) {

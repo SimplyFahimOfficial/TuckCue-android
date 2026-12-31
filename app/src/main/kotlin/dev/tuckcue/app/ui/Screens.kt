@@ -280,6 +280,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.Destination(route: St
         Route.SETTINGS -> SettingsScreen(viewModel, pickers, activity)
         Route.TRASH -> TrashScreen(viewModel)
         Route.ABOUT -> AboutScreen(viewModel)
+        Route.DUPLICATES -> DuplicatesScreen(viewModel)
         else -> HomeScreen(viewModel, pickers)
     }
 }

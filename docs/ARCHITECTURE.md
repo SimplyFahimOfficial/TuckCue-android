@@ -58,6 +58,14 @@ Example of a candidate before user confirmation
 - Editors write to a `drafts` table while typing and apply on leaving with a three-way merge. A change on both sides asks the owner.
 - Navigation is a list of route strings in saved state. No navigation, image or biometric library is used.
 
+## As built in 0.3.0
+
+- `facts` holds everything read from an item with its source words. `FOUND` rows are rebuilt; corrected, dismissed and accepted rows are kept while their words remain.
+- Suggestions are facts of type `ACTION`. Accepting one creates a task that keeps the source item's uuid.
+- One analysis runs at a time. A single backlog job handles upgrades, restores and crashes.
+- Lists read a light projection, not whole rows.
+- The daily briefing uses an inexact alarm, not WorkManager, so reboot and clock handling is shared with reminders.
+
 ## Failure cases to preserve
 
 | Situation | Expected outcome |

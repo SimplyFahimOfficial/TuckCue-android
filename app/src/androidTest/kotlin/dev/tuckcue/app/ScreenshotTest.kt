@@ -14,6 +14,7 @@ import dev.tuckcue.app.storage.ItemCollection
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.ui.MainViewModel
 import dev.tuckcue.app.ui.Route
+import dev.tuckcue.app.ui.TasksTab
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -84,7 +85,12 @@ class ScreenshotTest {
                 extractedText = "Exam timetable (synthetic)\nPhysics 12/01/2027 10:00", folderId = study,
             )
         }
-        note.id to shot.id
+        val bill = add(Kind.NOTE, "Electricity bill", "Pay ₹1,250 by ${LocalDate.now().plusDays(4)}. Help: help@example.org")
+        add(Kind.NOTE, "Passport", "Renew before the passport expires on ${LocalDate.now().plusDays(40)}.")
+        repository.refreshFacts(note.id)
+        repository.refreshFacts(bill.id)
+        repository.items.all().filter { it.title == "Passport" }.forEach { repository.refreshFacts(it.id) }
+        note.id to bill.id
     }
 
     private fun capture(name: String) {
@@ -98,10 +104,12 @@ class ScreenshotTest {
 
     @Test
     fun captureTheMainScreens() {
-        val (note, shot) = seed()
+        val (note, bill) = seed()
+        val shot = runBlocking { app.repository.items.all().single { it.kind == Kind.IMAGE }.id }
         val screens = listOf(
-            "home" to Route.HOME, "library" to Route.LIBRARY, "tasks" to Route.TASKS,
-            "note" to Route.item(note), "image" to Route.item(shot), "editor" to Route.edit(note), "settings" to Route.SETTINGS,
+            "home" to Route.HOME, "library" to Route.LIBRARY, "search" to Route.LIBRARY, "tasks" to Route.TASKS,
+            "review" to Route.TASKS, "calendar" to Route.TASKS, "note" to Route.item(note), "bill" to Route.item(bill),
+            "image" to Route.item(shot), "editor" to Route.edit(note), "settings" to Route.SETTINGS,
         )
         try {
             for (night in listOf("no" to "light", "yes" to "dark")) {
@@ -112,6 +120,12 @@ class ScreenshotTest {
                         scenario.onActivity {
                             val model = androidx.lifecycle.ViewModelProvider(it)[MainViewModel::class.java]
                             model.tab(Route.HOME)
+                            model.search(if (name == "search") "pa" else "")
+                            model.tasksTab.value = when (name) {
+                                "review" -> TasksTab.REVIEW
+                                "calendar" -> TasksTab.CALENDAR
+                                else -> TasksTab.LIST
+                            }
                             if (route != Route.HOME) {
                                 if (route == Route.LIBRARY || route == Route.TASKS) model.tab(route) else model.open(route)
                             }

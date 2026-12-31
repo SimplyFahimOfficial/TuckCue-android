@@ -25,6 +25,12 @@
 - App lock (off by default) asks for a biometric or the screen-lock credential, blocks screenshots and the recent-apps preview, hides titles in the share sheet and replaces reminder text with a generic line. It is a screen lock only: keys are not bound to authentication, so background reading and reminders keep working while locked.
 - Trash keeps items for 30 days. The readable export is unencrypted and warns first.
 
+## What 0.3.0 adds
+
+- Contacts and addresses read from items stay in the encrypted database. There is still no `INTERNET` permission.
+- Turning app lock on replaces the text of reminders already on screen. The daily briefing only ever shows counts.
+- "Add to calendar" passes a title and time to the calendar app you choose, which shows them before saving.
+
 ## What M0 enforced
 
 The M0 build declares no `INTERNET` permission, so it cannot send anything. Database, attachments and backups are encrypted as described in the [M0 report](M0_FEASIBILITY.md#5-database-and-encryption-results), which also lists what is not yet done: biometric app lock, strict locked mode and the optional readable export.

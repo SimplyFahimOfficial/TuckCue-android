@@ -71,6 +71,8 @@ private fun ColumnScope.Editor(viewModel: MainViewModel, state: EditorState, pic
                 delay(400)
             }
     }
+    // On pause as well as stop: the earlier call is the one most likely to finish before a kill.
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { keep() }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { keep() }
     // Navigating away by another route, such as the rail or a notification, keeps the last keystrokes.
     DisposableEffect(Unit) { onDispose { keep() } }
