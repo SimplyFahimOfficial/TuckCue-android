@@ -15,6 +15,8 @@ import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.FileTooLargeException
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
+import dev.tuckcue.app.storage.Privacy
+import dev.tuckcue.app.storage.defaultPrivacy
 import dev.tuckcue.app.storage.Repository
 import dev.tuckcue.app.storage.StoredFile
 import dev.tuckcue.app.storage.isOutOfSpace
@@ -62,6 +64,10 @@ class Importer(
     private val now: () -> Long = System::currentTimeMillis,
     /** A copy gives up after this long without a single byte. */
     private val stallMillis: Long = 120_000,
+    /** Whether a new bare link starts as public; the owner chooses this in Intelligence settings. */
+    private val publicLink: (String) -> Boolean = { false },
+    /** A new link was saved; queues its page if the mode allows. */
+    private val linkSaved: suspend (Long) -> Unit = {},
 ) {
     /** Rows being opened or copied right now, so one can be abandoned without ending its batch. */
     private val running = ConcurrentHashMap<Long, Job>()
@@ -83,10 +89,13 @@ class Importer(
                 title = SharedText.title(body, subject),
                 body = body,
                 sourceUrl = url,
+                privacy = if (actualKind == Kind.URL && body == url && publicLink(url)) Privacy.PUBLIC else defaultPrivacy(actualKind),
                 createdAt = now(),
             ),
         )
         analyze(item.id)
+        // The link is saved either way; only its page depends on this.
+        if (actualKind == Kind.URL && url != null) runCatching { linkSaved(item.id) }
         Saved(item)
     }
 

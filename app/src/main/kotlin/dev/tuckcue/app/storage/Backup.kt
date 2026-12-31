@@ -46,8 +46,9 @@ data class ExportReport(val unreadableFiles: Int, val addedSinceStart: Int)
 
 /**
  * Portable archive: header, then a Tink streaming-AEAD ciphertext of a ZIP holding the version, one
- * entry per item followed by its file, and the reminders. Items are streamed one at a time, so the
- * archive size is not bounded by memory. The key comes from the passphrase (PBKDF2-HMAC-SHA256),
+ * entry per item followed by its file, retrieved pages, AI results and the reminders. Items are
+ * streamed one at a time, so the archive size is not bounded by memory. Provider keys, queued
+ * requests, imports and preview pictures are never included. The key comes from the passphrase (PBKDF2-HMAC-SHA256),
  * never from the phone's Keystore. The header is authenticated.
  */
 class Backup(private val repository: Repository, private val iterations: Int = 600_000) {
@@ -112,6 +113,12 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
                         }
                     }
                     zip.entry(FACTS, records.record(), "There are too many corrected details to back up.")
+                    repeat(records.record().toInt()) {
+                        zip.entry("$SOURCE$it", records.record(), "A retrieved page is too large to back up. Remove its downloaded content.")
+                    }
+                    repeat(records.record().toInt()) {
+                        zip.entry("$RESULT$it", records.record(), "An AI result is too large to back up. Remove it.")
+                    }
                     zip.entry(
                         REMINDERS,
                         records.record(),
@@ -151,6 +158,13 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
         }
         val decisions = ids.flatMap { repository.items.decisions(it) }
         out.record(Json.encodeToString(ListSerializer(Fact.serializer()), decisions))
+        // One record each: together they could pass the per-record limit.
+        val sources = ids.mapNotNull { repository.online.source(it) }.filter { it.hasContent }
+        out.record(sources.size.toString())
+        sources.forEach { out.record(Json.encodeToString(Source.serializer(), it)) }
+        val results = ids.mapNotNull { repository.online.result(it) }
+        out.record(results.size.toString())
+        results.forEach { out.record(Json.encodeToString(AiResult.serializer(), it)) }
         val reminders = repository.reminders.all().filter { it.itemId in included }
         out.record(Json.encodeToString(ListSerializer(Reminder.serializer()), reminders))
         count to (ids.lastOrNull() ?: 0L)
@@ -291,6 +305,8 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
             } else {
                 val row = item.copy(
                     id = 0, analyzedRevision = 0, folderId = item.folderId?.let(folderIds::get),
+                    // Set again from the retrieved page below; nothing restored waits for the network.
+                    linkState = null,
                     // The 30 days start again, so an old backup's trash is not purged at the next launch.
                     deletedAt = item.deletedAt?.let { System.currentTimeMillis() },
                 )
@@ -306,6 +322,17 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
         if (entry?.name == FACTS) {
             val restored = zip.decode(ListSerializer(Fact.serializer()))
             repository.items.addFacts(restored.mapNotNull { fact -> ids[fact.itemId]?.let { fact.copy(id = 0, itemId = it) } })
+            entry = zip.nextEntry
+        }
+        while (entry != null && entry.name.startsWith(SOURCE)) {
+            val source = zip.decode(Source.serializer())
+            // Only for items added now: the phone's own copy is never overwritten.
+            ids[source.itemId]?.let { repository.putSource(source.copy(itemId = it)) }
+            entry = zip.nextEntry
+        }
+        while (entry != null && entry.name.startsWith(RESULT)) {
+            val result = zip.decode(AiResult.serializer())
+            ids[result.itemId]?.let { repository.online.put(result.copy(itemId = it)) }
             entry = zip.nextEntry
         }
         if (entry?.name != REMINDERS) throw BackupException("Backup is incomplete.")
@@ -392,8 +419,11 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
 
     companion object {
         const val MIN_PASSPHRASE = 10
-        // 3 added the owner's corrections, and tags, favourites and repeating tasks on items.
-        private const val VERSION = 3
+        // 3 added the owner's corrections, and tags, favourites and repeating tasks on items. 4 added
+        // retrieved pages and AI results.
+        private const val VERSION = 4
+        private const val SOURCE = "source/"
+        private const val RESULT = "ai/"
         private const val LIBRARY = "library.json"
         private const val ADDED = "added/"
         private const val MANIFEST = "version.json"

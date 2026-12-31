@@ -30,7 +30,7 @@ class ContentExtractor(private val attachments: AttachmentStore, private val ocr
         val name = item.attachment
         when {
             name == null && item.kind == Kind.URL ->
-                Extraction(note = "Link saved. Page content and media were not fetched.")
+                Extraction(note = "Link saved.")
             name == null -> Extraction()
             item.kind == Kind.IMAGE -> image(name, item.sizeBytes)
             item.kind == Kind.PDF -> pdf(name, item.sizeBytes)

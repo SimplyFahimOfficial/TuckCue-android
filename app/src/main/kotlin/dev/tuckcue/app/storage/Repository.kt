@@ -23,6 +23,7 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
     val items = db.items()
     val reminders = db.reminders()
     val library = db.library()
+    val online = db.online()
     private val wantedPrivacy = ConcurrentHashMap<Long, Privacy>()
     private val privacyWrites = Mutex()
 
@@ -34,7 +35,44 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
     /** Writes the latest choice, however late this runs. False if the item no longer exists. */
     suspend fun writePrivacy(id: Long): Boolean = privacyWrites.withLock {
         val wanted = wantedPrivacy[id] ?: return@withLock true
-        modify(id) { it.copy(privacy = wanted) } != null
+        db.withWriteTransaction {
+            // A request approved under the old setting is not sent under the new one.
+            if (items.get(id)?.privacy != wanted) online.dropJob(id)
+            modify(id) { it.copy(privacy = wanted) } != null
+        }
+    }
+
+    /** After folders or collections change, cancels requests whose item is no longer as private as when approved. */
+    suspend fun dropChangedJobs() = db.withWriteTransaction {
+        for (job in online.jobs()) {
+            val item = items.get(job.itemId)
+            if (item == null || effectivePrivacy(item) != job.privacy) online.dropJob(job.itemId)
+        }
+    }
+
+    /** Records what was retrieved, and shows it on the item and in search. False if the item is gone. */
+    suspend fun putSource(source: Source, change: (Item) -> Item = { it }): Boolean = db.withWriteTransaction {
+        val item = items.get(source.itemId) ?: return@withWriteTransaction false
+        online.put(source)
+        val updated = change(item).copy(linkState = source.state)
+        items.update(updated)
+        reindex(updated)
+        true
+    }
+
+    /** Removes the downloaded page, leaving the saved link, notes and AI results as they are. */
+    suspend fun dropSource(itemId: Long) {
+        val image = db.withWriteTransaction {
+            val source = online.source(itemId) ?: return@withWriteTransaction null
+            online.dropSource(itemId)
+            items.get(itemId)?.let {
+                val updated = it.copy(linkState = null)
+                items.update(updated)
+                reindex(updated)
+            }
+            source.imageFile
+        }
+        image?.let { discardIfUnused(it) }
     }
 
     suspend fun insert(item: Item): Item = db.withWriteTransaction {
@@ -105,6 +143,15 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
         }
         reminders.move(row.id, twin.id)
         library.moveAttachments(row.id, twin.id)
+        // Downloaded content and AI results move across unless the kept item has its own.
+        online.source(row.id)?.takeIf { online.source(twin.id) == null }?.let {
+            online.put(it.copy(itemId = twin.id))
+            online.dropSource(row.id)
+            kept = kept.copy(linkState = it.state)
+        }
+        online.result(row.id)?.takeIf { online.result(twin.id) == null && kept.body == twin.body }?.let {
+            online.put(it.copy(itemId = twin.id, revision = kept.revision))
+        }
         library.collectionsOf(row.id).forEach { library.join(it.id, twin.id) }
         if (kept.folderId == null) kept = kept.copy(folderId = row.folderId)
         val decided = items.decisions(row.id)
@@ -233,6 +280,9 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
                 edited.copy(analysisStatus = AnalysisStatus.PENDING, analysisNote = "")
             }
         }
+        // Words approved for sending may no longer be what the item says.
+        online.dropJob(id)
+        if (old.body != edited.body && online.source(id)?.hasContent != true) online.dropResult(id)
         items.update(sourceChanged(old, edited))
         val saved = items.get(id)!!
         reindex(saved)
@@ -317,7 +367,7 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
         // Read inside the transaction so a file attached a moment ago is not left behind.
         val files = db.withWriteTransaction {
             val item = items.get(id)?.takeIf(eligible) ?: return@withWriteTransaction null
-            val files = listOfNotNull(item.attachment) + library.attachments(id).map { it.file }
+            val files = listOfNotNull(item.attachment, online.source(id)?.imageFile) + library.attachments(id).map { it.file }
             library.dropDraft(id)
             items.unindex(id)
             items.delete(id)
@@ -329,7 +379,10 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
 
     /** Recoverable deletion. Failed captures too: their notes, reminders and added files are real. */
     suspend fun trash(id: Long, now: Long) {
-        modify(id) { it.copy(deletedAt = now) }
+        db.withWriteTransaction {
+            online.dropJob(id)
+            modify(id) { it.copy(deletedAt = now) }
+        }
     }
 
     suspend fun restoreFromTrash(id: Long) = modify(id) { it.copy(deletedAt = null) }
@@ -468,7 +521,8 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
     suspend fun snippets(query: SearchQuery, results: List<Item>): Map<Long, Snippet> {
         if (query.matched.isEmpty()) return emptyMap()
         return results.mapNotNull { item ->
-            val own = listOf(item.body, item.extractedText, item.sourceUrl.orEmpty(), item.summary)
+            val page = if (item.linkState == null) null else online.source(item.id)
+            val own = listOf(item.body, item.extractedText, item.sourceUrl.orEmpty(), item.summary, page?.description.orEmpty(), page?.article.orEmpty())
             val snippet = Snippet.of(own, query.matched)
                 ?: Snippet.of(library.attachments(item.id).map { it.extractedText.orEmpty() }, query.matched)
             snippet?.let { item.id to it }
@@ -495,7 +549,10 @@ class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
 
     private suspend fun reindex(item: Item) {
         val added = library.attachments(item.id).flatMap { listOfNotNull(it.name, it.extractedText) }
-        val text = listOf(item.title, item.body, item.sourceUrl.orEmpty(), item.extractedText, item.summary, item.tags, item.userTags) + added
+        val page = online.source(item.id)?.let {
+            listOf(it.title, it.description, it.siteName, it.author, it.article) + SourceText.recipe(it.recipe)
+        }.orEmpty()
+        val text = listOf(item.title, item.body, item.sourceUrl.orEmpty(), item.extractedText, item.summary, item.tags, item.userTags) + added + page
         items.index(item.id, LocalAnalyzer.normalize(text.joinToString("\n")))
     }
 }

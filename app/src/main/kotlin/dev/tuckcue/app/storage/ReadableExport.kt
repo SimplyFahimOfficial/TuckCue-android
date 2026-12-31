@@ -33,6 +33,12 @@ class ReadableExport(private val repository: Repository) {
                         if (item.body.isNotEmpty()) appendLine(item.body)
                         item.sourceUrl?.let { appendLine("\nSource: $it") }
                         if (item.extractedText.isNotEmpty()) appendLine("\n## Text read from the file\n\n${item.extractedText}")
+                        repository.online.source(item.id)?.takeIf { it.hasContent }?.let { page ->
+                            appendLine("\n## Retrieved page: ${page.title}\n")
+                            listOf(page.description, SourceText.recipe(page.recipe).joinToString("\n"), page.article)
+                                .filter { it.isNotEmpty() }.forEach { appendLine("$it\n") }
+                        }
+                        if (item.summary.isNotEmpty()) appendLine("\n## AI summary\n\n${item.summary}")
                         reminders.forEach { appendLine("\nReminder: ${it.text} at ${Instant.ofEpochMilli(it.nextAt)} (${it.state.name.lowercase()})") }
                     }
                     zip.putNextEntry(ZipEntry("$base.md"))

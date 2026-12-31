@@ -85,6 +85,8 @@ data class Item(
     @ColumnInfo(defaultValue = "0") val priority: Int = 0,
     /** Tasks only: the uuid of the item this task was made from. */
     val sourceUuid: String? = null,
+    /** Links only: what was retrieved of the page, kept here so lists can show it. */
+    override val linkState: LinkState? = null,
 ) : Listed
 
 object Tags {
@@ -178,6 +180,7 @@ interface Listed {
     val analysisNote: String
     val completedAt: Long?
     val dueDay: Long?
+    val linkState: LinkState?
 }
 
 data class ListEntry(
@@ -195,10 +198,11 @@ data class ListEntry(
     val recurrence: Recurrence,
     /** The start of a task's text, for checklist progress; empty for other kinds. */
     val preview: String,
+    override val linkState: LinkState?,
 ) : Listed
 
 private const val ENTRY = "items.id, items.kind, items.title, captureStatus, analysisStatus, analysisNote, createdAt, completedAt, " +
-    "dueDay, favorite, priority, recurrence, CASE WHEN items.kind = 'TASK' THEN substr(body, 1, 4000) ELSE '' END AS preview"
+    "dueDay, favorite, priority, recurrence, linkState, CASE WHEN items.kind = 'TASK' THEN substr(body, 1, 4000) ELSE '' END AS preview"
 
 fun defaultPrivacy(kind: Kind) =
     if (kind == Kind.NOTE || kind == Kind.TASK || kind == Kind.TEXT) Privacy.PRIVATE else Privacy.PREVIEW
@@ -239,6 +243,8 @@ data class Fact(
     /** Identity across re-reading, so a decision is not asked for twice. */
     @ColumnInfo(defaultValue = "") val key: String = "",
 )
+
+data class SavedLink(val id: Long, val sourceUrl: String)
 
 data class Suggestion(
     val id: Long,
@@ -324,11 +330,17 @@ interface ItemDao {
     @Query("SELECT count(*) FROM items WHERE id > :id")
     suspend fun countAfter(id: Long): Int
 
-    @Query("SELECT (SELECT count(*) FROM items WHERE attachment = :name) + (SELECT count(*) FROM attachments WHERE file = :name)")
+    @Query(
+        "SELECT (SELECT count(*) FROM items WHERE attachment = :name) + (SELECT count(*) FROM attachments WHERE file = :name) + " +
+            "(SELECT count(*) FROM sources WHERE imageFile = :name)",
+    )
     suspend fun attachmentUses(name: String): Int
 
     /** Every file a row points to; anything else in the store is deleted as a leftover. */
-    @Query("SELECT attachment FROM items WHERE attachment IS NOT NULL UNION SELECT file FROM attachments")
+    @Query(
+        "SELECT attachment FROM items WHERE attachment IS NOT NULL UNION SELECT file FROM attachments " +
+            "UNION SELECT imageFile FROM sources WHERE imageFile IS NOT NULL",
+    )
     suspend fun attachmentNames(): List<String>
 
     /** Links saved without any note; used to spot the same link with new tracking parameters. */
@@ -398,6 +410,10 @@ interface ItemDao {
             "(SELECT count(*) FROM search_doc WHERE rowid NOT IN (SELECT id FROM items))",
     )
     suspend fun indexDamage(): Int
+
+    /** Every saved link not in the trash, for spotting imports already held. */
+    @Query("SELECT id, sourceUrl FROM items WHERE sourceUrl IS NOT NULL AND deletedAt IS NULL AND captureStatus = 'SAVED'")
+    suspend fun links(): List<SavedLink>
 
     /** Ids of saved items holding the same file, text or link; one comma separated row per group. */
     @Query(
@@ -590,18 +606,21 @@ interface LibraryDao {
     entities = [
         Item::class, Fact::class, Reminder::class, SearchDoc::class,
         Folder::class, ItemCollection::class, Membership::class, Attachment::class, EditDraft::class,
+        Source::class, AiJob::class, AiResult::class, Usage::class, ImportBatch::class, ImportEntry::class,
     ],
-    version = 4,
+    version = 5,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
         AutoMigration(from = 2, to = 3),
         AutoMigration(from = 3, to = 4, spec = ReadAttachments::class),
+        AutoMigration(from = 4, to = 5),
     ],
 )
 abstract class TuckCueDatabase : RoomDatabase() {
     abstract fun items(): ItemDao
     abstract fun reminders(): ReminderDao
     abstract fun library(): LibraryDao
+    abstract fun online(): OnlineDao
 }
 
 /** Version 3 stored "" both for "nothing found" and "stopped while reading": read those once more. */
