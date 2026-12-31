@@ -1,6 +1,6 @@
 # AI providers and cost controls
 
-Checked against official documentation on **31 December 2026**. TuckCue 0.4.0 implements both providers against mocks. **No live inference has been run**, because no credentials exist in development or CI. The target is ₹0 in recurring service costs.
+Checked against official documentation on **31 December 2026**, and again after the stabilization pass the same day; nothing had changed. TuckCue 0.4.0 implements both providers against mocks. **No live inference has been run**, because no credentials exist in development or CI. The target is ₹0 in recurring service costs.
 
 ## What TuckCue offers
 
@@ -56,8 +56,12 @@ Estimates from published rates, not measurements. Assumption: an average analysi
 |---|---|---|
 | One analysis | about 64 neurons | 3,000 tokens |
 | Free ceiling a day | about 150 | about 65 (the token limit) |
-| TuckCue's default daily budget | 40 requests or 80,000 tokens, about 2,500 neurons | 50 requests or 100,000 tokens |
+| TuckCue's default daily budget | 40 requests or 80,000 tokens | 50 requests or 100,000 tokens |
 | Recurring cost inside the free tier | ₹0 | ₹0 |
 | Same 40 a day if billed | about $0.03 a day | about $0.03 a day |
+
+Before each request TuckCue reserves its content, about 700 tokens of instructions and the whole 3,000-token output allowance, so a request is refused if a worst-case reply would pass the daily budget. After the reply the reservation is replaced by the provider's reported usage. A timeout or unreadable reply keeps the reservation, because the provider may have worked on it; a rate limit or rejected key costs nothing. The connection test uses the same budget. A request larger than the whole daily budget stops with a note.
+
+These are TuckCue's own counts. The provider's remaining quota is not visible to TuckCue and is shared with anything else using the same account.
 
 GPT-OSS 120B uses about twice the neurons. Retrieval costs only mobile data: a page is capped at 3 MB and a preview picture at 4 MB. Quotas can change or end; capture, search and reminders do not depend on them.
