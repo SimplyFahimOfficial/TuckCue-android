@@ -91,7 +91,7 @@ class AiLogicTest {
         assertEquals(text, Redactor.redact(text, dropLinks = true).text)
         assertEquals("[link] and [link]", Redactor.redact("youtu.be/abc and forms.gle/xyz", dropLinks = true).text)
         // Removing too much is the safe mistake, so any ending counts as a host.
-        for (link in listOf("mybank.de/reset?token=x", "amzn.to/x", "Docs.Example.COM/share?key=x", "files.example.cloud/s/x")) {
+        for (link in listOf("mybank.de/reset?token=x", "amzn.to/x", "Docs.Example.COM/share?key=x", "files.example.cloud/s/x", "dr.example.com/reset?token=x", "ms.portal.example.com/x")) {
             assertEquals(link, "[link]", Redactor.redact(link, dropLinks = true).text)
         }
     }

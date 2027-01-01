@@ -276,6 +276,8 @@ object MediaTemp {
      */
     fun sweep(context: android.content.Context, now: Long = System.currentTimeMillis()) {
         pending(context).listFiles()?.filter { it.name.endsWith(PART) }?.forEach { it.delete() }
+        // Where earlier builds recorded.
+        File(context.noBackupFilesDir, "recording").deleteRecursively()
         tracks(context).deleteRecursively()
         captures(context).listFiles()?.filter { it.lastModified() < now - 3_600_000L }?.forEach { it.delete() }
     }

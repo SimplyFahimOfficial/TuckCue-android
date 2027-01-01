@@ -85,7 +85,8 @@ object Ingredients {
         if (unit.isEmpty() && rest.isNotEmpty() && rest[0] != ' ' && rest[0] != '(') return asWritten
         // "2 cans 400 g" counts cans, so a weight there is only their size, unless it is joined on as something else.
         val later = rest.replace(BRACKETED, " ")
-        if (SECOND.containsMatchIn(later) && (unit !in PACKAGES || JOINED.containsMatchIn(later))) return asWritten
+        val second = SECOND.find(later)
+        if (second != null && (unit !in PACKAGES || JOINED.containsMatchIn(later.take(second.range.first)))) return asWritten
         if (unit.isNotEmpty()) {
             var after = rest.substring(word!!.range.last + 1).trim()
             if (MORE.containsMatchIn(after) || after.startsWith("/")) return asWritten

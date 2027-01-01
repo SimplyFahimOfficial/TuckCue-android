@@ -212,17 +212,20 @@ class MediaQueue(
         // Preparing the bytes took time, so everything is read again in the same write.
         val sending = job.copy(attempts = job.attempts + 1, note = "Sending…")
         val day = Budget.day(time)
+        var fits = true
         val stillWanted = repository.db.withWriteTransaction {
+            // Another kind of request may have taken the rest of the day since the check above.
+            fits = fits(provider, estimate, seconds)
             val unchanged = knowledge.mediaJob(job.itemId) == job && current(job) != null &&
-                settings.mode == NetworkMode.CLOUD && credentials.has(provider) && settings.paused(provider) == null &&
-                fits(provider, estimate, seconds)
-            if (unchanged) {
+                settings.mode == NetworkMode.CLOUD && credentials.has(provider) && settings.paused(provider) == null
+            if (unchanged && fits) {
                 knowledge.put(sending)
                 meter.reserve(day, provider, estimate, seconds)
             }
             unchanged
         }
         if (!stillWanted) return null
+        if (!fits) return note(job, "$BUDGET_NOTE. Waiting until it resets.", Budget.nextDay(time))
         val outcome = try {
             val client = clientFor(provider, credential)
             if (job.task == MediaTask.TRANSCRIBE) client.transcribe(content.bytes, content.extension) else client.see(content.bytes)

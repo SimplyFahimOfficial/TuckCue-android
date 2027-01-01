@@ -216,7 +216,9 @@ class AssistantInterpreterTest {
         for ((question, phrase) in listOf(
             "recipes without green chilli" to "green chilli", "recipes without olive oil" to "olive oil",
             "recipes with no baking powder" to "baking powder", "recipes without added sugar" to "sugar",
-            "recipes without using oven" to "oven",
+            "recipes without using oven" to "oven", "recipes without cream cheese" to "cream cheese",
+            "recipes without egg yolk" to "egg yolk", "recipes without chilli powder" to "chilli powder",
+            "recipes without maple syrup" to "maple syrup", "recipes without corn flour" to "corn flour",
         )) {
             val request = ask(question)
             assertEquals(question, emptyList<String>(), request.terms)

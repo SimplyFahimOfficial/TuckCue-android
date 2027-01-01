@@ -202,7 +202,8 @@ class Assistant(
             val to = due.to ?: Long.MAX_VALUE
             val any = mutableListOf("items.dueDay BETWEEN ? AND ?")
             val args = mutableListOf<Any>(from, to)
-            any += "EXISTS(SELECT 1 FROM reminders WHERE reminders.itemId = items.id AND state = 'SCHEDULED' " +
+            // A reminder that has rung stays open until marked done.
+            any += "EXISTS(SELECT 1 FROM reminders WHERE reminders.itemId = items.id AND state IN ('SCHEDULED', 'FIRED') " +
                 "AND COALESCE(snoozedUntil, nextAt) >= ? AND COALESCE(snoozedUntil, nextAt) < ?)"
             args += due.from?.let(::millis) ?: 0L
             args += millis(to + 1)
@@ -224,7 +225,7 @@ class Assistant(
             add(
                 "(items.dueDay IS NOT NULL OR EXISTS(SELECT 1 FROM facts WHERE facts.itemId = items.id AND type IN ('DATE', 'ACTION') " +
                     "AND state != 'DISMISSED') OR EXISTS(SELECT 1 FROM entries WHERE entries.itemId = items.id AND $ENTRY_DAY IS NOT NULL) " +
-                    "OR EXISTS(SELECT 1 FROM reminders WHERE reminders.itemId = items.id AND state = 'SCHEDULED'))" to
+                    "OR EXISTS(SELECT 1 FROM reminders WHERE reminders.itemId = items.id AND state IN ('SCHEDULED', 'FIRED')))" to
                     emptyList(),
             )
         }
@@ -269,7 +270,7 @@ class Assistant(
         fun inside(day: Long) = range == null || (day >= (range.from ?: Long.MIN_VALUE + 1) && day <= (range.to ?: Long.MAX_VALUE))
         item.dueDay?.takeIf(::inside)?.let { return Dated(it, "Due ${show(it)}", "") }
         repository.reminders.forItem(item.id)
-            .filter { it.state == dev.tuckcue.app.storage.ReminderState.SCHEDULED }
+            .filter { it.state == dev.tuckcue.app.storage.ReminderState.SCHEDULED || it.state == dev.tuckcue.app.storage.ReminderState.FIRED }
             .map { Instant.ofEpochMilli(it.snoozedUntil ?: it.nextAt).atZone(zone()).toLocalDate().toEpochDay() to it.text }
             .filter { inside(it.first) }.minByOrNull { it.first }?.let { return Dated(it.first, "Reminder ${show(it.first)}", it.second) }
         if (range != null && (range.from == null || item.kind == Kind.TASK)) return null

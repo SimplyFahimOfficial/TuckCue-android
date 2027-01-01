@@ -222,6 +222,7 @@ class PlanningLogicTest {
         }
         assertEquals(1.0, Ingredients.parse("1 tin (400 g) tomatoes")!!.quantity)
         assertEquals(2.0, Ingredients.parse("2 cans 400 g chickpeas")!!.quantity)
+        assertEquals(1.0, Ingredients.parse("1 can 400g tomatoes, drained and chopped")!!.quantity)
         assertEquals(1.0, Ingredients.parse("1 bunch spinach, roughly 250g")!!.quantity)
         assertEquals(500.0, Ingredients.parse("500 g chicken, cut into 2 pieces")!!.quantity)
     }

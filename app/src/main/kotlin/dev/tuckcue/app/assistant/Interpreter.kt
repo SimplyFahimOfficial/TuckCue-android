@@ -232,7 +232,10 @@ object Interpreter {
                     // "green chilli" or "baking powder" is one thing, and none of its words may be required. Only a
                     // known first half takes the next word, or "without egg yesterday" would stop leaving out egg.
                     val parts = mutableListOf(words.claim(at) ?: break)
-                    while (parts.size < 3 && fold(parts.last()) in MODIFIERS && words.tokens.getOrNull(at + 1)?.folded !in NEVER_JOINED) {
+                    while (parts.size < 3 && words.tokens.getOrNull(at + 1)?.folded.let { next ->
+                            next !in NEVER_JOINED && (fold(parts.last()) in MODIFIERS || next in SECOND_HALVES)
+                        }
+                    ) {
                         parts += words.claim(at + 1)?.also { at++ } ?: break
                     }
                     without += parts.joinToString(" ")
@@ -527,6 +530,10 @@ object Interpreter {
     private val MODIFIERS = (
         "green red black white yellow olive baking soy soya fish oyster garam bay heavy sour spring sweet brown caster icing " +
             "whole ground dried fresh vegetable sunflower sesame coconut peanut condensed evaporated हरी लाल काली কাঁচা শুকনো"
+        ).split(' ').map(::fold).toSet()
+
+    private val SECOND_HALVES = (
+        "cheese yolk white whites powder stock syrup flour sauce paste milk oil seed seeds butter cream मिर्च"
         ).split(' ').map(::fold).toSet()
 
     /** What is being looked for, or when: never part of what is left out. */
