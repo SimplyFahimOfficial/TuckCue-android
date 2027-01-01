@@ -56,7 +56,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         .flatMapLatest { app.repository.knowledge.observeTurns(30) }
         .map { turns ->
             turns.map { turn ->
-                val sources = turn.sources.split(' ').filter { it.isNotEmpty() }.take(Assistant.SHOWN)
+                val sources = turn.sources.split(' ').filter { it.isNotEmpty() }.take(SOURCES_SHOWN)
                     .mapNotNull { app.repository.items.byUuid(it) }.filter { it.deletedAt == null }
                 TurnView(turn, sources)
             }
@@ -226,5 +226,6 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     companion object {
         const val ON_PHONE = "On this phone"
         private const val PICKS = 4
+        private const val SOURCES_SHOWN = 5
     }
 }

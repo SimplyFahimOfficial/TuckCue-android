@@ -26,6 +26,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlin.random.Random
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** What the preview screen shows before anything is sent. */
 data class Draft(
@@ -57,18 +59,19 @@ class AiQueue(
     private val running = Mutex()
 
     /** The text a request for this item would start from, redacted. Null if there is nothing to send. */
-    suspend fun draft(itemId: Long, includeNotes: Boolean = false, redact: Boolean = true): Draft? {
-        val item = repository.items.get(itemId) ?: return null
+    suspend fun draft(itemId: Long, includeNotes: Boolean = false, redact: Boolean = true): Draft? = withContext(Dispatchers.Default) {
+        // Redaction of a long text would stall a caller on the main thread.
+        val item = repository.items.get(itemId) ?: return@withContext null
         val excerpt = repository.effectivePrivacy(item) == Privacy.PRIVATE
         val raw = Outgoing.item(
             item, online.source(itemId), repository.library.attachments(itemId), includeNotes, identifiers = !excerpt,
         )
-        if (raw.isBlank()) return null
+        if (raw.isBlank()) return@withContext null
         // An excerpt of a private item is always redacted first; the owner can still edit it.
         val redaction = if (redact || excerpt) Redactor.redact(raw, dropLinks = excerpt) else Redaction(raw, emptyMap(), false)
         val (text, truncated) = Outgoing.fit(redaction.text)
         val provider = settings.provider
-        return Draft(text, redaction.found, truncated, excerpt, provider, settings.model(provider), Outgoing.tokens(text))
+        Draft(text, redaction.found, truncated, excerpt, provider, settings.model(provider), Outgoing.tokens(text))
     }
 
     /**

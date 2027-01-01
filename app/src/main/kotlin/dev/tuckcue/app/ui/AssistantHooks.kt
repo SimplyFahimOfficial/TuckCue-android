@@ -299,7 +299,7 @@ private fun Turn(viewModel: MainViewModel, assistant: AssistantViewModel, view: 
             Text(view.turn.question, style = MaterialTheme.typography.titleSmall)
             Text(view.turn.answer, style = MaterialTheme.typography.bodyMedium)
             Text("${view.turn.origin} · ${format(view.turn.createdAt)}", style = MaterialTheme.typography.bodySmall)
-            view.sources.take(5).forEach { item ->
+            view.sources.forEach { item ->
                 TextButton(onClick = { viewModel.open(Route.item(item.id)) }) { Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
             TextButton(onClick = { assistant.deleteTurn(view.turn.id) }) { Text("Delete this answer") }

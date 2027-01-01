@@ -206,6 +206,8 @@ data class ResurfaceRow(
 
 data class ItemDay(val itemId: Long, val day: Long)
 
+data class TypeCount(val type: EntryType, val total: Int)
+
 @Dao
 interface KnowledgeDao {
     @Query("SELECT * FROM entries WHERE itemId = :itemId")
@@ -224,6 +226,13 @@ interface KnowledgeDao {
             "AND archivedAt IS NULL ORDER BY entries.updatedAt DESC",
     )
     fun observeEntries(types: List<EntryType>): Flow<List<Entry>>
+
+    /** How many [observeEntries] would give of each type, without loading them. */
+    @Query(
+        "SELECT type, count(*) AS total FROM entries JOIN items ON items.id = entries.itemId WHERE deletedAt IS NULL " +
+            "AND archivedAt IS NULL GROUP BY type",
+    )
+    fun observeTypeCounts(): Flow<List<TypeCount>>
 
     @Query(
         "SELECT entries.*, items.title, items.kind, items.sourceUrl FROM entries JOIN items ON items.id = entries.itemId " +

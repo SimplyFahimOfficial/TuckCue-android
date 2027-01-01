@@ -31,6 +31,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tuckcue.app.storage.BatchProgress
 import dev.tuckcue.app.storage.BatchState
 import dev.tuckcue.app.storage.Failure
+import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.lazy.LazyColumn
 
 /** Paste links or choose a bookmarks file, check the list, then import it. */
 @Composable
@@ -123,13 +125,21 @@ fun ImportScreen(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pic
         }
     }
     report?.let { failures ->
-        ChoiceDialog("Import report", onDismiss = { report = null }) {
-            if (failures.isEmpty()) Text("Nothing failed.")
-            failures.forEach {
-                Text(it.url, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(it.reason, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = Space.s))
-            }
-        }
+        // Not a ChoiceDialog: an import can fail thousands of links, so the list is lazy.
+        AlertDialog(
+            onDismissRequest = { report = null },
+            title = { Text("Import report") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    if (failures.isEmpty()) item { Text("Nothing failed.") }
+                    items(failures) {
+                        Text(it.url, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(it.reason, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = Space.s))
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { report = null }) { Text("Close") } },
+        )
     }
 }
 

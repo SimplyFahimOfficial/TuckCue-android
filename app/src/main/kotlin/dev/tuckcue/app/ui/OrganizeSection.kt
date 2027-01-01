@@ -42,11 +42,11 @@ fun shelfTitle(type: EntryType) = when (type) {
 @Composable
 fun OrganizeSection(viewModel: MainViewModel) {
     val knowledge = knowledgeViewModel()
-    val entries by remember { knowledge.allEntries }.collectAsStateWithLifecycle(emptyList())
+    val totals by remember { knowledge.typeCounts }.collectAsStateWithLifecycle(emptyList())
     val searches by remember { knowledge.observe { observeSearches() } }.collectAsStateWithLifecycle(emptyList())
     var renaming by rememberSaveable { mutableStateOf<Long?>(null) }
     var deleting by rememberSaveable { mutableStateOf<Long?>(null) }
-    val counts = entries.groupingBy { it.type }.eachCount()
+    val counts = totals.associate { it.type to it.total }
 
     Column {
         // One scrolling row, used shelves first, so the folders and items below stay in view.

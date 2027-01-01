@@ -24,9 +24,14 @@ import dev.tuckcue.app.storage.Kind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 private const val MAX_PREVIEW_BYTES = 40L shl 20
 private const val PREVIEW_SIDE = 1280
+
+/** An item with many files would otherwise decrypt and decode them all at once. */
+private val decodes = Semaphore(2)
 
 /** Images and the first page of a PDF, decoded in memory; no plaintext copy is written to disk. */
 @Composable
@@ -36,9 +41,11 @@ fun Preview(file: String, mime: String?, kind: Kind, size: Long, name: String) {
     if (!image && !pdf) return
     val store = (LocalContext.current.applicationContext as App).repository.attachments
     val preview by produceState<Result<Bitmap>?>(null, file) {
-        value = withContext(Dispatchers.IO) {
-            // Damaged, oversized and password-protected files all end up as "no preview".
-            runCatching { if (pdf) firstPage(store, file, size) else decode(store, file, size) }
+        value = decodes.withPermit {
+            withContext(Dispatchers.IO) {
+                // Damaged, oversized and password-protected files all end up as "no preview".
+                runCatching { if (pdf) firstPage(store, file, size) else decode(store, file, size) }
+            }
         }
     }
     val result = preview

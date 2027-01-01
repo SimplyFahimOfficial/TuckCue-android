@@ -43,6 +43,9 @@ import dev.tuckcue.app.analysis.ProviderId
 import dev.tuckcue.app.analysis.neurons
 import dev.tuckcue.app.network.Category
 import dev.tuckcue.app.network.NetworkMode
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private fun modeText(mode: NetworkMode) = when (mode) {
     NetworkMode.OFFLINE -> "Offline" to "TuckCue makes no network requests."
@@ -74,7 +77,9 @@ fun IntelligenceScreen(viewModel: MainViewModel, online: OnlineViewModel) {
     // Read again whenever a setting changes.
     val state = remember(version) { Snapshot(version, settings.mode, settings.provider, settings.consent) }
     val provider = state.provider
-    val saved = remember(version, provider) { online.online.credentials.has(provider) }
+    // Still unknown counts as not saved for the buttons, but the key fields wait.
+    val known = hasKey(online, provider, version)
+    val saved = known == true
     val usage by remember(provider) { online.usage(provider) }.collectAsStateWithLifecycle(null)
     val pending by online.pending.collectAsStateWithLifecycle(emptyList())
     val mediaViewModel = mediaViewModel()
@@ -138,7 +143,9 @@ fun IntelligenceScreen(viewModel: MainViewModel, online: OnlineViewModel) {
         }
         item(key = "credentials-${provider.name}") {
             SectionHeader("Credentials")
-            if (saved) {
+            if (known == null) {
+                Loading()
+            } else if (saved) {
                 Text("A key is saved on this phone, encrypted. It is never shown again or backed up.")
                 TextButton(onClick = { online.act { removeCredentials(provider); "Key removed." } }) { Text("Remove credentials") }
             } else {
@@ -333,4 +340,13 @@ private fun BudgetDialog(online: OnlineViewModel, provider: ProviderId, onDismis
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/** Whether a key is saved, or null while that is read: it decrypts the key, too slow for composition. */
+@Composable
+fun hasKey(online: OnlineViewModel, provider: ProviderId, version: Int): Boolean? {
+    val read by produceState<Pair<ProviderId, Boolean>?>(null, provider, version) {
+        value = withContext(Dispatchers.IO) { provider to online.online.credentials.has(provider) }
+    }
+    return read?.takeIf { it.first == provider }?.second
 }

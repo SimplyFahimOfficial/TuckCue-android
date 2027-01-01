@@ -470,6 +470,9 @@ interface ItemDao {
     @Query("DELETE FROM search_doc WHERE rowid = :id")
     suspend fun unindex(id: Long)
 
+    @Query("DELETE FROM search_doc WHERE rowid NOT IN (SELECT id FROM items)")
+    suspend fun dropOrphanIndex()
+
     @Query("DELETE FROM search_doc")
     suspend fun clearIndex()
 }

@@ -69,6 +69,12 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.onEach
+import dev.tuckcue.app.storage.FactType
+import dev.tuckcue.app.extract.MediaTemp
 
 /** [conflicts] are items that differ from the backup; the phone's copy was kept. */
 data class RestoreResult(val summary: String, val conflicts: List<String> = emptyList())
@@ -84,6 +90,9 @@ data class ListState(
 )
 
 private const val PAGE = 60
+
+/** How long typing must stop before a search runs. */
+private const val SEARCH_PAUSE_MS = 200L
 
 enum class TasksTab(val label: String) { LIST("Tasks"), REVIEW("Review"), CALENDAR("Calendar") }
 
@@ -241,7 +250,7 @@ data class DetailState(
     val folder: Folder? = null,
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class MainViewModel @JvmOverloads constructor(
     application: Application,
     /** Keeps the composer draft through process death. */
@@ -386,11 +395,13 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     val list: StateFlow<ListState> = library(ListState()) {
-        combine(query, listLimit, ::Pair).flatMapLatest { (text, limit) -> listing(text, limit) }
+        // The box follows [query] at once; only the search waits, and clearing it does not.
+        combine(query.debounce { if (it.isBlank()) 0L else SEARCH_PAUSE_MS }, listLimit, ::Pair).flatMapLatest { (text, limit) -> listing(text, limit) }
     }
 
     fun scoped(text: String, limit: Int, folderId: Long? = null, collectionId: Long? = null): Flow<ListState> =
-        ready.flatMapLatest { listing(text, limit, folderId, collectionId) }.flowOn(Dispatchers.Default)
+        ready.onEach { if (text.isNotBlank()) delay(SEARCH_PAUSE_MS) }
+            .flatMapLatest { listing(text, limit, folderId, collectionId) }.flowOn(Dispatchers.Default)
 
     val recent: StateFlow<ListState> = library(ListState()) {
         app.repository.items.observePage(20).map { ListState(it, loading = false) }

@@ -622,18 +622,17 @@ class Repository(
         return Snippet(lead + found.text, found.highlights.map { it.first + lead.length..it.last + lead.length })
     }
 
-    /** One transaction, so searches see the old index until the new one is complete. Reads in batches. */
+    /** A transaction per batch, so other writes are not held off. Each old row stays until it is replaced. */
     suspend fun rebuildIndex() {
-        db.withWriteTransaction {
-            items.clearIndex()
-            var after = 0L
-            while (true) {
-                val ids = items.idsAfter(after)
-                if (ids.isEmpty()) break
-                ids.forEach { id -> items.get(id)?.let { reindex(it) } }
-                after = ids.last()
+        var after = 0L
+        while (true) {
+            val ids = db.withWriteTransaction {
+                items.idsAfter(after).onEach { id -> items.get(id)?.let { reindex(it) } }
             }
+            if (ids.isEmpty()) break
+            after = ids.last()
         }
+        items.dropOrphanIndex()
     }
 
     /** Rebuilds one item's search entry after something about it changed outside the item row. */

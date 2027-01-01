@@ -66,7 +66,7 @@ fun SendMediaScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long)
         }
         return
     }
-    val hasKey = remember(version, preview.provider) { online.online.credentials.has(preview.provider) }
+    val hasKey = hasKey(online, preview.provider, version)
     // A new preview has to be confirmed again.
     var reviewed by rememberSaveable(preview.payload.hash) { mutableStateOf(false) }
     val size = Formatter.formatShortFileSize(LocalContext.current, preview.payload.bytes.size.toLong())
@@ -134,7 +134,7 @@ fun SendMediaScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long)
                     Text("This item is private. I have checked exactly what is shown and want to send it.", Modifier.weight(1f))
                 }
             }
-            if (mode != NetworkMode.CLOUD || !hasKey) {
+            if (mode != NetworkMode.CLOUD || hasKey == false) {
                 Text(
                     if (mode != NetworkMode.CLOUD) "Protected cloud is off." else "No key is saved for ${preview.provider.label}.",
                     color = MaterialTheme.colorScheme.error,
@@ -142,7 +142,7 @@ fun SendMediaScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long)
                 TextButton(onClick = { viewModel.open(Route.INTELLIGENCE) }) { Text("Intelligence settings") }
             }
             Button(
-                enabled = mode == NetworkMode.CLOUD && hasKey && (!preview.private || reviewed),
+                enabled = mode == NetworkMode.CLOUD && hasKey == true && (!preview.private || reviewed),
                 onClick = {
                     val hash = preview.payload.hash
                     val confirmed = reviewed

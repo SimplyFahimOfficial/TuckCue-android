@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import dev.tuckcue.app.storage.TypeCount
 
 /** Types, links, cards, plans and saved searches, as the screens see them. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -39,7 +40,8 @@ class KnowledgeViewModel(application: Application) : AndroidViewModel(applicatio
     /** One read once storage is open. */
     suspend fun <T> read(block: suspend Repository.() -> T): T {
         app.ready.await()
-        return repository.block()
+        // Screens call this from the main thread, and some of what they read is slow to work through.
+        return withContext(Dispatchers.Default) { repository.block() }
     }
 
     /** Titles for picking an item: what the search finds, or the newest when nothing is typed. */
@@ -89,5 +91,5 @@ class KnowledgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun entry(itemId: Long): Flow<Entry?> = observe { observeEntry(itemId) }
 
-    val allEntries: Flow<List<Entry>> = observe { observeEntries(EntryType.entries) }
+    val typeCounts: Flow<List<TypeCount>> = observe { observeTypeCounts() }
 }

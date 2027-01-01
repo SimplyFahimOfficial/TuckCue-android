@@ -71,7 +71,7 @@ fun AnalyseScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long) {
     }
     val settings = online.online.settings
     val mode = remember(version) { settings.mode }
-    val hasKey = remember(version) { online.online.credentials.has(current.provider) }
+    val hasKey = hasKey(online, current.provider, version)
 
     Page {
         item {
@@ -122,7 +122,7 @@ fun AnalyseScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long) {
                 style = MaterialTheme.typography.bodySmall,
             )
             if (current.excerpt) Check("I have read every line and want to send this excerpt", reviewed) { reviewed = it }
-            if (mode != NetworkMode.CLOUD || !hasKey) {
+            if (mode != NetworkMode.CLOUD || hasKey == false) {
                 Text(
                     if (mode != NetworkMode.CLOUD) "Protected cloud is off." else "No key is saved for ${current.provider.label}.",
                     color = MaterialTheme.colorScheme.error,
@@ -130,7 +130,7 @@ fun AnalyseScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long) {
                 TextButton(onClick = { viewModel.open(Route.INTELLIGENCE) }) { Text("Intelligence settings") }
             }
             Button(
-                enabled = mode == NetworkMode.CLOUD && hasKey && text.isNotBlank() && (!current.excerpt || reviewed) &&
+                enabled = mode == NetworkMode.CLOUD && hasKey == true && text.isNotBlank() && (!current.excerpt || reviewed) &&
                     Outgoing.tokens(text) <= Outgoing.MAX_CONTENT_TOKENS,
                 onClick = {
                     val sending = text
