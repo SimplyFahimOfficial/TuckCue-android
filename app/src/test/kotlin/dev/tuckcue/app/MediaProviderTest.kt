@@ -1,5 +1,9 @@
 package dev.tuckcue.app
 
+import dev.tuckcue.app.storage.SegmentKind
+import dev.tuckcue.app.storage.ContentSegment
+import dev.tuckcue.app.analysis.MediaQueue
+import dev.tuckcue.app.analysis.AnalysisPipeline
 import com.sun.net.httpserver.HttpServer
 import dev.tuckcue.app.analysis.AiOutcome
 import dev.tuckcue.app.analysis.GatedTransport
@@ -290,5 +294,24 @@ class MediaProviderTest {
         assertEquals(10L, MediaModels.billedSeconds(ProviderId.GROQ, 1_500))
         assertEquals(2L, MediaModels.billedSeconds(ProviderId.CLOUDFLARE, 1_500))
         assertEquals(47L, MediaModels.audioNeurons(60))
+    }
+
+    @Test
+    fun visionTurnsReasoningOff() {
+        val body = json(MediaRequests.vision(audio).body.decodeToString())
+        val kwargs = body.getValue("chat_template_kwargs").jsonObject
+        assertEquals("false", kwargs.getValue("enable_thinking").jsonPrimitive.content)
+    }
+
+    @Test
+    fun aPartialTranscriptStaysPartialWhenReadAgain() {
+        fun line(source: String, at: Long, file: Long = 0, edited: Boolean = false) = ContentSegment(
+            itemId = 1, attachmentId = file, kind = SegmentKind.TRANSCRIPT, text = "words", source = source, edited = edited, createdAt = at,
+        )
+        val partial = "Provider · model" + MediaQueue.PARTIAL_SOURCE
+        assertEquals(MediaQueue.PARTIAL, AnalysisPipeline.transcriptNote(listOf(line(partial, 2)), 0))
+        assertEquals("", AnalysisPipeline.transcriptNote(listOf(line(partial, 2, file = 5)), 0))
+        // A later complete transcript replaces it, though a corrected line of the old one is kept.
+        assertEquals("", AnalysisPipeline.transcriptNote(listOf(line(partial, 2, edited = true), line("Provider · model", 3)), 0))
     }
 }

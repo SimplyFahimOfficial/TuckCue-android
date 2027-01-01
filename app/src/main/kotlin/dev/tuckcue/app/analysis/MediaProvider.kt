@@ -133,6 +133,8 @@ object MediaRequests {
             put("model", MediaModels.VISION)
             put("stream", false)
             put("max_tokens", MediaModels.VISION_OUTPUT_TOKENS)
+            // Reasoning is on by default and would spend the reply's tokens before the JSON starts.
+            putJsonObject("chat_template_kwargs") { put("enable_thinking", false) }
             putJsonArray("messages") {
                 addJsonObject {
                     put("role", "system")

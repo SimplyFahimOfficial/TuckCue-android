@@ -1,5 +1,9 @@
 package dev.tuckcue.app
 
+import dev.tuckcue.app.storage.AnalysisStatus
+import dev.tuckcue.app.extract.Ocr
+import dev.tuckcue.app.extract.ContentExtractor
+import dev.tuckcue.app.analysis.AnalysisPipeline
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.tuckcue.app.analysis.AiQueue
 import dev.tuckcue.app.analysis.HttpReply
@@ -297,5 +301,22 @@ class MediaQueueTest {
         assertEquals(before, repository.items.all().size)
         assertEquals("", item(item.id).extractedText)
         assertEquals(listOf(item.title), titles("zorblat"))
+    }
+
+    @Test
+    fun readingAPartialTranscriptAgainKeepsItMarkedPartial() = test {
+        val item = recording()
+        assertNull(approve(item))
+        // A segment that ends before it starts is unusable, so the transcript is partial.
+        val segments = JSONArray()
+            .put(JSONObject().put("start", 0).put("end", 2).put("text", "kept words"))
+            .put(JSONObject().put("start", 5).put("end", 1).put("text", "lost"))
+        transport.mediaReplies += HttpReply(200, JSONObject().put("text", "kept words lost").put("duration", 12).put("segments", segments).toString())
+        online.run()
+        assertEquals(MediaQueue.PARTIAL, item(item.id).analysisNote)
+        repository.requestReading(item.id)
+        AnalysisPipeline(repository, ContentExtractor(repository.attachments, Ocr(targetContext))).analyze(item.id)
+        assertEquals(MediaQueue.PARTIAL, item(item.id).analysisNote)
+        assertEquals(AnalysisStatus.PARTIAL, item(item.id).analysisStatus)
     }
 }
