@@ -103,6 +103,7 @@ class App : Application() {
             }
             try {
                 importer.failInterrupted(processStart)
+                importer.saveWaitingCaptures(MediaTemp.pending(this@App))?.let { message.value = it }
                 repository.attachments.deleteLeftovers(repository.items.attachmentNames().toSet(), processStart)
                 if (repository.items.needingAnalysis().isNotEmpty()) AnalysisWorker.enqueuePending(this@App)
                 repository.repairIndexIfDamaged()
