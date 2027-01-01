@@ -188,7 +188,8 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
                 color = MaterialTheme.colorScheme.primary,
             )
             val small = MaterialTheme.typography.bodySmall
-            if (item.analysisNote.isNotEmpty()) Text(item.analysisNote, style = small)
+            // A failed save already gives its reason in the status line.
+            if (item.analysisNote.isNotEmpty() && item.captureStatus != CaptureStatus.FAILED) Text(item.analysisNote, style = small)
             if (item.meta.isNotEmpty()) Text(item.meta, style = small)
             Text("Saved ${format(item.createdAt)} · changed ${format(item.updatedAt)}", style = small)
 

@@ -82,8 +82,8 @@ class SearchBenchmarkTest {
                 val results = repository.search(query).second.size
                 assertTrue("$name returned $results", if (name == "noMatch") results == 0 else results > 0)
                 Log.i(TAG, "BENCH query=$name results=$results p50Ms=%.1f p95Ms=%.1f".format(times[19], times[37]))
-                // A sanity ceiling only; the 250 ms product target is judged from the logged values.
-                assertTrue("$name p95 ${times[37]}", times[37] < 3_000)
+                // Room for a slow shared emulator; the 250 ms product target is judged from the logged values.
+                assertTrue("$name p95 ${times[37]}", times[37] < 750)
             }
 
             // The list before and after: 200 whole rows, against one page of the light projection.

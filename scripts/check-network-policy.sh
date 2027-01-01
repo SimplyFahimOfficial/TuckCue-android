@@ -36,7 +36,11 @@ done
 boundary=$(grep -rlE 'openConnection|OkHttpClient|java\.net\.Socket|HttpsURLConnection|DatagramSocket|WebView|DownloadManager' app/src/main/kotlin | sort)
 allowed=$(printf '%s\n' app/src/main/kotlin/dev/tuckcue/app/analysis/AiProvider.kt app/src/main/kotlin/dev/tuckcue/app/network/SourceClient.kt)
 [ "$boundary" = "$allowed" ] || fail "networking outside the two clients: $boundary"
-grep -q 'GatedTransport(transport)' app/src/main/kotlin/dev/tuckcue/app/Online.kt || fail "the AI client is no longer gated"
+# Every client that is handed the transport must get the gated one.
+online=app/src/main/kotlin/dev/tuckcue/app/Online.kt
+grep -q 'GatedTransport(transport)' "$online" || fail "the AI clients are no longer gated"
+ungated=$(grep -nw transport "$online" | grep -vE 'GatedTransport\(transport\)|transport: HttpTransport|^[0-9]+: *(\*|//|import )' || true)
+[ -z "$ungated" ] || fail "an AI client gets the transport without the gate: $ungated"
 
 # No analytics, advertising or tracking libraries in what ships.
 libraries=$(./gradlew -q :app:dependencies --configuration releaseRuntimeClasspath)
