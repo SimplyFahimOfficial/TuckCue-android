@@ -83,8 +83,8 @@ class KnowledgeViewModel(application: Application) : AndroidViewModel(applicatio
     suspend fun isPrivate(itemId: Long): Boolean = read { items.get(itemId)?.let { effectivePrivacy(it) } == Privacy.PRIVATE }
 
     /** Sends [query] and nothing else. The gate is checked again by the client. */
-    suspend fun lookup(itemId: Long, catalog: Catalog, query: String): Lookup = read {
-        Catalogs.searchFor(this, app.online.settings, app.online.fetcher, itemId, catalog, query)
+    suspend fun lookup(itemId: Long, catalog: Catalog, query: String, type: EntryType): Lookup = read {
+        Catalogs.searchFor(this, app.online.settings, app.online.fetcher, itemId, catalog, query, type)
     }
 
     fun entry(itemId: Long): Flow<Entry?> = observe { observeEntry(itemId) }

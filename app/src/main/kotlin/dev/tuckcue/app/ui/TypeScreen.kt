@@ -54,7 +54,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 
-private val RANDOM_PICK = setOf(EntryType.MOVIE, EntryType.SERIES, EntryType.BOOK)
+private val RANDOM_PICK = setOf(EntryType.MOVIE, EntryType.SERIES, EntryType.BOOK, EntryType.MUSIC)
 
 /** Everything of one type, arranged for what that type is used for. */
 @Composable
@@ -157,11 +157,19 @@ private fun ShelfRow(
             Text(row.title, style = MaterialTheme.typography.titleMedium)
             val details = when (row.entry.type) {
                 EntryType.RECIPE -> listOf(fields["servings"]?.let { "Serves $it" }, fields["creator"])
-                EntryType.PRODUCT -> listOf(fields["price"]?.let { "Price: $it ${fields["currency"].orEmpty()}".trim() }, fields["rating"])
+                EntryType.PRODUCT -> listOf(price(fields, "Price"), fields["rating"])
+                EntryType.BILL -> listOf(
+                    price(fields, "Amount"), fields["creator"], fields["date"]?.let(EntryTypes::day)?.let { "Due ${formatDay(it)}" },
+                    fields["paidOn"]?.let(EntryTypes::day)?.let { "Paid ${formatDay(it)}" },
+                )
                 EntryType.PLACE -> listOf(fields["address"], fields["rating"])
                 EntryType.EVENT -> listOf(fields["date"]?.let(EntryTypes::day)?.let(::formatDay), fields["address"])
                 EntryType.STUDY -> listOf(fields["subject"], fields["creator"])
-                else -> listOf(fields["creator"], fields["year"], fields["rating"], fields["date"])
+                else -> listOf(
+                    fields["creator"], fields["year"], fields["runtime"]?.let { "$it min" },
+                    fields["progress"]?.let { "${if (row.entry.type == EntryType.BOOK) "Page" else "Episode"} $it" },
+                    fields["rating"], price(fields, "Price"), fields["date"],
+                )
             }.filterNotNull().toMutableList()
             if (row.kind == Kind.URL) row.sourceUrl?.let { details += android.net.Uri.parse(it).host.orEmpty() }
             details.filter { it.isNotEmpty() }.joinToString(" · ").takeIf { it.isNotEmpty() }
@@ -188,6 +196,9 @@ private fun ShelfRow(
         }
     }
 }
+
+private fun price(fields: Map<String, String>, label: String): String? =
+    fields["price"]?.let { "$label: $it ${fields["currency"].orEmpty()}".trim() }
 
 @Composable
 private fun FoundPrice(knowledge: KnowledgeViewModel, itemId: Long) {

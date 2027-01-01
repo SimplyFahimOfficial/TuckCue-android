@@ -1,6 +1,7 @@
 package dev.tuckcue.app.ui
 
 import android.content.ActivityNotFoundException
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -19,6 +20,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -39,6 +41,7 @@ import dev.tuckcue.app.planning.EntryTypes
 import dev.tuckcue.app.planning.Lookup
 import dev.tuckcue.app.planning.Organizer
 import dev.tuckcue.app.planning.Places
+import dev.tuckcue.app.planning.Suggestion
 import dev.tuckcue.app.storage.Entry
 import dev.tuckcue.app.storage.EntryFields
 import dev.tuckcue.app.storage.EntryStatus
@@ -161,7 +164,7 @@ private fun TypeDetails(viewModel: MainViewModel, knowledge: KnowledgeViewModel,
     }
     if (editing && entry != null) DetailsDialog(knowledge, item, entry) { editing = false }
     if (looking && entry != null) {
-        Catalogs.of(entry.type)?.let { CatalogDialog(viewModel, knowledge, item, it) { looking = false } }
+        Catalogs.of(entry.type)?.let { CatalogDialog(viewModel, knowledge, item, it, entry.type) { looking = false } }
     }
     if (removing) {
         ConfirmDialog(
@@ -224,17 +227,17 @@ private fun DetailsDialog(knowledge: KnowledgeViewModel, item: Item, entry: Entr
                 maxLines = if (field.multiline) 6 else 1,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = when (field.key) {
-                        "year", "servings" -> KeyboardType.Number
+                        "year", "servings", "runtime" -> KeyboardType.Number
                         "price" -> KeyboardType.Decimal
                         "url" -> KeyboardType.Uri
                         else -> KeyboardType.Text
                     },
                 ),
             )
-            if (field.key == "date") {
+            if (field.key == "date" || field.key == "paidOn") {
                 TextButton(onClick = {
-                    val start = values["date"]?.let(EntryTypes::day)?.let(LocalDate::ofEpochDay) ?: LocalDate.now()
-                    pickDate(context, start) { values = HashMap(values + ("date" to it.toString())) }
+                    val start = values[field.key]?.let(EntryTypes::day)?.let(LocalDate::ofEpochDay) ?: LocalDate.now()
+                    pickDate(context, start) { values = HashMap(values + (field.key to it.toString())) }
                 }) { Text("Pick a date") }
             }
             found[field.key].orEmpty().forEach { (label, set) ->
@@ -251,6 +254,7 @@ private fun CatalogDialog(
     knowledge: KnowledgeViewModel,
     item: Item,
     catalog: Catalog,
+    type: EntryType,
     onDismiss: () -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf(Catalogs.query(item.title)) }
@@ -294,7 +298,7 @@ private fun CatalogDialog(
                     busy = true
                     result = null
                     scope.launch {
-                        result = knowledge.lookup(item.id, catalog, query)
+                        result = knowledge.lookup(item.id, catalog, query, type)
                         busy = false
                     }
                 },
@@ -302,7 +306,10 @@ private fun CatalogDialog(
             when (val found = result) {
                 is Lookup.Failed -> Text(found.reason, color = MaterialTheme.colorScheme.error)
                 is Lookup.Found -> {
-                    if (found.candidates.isEmpty()) Text("No results. Change the words, or type the details yourself.")
+                    if (found.candidates.isEmpty()) {
+                        val what = if (catalog == Catalog.WIKIDATA) "No ${type.label.lowercase()} found." else "No results."
+                        Text("$what Change the words, or type the details yourself.")
+                    }
                     found.candidates.forEach { candidate ->
                         Panel(onClick = null) {
                             Column(Modifier.padding(Space.m)) {
@@ -334,6 +341,7 @@ private fun Links(viewModel: MainViewModel, knowledge: KnowledgeViewModel, item:
     var adding by rememberSaveable { mutableStateOf<String?>(null) }
     var removing by rememberSaveable { mutableStateOf<Long?>(null) }
     var planning by rememberSaveable { mutableStateOf(false) }
+    var saving by rememberSaveable { mutableStateOf(false) }
     val related by remember(item.id) { knowledge.observe { observeRelated(item.id) } }.collectAsStateWithLifecycle(emptyList())
     val projects by remember { knowledge.observe { observeShelf(EntryType.PROJECT) } }.collectAsStateWithLifecycle(emptyList())
     val isProject = entry?.type == EntryType.PROJECT
@@ -356,7 +364,24 @@ private fun Links(viewModel: MainViewModel, knowledge: KnowledgeViewModel, item:
             AssistChip(onClick = { adding = "project" }, label = { Text("Add to a project") })
         }
         AssistChip(onClick = { planning = true }, label = { Text("Add to a plan") })
+        AssistChip(onClick = { saving = true }, label = { Text("Save part as its own item") })
     }
+    val suggestions by produceState(emptyList<Suggestion>(), item.id, item.userTags, item.body, entry?.fields, related) {
+        value = knowledge.read { Organizer(this).suggestions(item.id) }
+    }
+    if (suggestions.isNotEmpty()) SectionHeader("May be related")
+    suggestions.forEach { suggestion ->
+        Panel(onClick = { viewModel.open(Route.item(suggestion.itemId)) }) {
+            Column(Modifier.padding(Space.m)) {
+                Text(suggestion.title, style = MaterialTheme.typography.titleSmall)
+                Text(suggestion.reasons.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = {
+                    knowledge.act { relate(item.id, suggestion.itemId, RelationKind.RELATED, System.currentTimeMillis()); null }
+                }) { Text("Link as related") }
+            }
+        }
+    }
+    if (saving) SaveAsItemDialog(viewModel, knowledge, item) { saving = false }
 
     fun link(from: Long, to: Long, kind: RelationKind) = knowledge.act {
         if (relate(from, to, kind, System.currentTimeMillis())) null else "Those two are already linked."
@@ -382,8 +407,12 @@ private fun Cards(knowledge: KnowledgeViewModel, item: Item) {
     // 0 is a new card.
     var editing by rememberSaveable { mutableStateOf<Long?>(null) }
     var deleting by rememberSaveable { mutableStateOf<Long?>(null) }
+    var fromText by rememberSaveable { mutableStateOf(false) }
 
-    SectionHeader("Study cards") { TextButton(onClick = { editing = 0 }) { Text("Add card") } }
+    SectionHeader("Study cards") {
+        TextButton(onClick = { fromText = true; editing = 0 }) { Text("From text") }
+        TextButton(onClick = { fromText = false; editing = 0 }) { Text("Add card") }
+    }
     cards.forEach { card ->
         Panel(onClick = null) {
             Column(Modifier.padding(Space.m)) {
@@ -399,7 +428,7 @@ private fun Cards(knowledge: KnowledgeViewModel, item: Item) {
     }
     editing?.let { id ->
         val card = cards.find { it.id == id }
-        if (id == 0L || card != null) CardDialog(knowledge, item, card) { editing = null }
+        if (id == 0L || card != null) CardDialog(knowledge, item, card, fromText && id == 0L) { editing = null }
     }
     deleting?.let { id ->
         ConfirmDialog("Delete card?", "Its review history goes with it.", "Delete", onDismiss = { deleting = null }) {
@@ -408,17 +437,12 @@ private fun Cards(knowledge: KnowledgeViewModel, item: Item) {
     }
 }
 
-/** The question and answer can be typed, or copied from a selection of the item's own text. */
+/** The question and answer can be typed, pasted, or copied from a selection of the item's own text. */
 @Composable
-private fun CardDialog(knowledge: KnowledgeViewModel, item: Item, card: StudyCard?, onDismiss: () -> Unit) {
+private fun CardDialog(knowledge: KnowledgeViewModel, item: Item, card: StudyCard?, fromText: Boolean, onDismiss: () -> Unit) {
+    val context = LocalContext.current
     var front by rememberSaveable { mutableStateOf(card?.front.orEmpty()) }
     var back by rememberSaveable { mutableStateOf(card?.back.orEmpty()) }
-    var showText by rememberSaveable { mutableStateOf(false) }
-    val text by produceState("", item.id, item.body, item.extractedText) {
-        val article = knowledge.read { online.source(item.id)?.article.orEmpty() }
-        value = listOf(item.body, item.extractedText, article).filter { it.isNotBlank() }.joinToString("\n\n").take(20_000)
-    }
-    var selection by remember { mutableStateOf(TextRange.Zero) }
     FormDialog(
         if (card == null) "New study card" else "Edit study card",
         "Save",
@@ -434,23 +458,100 @@ private fun CardDialog(knowledge: KnowledgeViewModel, item: Item, card: StudyCar
     ) {
         OutlinedTextField(front, { front = it.take(Organizer.MAX_CARD) }, Modifier.fillMaxWidth(), label = { Text("Question") })
         OutlinedTextField(back, { back = it.take(Organizer.MAX_CARD) }, Modifier.fillMaxWidth(), label = { Text("Answer") })
-        if (text.isNotEmpty()) {
-            TextButton(onClick = { showText = !showText }) { Text(if (showText) "Hide the item's text" else "Take from the item's text") }
+        TextButton(onClick = {
+            // Only plain text: anything else on the clipboard is left alone.
+            context.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text
+                ?.let { back = it.toString().trim().take(Organizer.MAX_CARD) }
+        }) { Text("Paste copied text as answer") }
+        SelectFromText(knowledge, item, fromText) { picked ->
+            TextButton(enabled = picked.isNotEmpty(), onClick = { front = picked.take(Organizer.MAX_CARD) }) { Text("Use as question") }
+            TextButton(enabled = picked.isNotEmpty(), onClick = { back = picked.take(Organizer.MAX_CARD) }) { Text("Use as answer") }
         }
-        if (showText) {
-            OutlinedTextField(
-                TextFieldValue(text, selection),
-                { selection = it.selection },
-                Modifier.fillMaxWidth(),
-                readOnly = true,
-                maxLines = 8,
-                label = { Text("Select words, then use them") },
-            )
-            val picked = text.substring(selection.min.coerceAtMost(text.length), selection.max.coerceAtMost(text.length)).trim()
-            FlowRow {
-                TextButton(enabled = picked.isNotEmpty(), onClick = { front = picked.take(Organizer.MAX_CARD) }) { Text("Use as question") }
-                TextButton(enabled = picked.isNotEmpty(), onClick = { back = picked.take(Organizer.MAX_CARD) }) { Text("Use as answer") }
+    }
+}
+
+/** The item's own words, read only; [actions] are given whatever is selected. */
+@Composable
+private fun SelectFromText(
+    knowledge: KnowledgeViewModel,
+    item: Item,
+    open: Boolean,
+    actions: @Composable (String) -> Unit,
+) {
+    var shown by rememberSaveable { mutableStateOf(open) }
+    var selection by remember { mutableStateOf(TextRange.Zero) }
+    val text by produceState("", item.id, item.body, item.extractedText) {
+        val article = knowledge.read { online.source(item.id)?.article.orEmpty() }
+        value = listOf(item.body, item.extractedText, article).filter { it.isNotBlank() }.joinToString("\n\n").take(20_000)
+    }
+    if (text.isEmpty()) return
+    TextButton(onClick = { shown = !shown }) { Text(if (shown) "Hide the item's text" else "Take from the item's text") }
+    if (!shown) return
+    OutlinedTextField(
+        TextFieldValue(text, selection),
+        { selection = it.selection },
+        Modifier.fillMaxWidth(),
+        readOnly = true,
+        maxLines = 8,
+        label = { Text("Select words, then use them") },
+    )
+    val picked = text.substring(selection.min.coerceAtMost(text.length), selection.max.coerceAtMost(text.length)).trim()
+    FlowRow { actions(picked) }
+}
+
+private val SAVEABLE = listOf(EntryType.RECIPE, EntryType.PRODUCT, EntryType.PLACE)
+
+/** A recipe, product or place found in this item, kept as an item of its own. */
+@Composable
+private fun SaveAsItemDialog(
+    viewModel: MainViewModel,
+    knowledge: KnowledgeViewModel,
+    item: Item,
+    onDismiss: () -> Unit,
+) {
+    var type by rememberSaveable { mutableStateOf(EntryType.RECIPE) }
+    var title by rememberSaveable { mutableStateOf(item.title) }
+    var details by rememberSaveable { mutableStateOf("") }
+    // Ingredient lines already read from this item, offered once.
+    val lines by produceState("", item.id) {
+        value = knowledge.read { Organizer(this).recipe(item.id)?.lines.orEmpty().joinToString("\n") }
+    }
+    LaunchedEffect(lines, type) { if (type == EntryType.RECIPE && details.isEmpty()) details = lines }
+    FormDialog(
+        "Save as its own item",
+        "Save",
+        enabled = title.isNotBlank(),
+        onDismiss = onDismiss,
+        onConfirm = {
+            val (kind, name, text) = Triple(type, title, details)
+            knowledge.makeNote(viewModel::open, "Nothing was saved.") {
+                saveAsItem(item.id, kind, name, text, System.currentTimeMillis())
             }
+        },
+    ) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            SAVEABLE.forEach { CheckChip(selected = type == it, onClick = { type = it; details = "" }, label = it.label) }
         }
+        OutlinedTextField(title, { title = it.take(120) }, Modifier.fillMaxWidth(), label = { Text("Name") })
+        OutlinedTextField(
+            details,
+            { details = it.take(2_000) },
+            Modifier.fillMaxWidth(),
+            maxLines = 6,
+            label = {
+                Text(
+                    when (type) {
+                        EntryType.RECIPE -> "Ingredients, one per line"
+                        EntryType.PLACE -> "Address"
+                        else -> "Details"
+                    },
+                )
+            },
+        )
+        SelectFromText(knowledge, item, open = false) { picked ->
+            TextButton(enabled = picked.isNotEmpty(), onClick = { title = picked.take(120) }) { Text("Use as name") }
+            TextButton(enabled = picked.isNotEmpty(), onClick = { details = picked.take(2_000) }) { Text("Use as details") }
+        }
+        Text("The new item is private and stays linked to this one.", style = MaterialTheme.typography.bodySmall)
     }
 }

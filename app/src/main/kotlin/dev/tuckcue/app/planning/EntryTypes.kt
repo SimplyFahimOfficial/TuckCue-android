@@ -14,26 +14,42 @@ object EntryTypes {
     private val year = FieldSpec("year", "Year")
     private val rating = FieldSpec("rating", "My rating")
     private val about = FieldSpec("about", "About", multiline = true)
+    private val review = FieldSpec("review", "My review", multiline = true)
+    private val price = FieldSpec("price", "Price")
+    private val currency = FieldSpec("currency", "Currency, such as INR")
     private fun creator(label: String) = FieldSpec("creator", label)
 
     fun fields(type: EntryType): List<FieldSpec> = when (type) {
         EntryType.ARTICLE -> listOf(creator("Author"), FieldSpec("date", "Published (yyyy-mm-dd)"), url)
         EntryType.DOCUMENT -> listOf(creator("Author or issuer"), FieldSpec("date", "Date (yyyy-mm-dd)"), about)
-        EntryType.MOVIE -> listOf(creator("Director"), year, rating, about, url)
-        EntryType.SERIES -> listOf(creator("Creator"), year, rating, about, url)
-        EntryType.BOOK -> listOf(creator("Author"), year, rating, about, url)
+        EntryType.MOVIE -> listOf(
+            creator("Director"), year, FieldSpec("runtime", "Runtime in minutes"), rating, review, price, currency, about, url,
+        )
+        EntryType.SERIES -> listOf(
+            creator("Creator"), year, FieldSpec("runtime", "Runtime per episode in minutes"), FieldSpec("progress", "Episode reached"),
+            rating, review, about, url,
+        )
+        EntryType.BOOK -> listOf(
+            creator("Author"), year, FieldSpec("progress", "Page reached"), rating, review, price, currency, about, url,
+        )
         EntryType.STUDY -> listOf(FieldSpec("subject", "Subject"), creator("Author"), url)
         EntryType.RECIPE -> listOf(
             FieldSpec("servings", "Servings"), FieldSpec("ingredients", "Ingredients, one per line", multiline = true),
             creator("Author"), url,
         )
-        EntryType.PRODUCT -> listOf(FieldSpec("price", "Price"), FieldSpec("currency", "Currency, such as INR"), rating, url)
+        EntryType.PRODUCT -> listOf(price, currency, rating, review, url)
         EntryType.PLACE -> listOf(
             FieldSpec("address", "Address", multiline = true), FieldSpec("latitude", "Latitude"),
             FieldSpec("longitude", "Longitude"), rating, url,
         )
         EntryType.EVENT -> listOf(FieldSpec("date", "Date (yyyy-mm-dd)"), FieldSpec("address", "Venue", multiline = true), url)
         EntryType.PROJECT -> listOf(FieldSpec("date", "Target date (yyyy-mm-dd)"), FieldSpec("about", "Goal", multiline = true))
+        EntryType.MUSIC -> listOf(creator("Artist"), year, rating, review, url)
+        EntryType.GUIDE -> listOf(creator("Author"), about, url)
+        EntryType.BILL -> listOf(
+            creator("Payee"), price.copy(label = "Amount"), currency, FieldSpec("date", "Due (yyyy-mm-dd)"),
+            FieldSpec("paidOn", "Paid on (yyyy-mm-dd)"),
+        )
     }
 
     /** Why [value] cannot be saved for [key], or null. Blank is always allowed. */
@@ -53,7 +69,8 @@ object EntryTypes {
             "servings" -> "A whole number from 1 to 1000.".takeUnless { text.toIntOrNull() in 1..1000 }
             "price" -> "Digits only, such as 2499 or 19.99.".takeUnless { Regex("\\d{1,12}(\\.\\d{1,2})?").matches(text) }
             "currency" -> "A three-letter code such as INR.".takeUnless { Regex("[A-Za-z]{3}").matches(text) }
-            "date" -> "A date as yyyy-mm-dd.".takeUnless { day(text) != null }
+            "date", "paidOn" -> "A date as yyyy-mm-dd.".takeUnless { day(text) != null }
+            "runtime" -> "Whole minutes, such as 110.".takeUnless { Regex("[1-9]\\d{0,4}").matches(text) }
             else -> null
         }
     }
@@ -70,6 +87,9 @@ object EntryTypes {
             EntryType.PLACE -> Triple("Want to go", "Planning", "Visited")
             EntryType.EVENT -> Triple("Interested", "Going", "Done")
             EntryType.PROJECT -> Triple("Someday", "Active", "Finished")
+            EntryType.MUSIC -> Triple("Want to listen", "Listening", "Listened")
+            EntryType.GUIDE -> Triple("To try", "Following", "Done")
+            EntryType.BILL -> Triple("To pay", "Part paid", "Paid")
         }
         return when (status) {
             EntryStatus.WANT -> want

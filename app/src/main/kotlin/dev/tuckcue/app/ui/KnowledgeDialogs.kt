@@ -82,7 +82,7 @@ fun ItemPicker(title: String, knowledge: KnowledgeViewModel, exclude: Set<Long>,
     }
 }
 
-private val PLAN_NAMES = listOf("Meals", "Trip", "Routine")
+private val PLAN_NAMES = listOf("Meals", "Trip", "Routine", Organizer.PANTRY)
 
 /** A new or changed plan entry. [plan] is fixed when editing; [linked] is null when no item can be chosen here. */
 @Composable
@@ -137,7 +137,13 @@ fun PlanEntryDialog(
             }
             if (chosenDay != null) TextButton(onClick = { chosenDay = null }) { Text("Clear day") }
         }
-        OutlinedTextField(text, { text = it.take(Organizer.MAX_NOTE) }, Modifier.fillMaxWidth(), label = { Text("Note") })
+        val pantry = name.trim().equals(Organizer.PANTRY, ignoreCase = true)
+        OutlinedTextField(
+            text,
+            { text = it.take(Organizer.MAX_NOTE) },
+            Modifier.fillMaxWidth(),
+            label = { Text(if (pantry) "Amount and name, such as 2 kg rice" else "Note") },
+        )
         if (pickItem && !editing) {
             val title by produceState<String?>(null, linked) { value = linked?.let { id -> knowledge.read { items.get(id)?.title } } }
             TextButton(onClick = { picking = true }) { Text(title?.let { "Item: $it" } ?: "Link an item (optional)") }
@@ -185,10 +191,13 @@ fun GroceryDialog(viewModel: MainViewModel, knowledge: KnowledgeViewModel, ids: 
             }
         }
         if (recipes.any { it.lines.isNotEmpty() }) {
-            val unread = remember(recipes) { recipes.flatMap { it.lines }.count { Ingredients.parse(it)?.quantity == null } }
+            val unread = remember(recipes) {
+                recipes.flatMap { it.lines }.count { Ingredients.parse(it)?.quantity == null && Ingredients.range(it) == null }
+            }
             if (unread > 0) {
                 Text("$unread line(s) have no amount that can be read; they are listed as written.", style = MaterialTheme.typography.bodySmall)
             }
+            Text("What your Pantry plan lists is left out.", style = MaterialTheme.typography.bodySmall)
         }
     }
 }
