@@ -58,6 +58,18 @@ Privacy, content revision, consent, provider, model, budget and network are chec
 
 **Backups** include retrieved text and AI results, never keys, queued requests or import records. Restoring queues nothing.
 
+## What M7 adds
+
+**Local by default.** Text in pictures, video frames and PDF pages is read on the phone. Recording, playing and page viewing use no network.
+
+**Recordings and pictures leave only from the review screen.** It shows the picture, crop or frame that will be sent (or the recording, which can be played there), the provider, model and size. Nothing is sent until Send is pressed; a private item also needs a ticked confirmation. A whole video is never uploaded: only a chosen frame, or its sound track. File names are not sent. Nothing is redacted from a picture or a recording.
+
+The request keeps a hash of what was approved. Mode, network, provider, model, key, trash, revision, privacy and that hash are checked before sending and again before the reply is kept. Withdrawing consent, leaving Protected cloud, removing the key or *Clear pending requests* cancels it. Replies are stored as marked, correctable text and never create records.
+
+**Plaintext.** Stored files stay encrypted and are decrypted in memory as they are played or parsed. Three things need a plaintext file for a moment: a recording in progress, the sound track separated from a video, and the camera app's photo. Each is deleted after use or failure. Recordings and sound tracks left by a killed process are deleted at the next start; a photo is kept for up to an hour so that a camera result arriving after a restart is not lost, then deleted at a later start.
+
+**Permissions.** `RECORD_AUDIO` is asked when recording first starts. Photos are taken by the camera app, so there is no camera permission.
+
 ## What M0 enforced
 
 The M0 build declares no `INTERNET` permission, so it cannot send anything. Database, attachments and backups are encrypted as described in the [M0 report](M0_FEASIBILITY.md#5-database-and-encryption-results), which also lists what is not yet done: biometric app lock, strict locked mode and the optional readable export.

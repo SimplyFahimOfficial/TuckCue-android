@@ -100,6 +100,8 @@ fun SendMediaScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long)
                 )
             } else {
                 Text(preview.file.name, style = MaterialTheme.typography.bodyLarge)
+                // So the owner can hear what would be sent.
+                PlayerControls(rememberPlayback(preview.file), preview.file.name, video = false)
                 Text(
                     (if (preview.selection.part == Part.TRACK) "Only the sound of the video" else "The whole recording") +
                         ": ${clock(preview.payload.durationMs)}, $size. The file name is not sent.",

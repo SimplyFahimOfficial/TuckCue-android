@@ -11,7 +11,17 @@ Checked against official documentation on **31 December 2026**, and again after 
 
 TuckCue caps what it sends at about 4,000 tokens of content, about 700 tokens of instructions and schema, and 3,000 output tokens. That fits inside Groq's free tokens-per-minute limit for one request. Longer content is cut, and the preview says so. There is no chunking.
 
-Other models are not offered. Vision, audio and embedding models belong to M7 and M9.
+Other text models are not offered. Embedding models belong to M9.
+
+### Recordings and pictures (M7)
+
+| Use | Provider | Model | Limits and cost |
+|---|---|---|---|
+| Transcription | Cloudflare | `@cf/openai/whisper-large-v3-turbo` | 46.63 neurons per audio minute. TuckCue sends at most 10 MB |
+| Transcription | Groq | `whisper-large-v3-turbo` | Free plan: 25 MB, 10 requests a minute, 100 a day, 7,200 audio seconds a day, 10 s minimum per request |
+| Picture reading | Cloudflare only | `@cf/google/gemma-4-26b-a4b-it` | 9,091 neurons per million input tokens, 27,273 per million output; zero data retention |
+
+Groq's vision models are preview only, so pictures are not offered there. These figures come from the M7 brief and were not rechecked against the provider pages, and **no live request has been made**. Every recording and picture is approved one at a time; there is no automatic media request. The daily audio budget (30 minutes by default) covers both providers together.
 
 ## Free quotas and limits
 
