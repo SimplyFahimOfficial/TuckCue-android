@@ -76,6 +76,7 @@ fun LibraryScreen(viewModel: MainViewModel) {
             )
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                 AssistChip(onClick = { filtering = true }, label = { Text("Filter and sort") })
+                if (query.isNotBlank()) SaveSearchChip(query)
                 listOf("Favourites" to "is:favorite", "Archived" to "is:archived").forEach { (label, token) ->
                     val on = token in query.split(' ')
                     FilterChip(

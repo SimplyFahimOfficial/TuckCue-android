@@ -2,6 +2,7 @@ package dev.tuckcue.app.storage
 
 import androidx.room3.ColumnInfo
 import androidx.room3.Dao
+import androidx.room3.Embedded
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
 import androidx.room3.Index
@@ -58,6 +59,12 @@ data class Relation(
 
 /** A related item as shown on the other one. [outgoing] is true when this item is the "from" side. */
 data class Related(val relationId: Long, val itemId: Long, val title: String, val kind: RelationKind, val outgoing: Boolean)
+
+/** A typed item as listed on its type's screen. */
+data class Shelved(@Embedded val entry: Entry, val title: String, val kind: Kind, val sourceUrl: String?)
+
+/** A plan entry with what it links to; [title] is null when it links nothing. */
+data class Planned(@Embedded val entry: PlanEntry, val title: String?, val trashed: Boolean)
 
 /** A filter the owner named. Its results are whatever the search finds when opened. */
 @Serializable
@@ -198,6 +205,12 @@ interface KnowledgeDao {
     )
     fun observeEntries(types: List<EntryType>): Flow<List<Entry>>
 
+    @Query(
+        "SELECT entries.*, items.title, items.kind, items.sourceUrl FROM entries JOIN items ON items.id = entries.itemId " +
+            "WHERE type = :type AND deletedAt IS NULL AND archivedAt IS NULL ORDER BY items.title COLLATE NOCASE",
+    )
+    fun observeShelf(type: EntryType): Flow<List<Shelved>>
+
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insert(relation: Relation): Long
 
     @Query("DELETE FROM relations WHERE id = :id")
@@ -260,6 +273,12 @@ interface KnowledgeDao {
 
     @Query("SELECT * FROM plan_entries ORDER BY plan COLLATE NOCASE, day IS NULL, day, position, id")
     fun observePlanEntries(): Flow<List<PlanEntry>>
+
+    @Query(
+        "SELECT plan_entries.*, items.title, items.deletedAt IS NOT NULL AS trashed FROM plan_entries " +
+            "LEFT JOIN items ON items.id = plan_entries.itemId ORDER BY plan COLLATE NOCASE, day IS NULL, day, position, plan_entries.id",
+    )
+    fun observePlanned(): Flow<List<Planned>>
 
     @Query("UPDATE plan_entries SET itemId = :to WHERE itemId = :from")
     suspend fun movePlanEntries(from: Long, to: Long)
