@@ -8,8 +8,8 @@ Resume from the first unchecked line. Branch `m5-m6/online-and-intelligence`, on
 - [x] M8 knowledge and planning
 - [x] M9 assistant, resurfacing, widgets, shortcuts
 - [x] Integrate, unit and device tests
-- [ ] M10 UI/UX, accessibility, performance, backup and migration coverage, release docs
-- [ ] Six independent reviews, fixes, fresh review of fixes
+- [ ] M10 UI/UX, accessibility, performance, backup and migration coverage, release docs (screenshots and cold-start figures run in CI; docs pending)
+- [ ] Six independent reviews (five done and fixed; UI/UX review and fresh review of fixes pending)
 - [ ] Final CI, thread replies, PR description, reports
 
 Local tooling lives outside the repository: `/root/.cache/android-env.sh`, `/root/.cache/emu-test.sh <TestClass>...`.
