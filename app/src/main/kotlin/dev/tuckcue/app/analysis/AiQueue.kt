@@ -6,6 +6,7 @@ import dev.tuckcue.app.network.Credentials
 import dev.tuckcue.app.network.Gate
 import dev.tuckcue.app.network.NetworkMode
 import dev.tuckcue.app.network.OnlineSettings
+import dev.tuckcue.app.network.SendCheck
 import dev.tuckcue.app.network.UrlRules
 import dev.tuckcue.app.policy.Budget
 import dev.tuckcue.app.policy.Consent
@@ -27,6 +28,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 /** What the preview screen shows before anything is sent. */
@@ -62,7 +64,7 @@ class AiQueue(
     suspend fun draft(itemId: Long, includeNotes: Boolean = false, redact: Boolean = true): Draft? = withContext(Dispatchers.Default) {
         // Redaction of a long text would stall a caller on the main thread.
         val item = repository.items.get(itemId) ?: return@withContext null
-        val excerpt = repository.effectivePrivacy(item) == Privacy.PRIVATE
+        val excerpt = repository.privacyToSend(item) == Privacy.PRIVATE
         val raw = Outgoing.item(
             item, online.source(itemId), repository.library.attachments(itemId), includeNotes, identifiers = !excerpt,
         )
@@ -82,7 +84,7 @@ class AiQueue(
         repository.db.withWriteTransaction {
             val item = repository.items.get(itemId)?.takeIf { it.deletedAt == null && it.captureStatus == CaptureStatus.SAVED }
                 ?: return@withWriteTransaction "This item cannot be analysed."
-            val privacy = repository.effectivePrivacy(item)
+            val privacy = repository.privacyToSend(item)
             val provider = settings.provider
             val model = settings.model(provider)
             val fitted = text.trim()
@@ -135,7 +137,7 @@ class AiQueue(
     private suspend fun automaticContent(item: Item): Pair<String, Boolean>? {
         val provider = settings.provider
         if (settings.mode != NetworkMode.CLOUD || settings.consent != provider || item.createdAt < settings.consentSince) return null
-        if (item.kind != Kind.URL || item.deletedAt != null || repository.effectivePrivacy(item) != Privacy.PUBLIC) return null
+        if (item.kind != Kind.URL || item.deletedAt != null || repository.privacyToSend(item) != Privacy.PUBLIC) return null
         if (item.sourceUrl?.let(UrlRules::sensitive) != false) return null
         val source = online.source(item.id)?.takeIf { it.hasContent && !it.manual } ?: return null
         if (Outgoing.category(source) !in settings.categories) return null
@@ -155,10 +157,14 @@ class AiQueue(
      * alone; without it, whatever waits for the item goes.
      */
     suspend fun cancel(itemId: Long, requestId: String? = null) {
+        SendCheck.changed()
         if (requestId == null) online.dropJob(itemId) else online.dropJob(itemId, requestId)
     }
 
-    suspend fun clear() = online.clearJobs()
+    suspend fun clear() {
+        SendCheck.changed()
+        online.clearJobs()
+    }
 
     /** Withdraws automatic consent and cancels everything waiting, approved or automatic. */
     suspend fun revoke() {
@@ -205,7 +211,7 @@ class AiQueue(
             drop(job)
             return null
         }
-        val privacy = repository.effectivePrivacy(item)
+        val privacy = repository.privacyToSend(item)
         if (privacy != job.privacy) {
             drop(job)
             return null
@@ -272,7 +278,7 @@ class AiQueue(
             fits = meter.fits(meter.used(day, provider), provider, estimate, job.auto)
             val current = repository.items.get(job.itemId)
             val unchanged = online.job(job.itemId) == job && current != null && current.deletedAt == null &&
-                current.revision == job.revision && repository.effectivePrivacy(current) == job.privacy &&
+                current.revision == job.revision && repository.privacyToSend(current) == job.privacy &&
                 settings.provider == provider && settings.model(provider) == job.model &&
                 (!job.auto || settings.consent == provider) && settings.mode == NetworkMode.CLOUD
             if (unchanged && fits) {
@@ -284,16 +290,52 @@ class AiQueue(
         // Whatever changed it also asks for another run.
         if (!stillWanted) return null
         if (!fits) return note(job, "$BUDGET_NOTE. Waiting until it resets.", Budget.nextDay(time))
+        val check = SendCheck {
+            repository.db.withWriteTransaction {
+                val current = repository.items.get(job.itemId)
+                online.job(job.itemId) == sending && current != null && current.deletedAt == null &&
+                    current.revision == job.revision && repository.privacyToSend(current) == job.privacy &&
+                    (!job.auto || settings.consent == provider && automaticContent(current)?.first == content) &&
+                    settings.paused(provider) == null && maySend(provider, job.model, credential) && meter.stillFits(day, provider, estimate, job.auto)
+            }
+        }
+        val outcome = transmit(check, day, provider, estimate, job.model, credential, content) {
+            rewrite(sending.copy(attempts = job.attempts, note = ""))
+        }
+        // Nothing left the phone, so it is not an attempt. The next run decides afresh what to do.
+        if (outcome is AiOutcome.Closed) return note(sending.copy(attempts = job.attempts), "Waiting for a connection.")
+        if (outcome == AiOutcome.Withdrawn) return note(sending.copy(attempts = job.attempts), "", now())
+        return apply(sending, provider, outcome)
+    }
+
+    /** What every request needs at the moment it starts, whatever it carries. */
+    private fun maySend(provider: ProviderId, model: String, credential: Credential) =
+        settings.mode == NetworkMode.CLOUD && settings.provider == provider && settings.model(provider) == model &&
+            credentials.current(provider, credential) && settings.coolUntil(provider) <= now() && gate() == Gate.OPEN
+
+    /**
+     * Sends [content] under [check] and settles what was reserved for it. Cancelled before anything
+     * left, as when the mode changes, the reservation is given back and [unsent] runs.
+     */
+    private suspend fun transmit(
+        check: SendCheck, day: Long, provider: ProviderId, estimate: Long, model: String, credential: Credential,
+        content: String, unsent: suspend () -> Unit = {},
+    ): AiOutcome {
         val outcome = try {
-            providerFor(provider, job.model, credential).extract(content)
+            withContext(check) { providerFor(provider, model, credential).extract(content) }
         } catch (e: CancellationException) {
+            if (!check.started) {
+                withContext(NonCancellable) {
+                    settle(day, provider, estimate, AiOutcome.Withdrawn)
+                    unsent()
+                }
+            }
             throw e
         } catch (e: Exception) {
             AiOutcome.Rejected("The request could not be made (${e.javaClass.simpleName}).")
         }
         settle(day, provider, estimate, outcome)
-        if (outcome is AiOutcome.Closed) return note(sending.copy(attempts = job.attempts), "Waiting for a connection.")
-        return apply(sending, provider, outcome)
+        return outcome
     }
 
     private suspend fun apply(job: AiJob, provider: ProviderId, outcome: AiOutcome): Long? {
@@ -325,6 +367,7 @@ class AiQueue(
                 else note(job, "${outcome.reason}. Will retry.", now() + backoff(job.attempts))
             is AiOutcome.Rejected -> giveUp(job, "The reply was discarded: ${outcome.reason}")
             is AiOutcome.Closed -> note(job, "Waiting for a connection.")
+            AiOutcome.Withdrawn -> note(job, "", now())
         }
     }
 
@@ -411,10 +454,12 @@ class AiQueue(
             else -> null
         }?.takeIf { it.inputTokens + it.outputTokens > 0 }
         val spent = when (outcome) {
-            is AiOutcome.Closed, is AiOutcome.RateLimited, AiOutcome.AuthFailed, is AiOutcome.ModelUnavailable -> AiUsage(0, 0)
+            is AiOutcome.Closed, is AiOutcome.RateLimited, AiOutcome.AuthFailed, is AiOutcome.ModelUnavailable,
+            AiOutcome.Withdrawn,
+            -> AiUsage(0, 0)
             else -> reported ?: AiUsage(estimate, 0)
         }
-        meter.settle(day, provider, estimate, spent, sent = outcome !is AiOutcome.Closed)
+        meter.settle(day, provider, estimate, spent, sent = outcome !is AiOutcome.Closed && outcome != AiOutcome.Withdrawn)
     }
 
     /**
@@ -435,14 +480,13 @@ class AiQueue(
             meter.fits(usage(provider), provider, estimate, automatic = false).also { if (it) meter.reserve(day, provider, estimate) }
         }
         if (!allowed) return "$BUDGET_NOTE. Raise the daily budget or try tomorrow."
-        val outcome = try {
-            providerFor(provider, settings.model(provider), credential).extract(SYNTHETIC)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AiOutcome.Rejected("The request could not be made (${e.javaClass.simpleName}).")
+        val model = settings.model(provider)
+        val check = SendCheck {
+            repository.db.withWriteTransaction {
+                maySend(provider, model, credential) && meter.stillFits(day, provider, estimate, automatic = false)
+            }
         }
-        settle(day, provider, estimate, outcome)
+        val outcome = transmit(check, day, provider, estimate, model, credential, SYNTHETIC)
         return when (outcome) {
             is AiOutcome.Success -> {
                 settings.pause(provider, null)
@@ -457,6 +501,7 @@ class AiQueue(
             is AiOutcome.Retryable -> outcome.reason
             is AiOutcome.Rejected -> "Reached the provider, but its reply was not usable: ${outcome.reason}"
             is AiOutcome.Closed -> if (outcome.gate == Gate.METERED) "Waiting for Wi-Fi." else "No connection."
+            AiOutcome.Withdrawn -> "Settings changed, so nothing was sent. Try again."
         }
     }
 

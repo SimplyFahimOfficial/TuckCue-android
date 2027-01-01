@@ -84,9 +84,7 @@ class KnowledgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** Sends [query] and nothing else. The gate is checked again by the client. */
     suspend fun lookup(itemId: Long, catalog: Catalog, query: String): Lookup = read {
-        Catalogs.search(app.online.fetcher, catalog, query) {
-            app.online.settings.mode != NetworkMode.OFFLINE && items.get(itemId)?.deletedAt == null
-        }
+        Catalogs.searchFor(this, app.online.settings, app.online.fetcher, itemId, catalog, query)
     }
 
     fun entry(itemId: Long): Flow<Entry?> = observe { observeEntry(itemId) }

@@ -1,10 +1,14 @@
 package dev.tuckcue.app.planning
 
+import androidx.room3.withWriteTransaction
 import dev.tuckcue.app.network.Accept
 import dev.tuckcue.app.network.Fetch
 import dev.tuckcue.app.network.Fetcher
 import dev.tuckcue.app.network.Gate
+import dev.tuckcue.app.network.NetworkMode
+import dev.tuckcue.app.network.OnlineSettings
 import dev.tuckcue.app.storage.EntryType
+import dev.tuckcue.app.storage.Repository
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -108,6 +112,23 @@ object Catalogs {
             )
             is Fetch.Unsupported -> Lookup.Failed("${catalog.label} sent an unexpected kind of reply.")
             is Fetch.Failed -> Lookup.Failed(result.reason)
+        }
+    }
+
+    /**
+     * [search] for one item: the words were confirmed for it as private as it is now, so trashing it,
+     * deleting it or changing its privacy stops a request that has not started.
+     */
+    suspend fun searchFor(
+        repository: Repository, settings: OnlineSettings, fetcher: Fetcher, itemId: Long, catalog: Catalog, query: String,
+    ): Lookup {
+        val confirmed = repository.items.get(itemId)?.let { repository.privacyToSend(it) }
+        return search(fetcher, catalog, query) {
+            repository.db.withWriteTransaction {
+                settings.mode != NetworkMode.OFFLINE && repository.items.get(itemId)?.let {
+                    it.deletedAt == null && repository.privacyToSend(it) == confirmed
+                } == true
+            }
         }
     }
 

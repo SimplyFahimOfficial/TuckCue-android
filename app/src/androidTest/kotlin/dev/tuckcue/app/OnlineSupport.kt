@@ -15,10 +15,12 @@ import dev.tuckcue.app.network.Fetch
 import dev.tuckcue.app.network.Fetcher
 import dev.tuckcue.app.network.NetworkMode
 import dev.tuckcue.app.network.OnlineSettings
+import dev.tuckcue.app.network.SendCheck
 import dev.tuckcue.app.network.UrlRules
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.storage.Vault
+import kotlinx.coroutines.currentCoroutineContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -44,9 +46,13 @@ class FakeFetcher : Fetcher {
     /** Every request made, with whether it was let past the sensitive-link check. */
     val manualFlags = mutableMapOf<String, Boolean>()
     var during: suspend (String) -> Unit = {}
+    /** Runs where the real client is still connecting, between its two checks. */
+    var connecting: suspend (String) -> Unit = {}
 
     override suspend fun fetch(url: String, accept: Accept, manual: Boolean, allowed: suspend () -> Boolean): Fetch {
         if (!allowed()) return Fetch.Refused("No longer allowed to fetch this item.")
+        connecting(url)
+        if (!allowed()) return Fetch.Failed("Stopped before anything was sent.")
         synchronized(requested) {
             requested += url
             manualFlags[url] = manual
@@ -61,20 +67,29 @@ class FakeTransport : HttpTransport {
     val bodies = mutableListOf<String>()
     val replies = ArrayDeque<HttpReply>()
     var during: suspend () -> Unit = {}
+    /** Runs where a real transport is still connecting: after every check made before the call. */
+    var connecting: suspend () -> Unit = {}
     /** Media requests, which are sent as bytes: where each went and what it carried. */
     val uploads = mutableListOf<Pair<String, ByteArray>>()
     val mediaReplies = ArrayDeque<HttpReply>()
 
     override suspend fun post(url: String, apiKey: String, body: String): HttpReply {
-        bodies += body
+        connecting()
+        transmit { bodies += body }
         during()
         return replies.removeFirstOrNull() ?: reply()
     }
 
     override suspend fun post(url: String, apiKey: String, body: ByteArray, contentType: String): HttpReply {
-        uploads += url to body
+        connecting()
+        transmit { uploads += url to body }
         during()
         return mediaReplies.removeFirstOrNull() ?: HttpReply(500, "")
+    }
+
+    /** As the real transport does: the sender's check is the last thing before anything leaves. */
+    private suspend fun transmit(record: () -> Unit) {
+        checkNotNull(currentCoroutineContext()[SendCheck]).send { begin -> if (begin()) record() else null }
     }
 
     /** The text that was actually sent in request [index]. */

@@ -11,6 +11,7 @@ import dev.tuckcue.app.network.Credentials
 import dev.tuckcue.app.network.Gate
 import dev.tuckcue.app.network.NetworkMode
 import dev.tuckcue.app.network.OnlineSettings
+import dev.tuckcue.app.network.SendCheck
 import dev.tuckcue.app.policy.Budget
 import dev.tuckcue.app.policy.Consent
 import dev.tuckcue.app.policy.Dispatch
@@ -27,6 +28,7 @@ import dev.tuckcue.app.storage.SegmentKind
 import dev.tuckcue.app.storage.syncTranscript
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -86,7 +88,7 @@ class MediaQueue(
         val built = build(file, selection, provider)
         return MediaPreview(
             file, selection, task, provider, model, built,
-            repository.effectivePrivacy(item) == Privacy.PRIVATE, billed(task, provider, built),
+            repository.privacyToSend(item) == Privacy.PRIVATE, billed(task, provider, built),
         )
     }
 
@@ -106,7 +108,7 @@ class MediaQueue(
         val seconds = billed(task, provider, built)
         return repository.db.withWriteTransaction {
             val item = sendable(itemId) ?: return@withWriteTransaction "This item cannot be sent."
-            val privacy = repository.effectivePrivacy(item)
+            val privacy = repository.privacyToSend(item)
             when {
                 file(item, selection)?.file != shown.file -> "That file is no longer there."
                 settings.mode != NetworkMode.CLOUD || settings.provider != provider -> "Settings changed. Review it again."
@@ -126,10 +128,14 @@ class MediaQueue(
     }
 
     suspend fun cancel(itemId: Long, requestId: String) {
+        SendCheck.changed()
         knowledge.dropMediaJob(itemId, requestId)
     }
 
-    suspend fun clear() = knowledge.clearMediaJobs()
+    suspend fun clear() {
+        SendCheck.changed()
+        knowledge.clearMediaJobs()
+    }
 
     /** Lets [requestId] be tried again if it is still waiting. */
     suspend fun retry(itemId: Long, requestId: String): Boolean {
@@ -226,10 +232,27 @@ class MediaQueue(
         }
         if (!stillWanted) return null
         if (!fits) return note(job, "$BUDGET_NOTE. Waiting until it resets.", Budget.nextDay(time))
+        // The bytes are fixed (their hash was checked above); what may have changed is everything about them.
+        val check = SendCheck {
+            repository.db.withWriteTransaction {
+                knowledge.mediaJob(job.itemId) == sending && current(job) != null && settings.mode == NetworkMode.CLOUD &&
+                    credentials.current(provider, credential) && settings.paused(provider) == null &&
+                    settings.coolUntil(provider) <= now() && gate() == Gate.OPEN && stillFits(day, provider, estimate, seconds)
+            }
+        }
         val outcome = try {
-            val client = clientFor(provider, credential)
-            if (job.task == MediaTask.TRANSCRIBE) client.transcribe(content.bytes, content.extension) else client.see(content.bytes)
+            withContext(check) {
+                val client = clientFor(provider, credential)
+                if (job.task == MediaTask.TRANSCRIBE) client.transcribe(content.bytes, content.extension) else client.see(content.bytes)
+            }
         } catch (e: CancellationException) {
+            // Stopped before anything left, as when the mode changes: give back what was set aside.
+            if (!check.started) {
+                withContext(NonCancellable) {
+                    settle(day, provider, estimate, seconds, MediaOutcome.Failed(AiOutcome.Withdrawn))
+                    rewrite(sending.copy(attempts = job.attempts, note = ""))
+                }
+            }
             throw e
         } catch (e: Exception) {
             MediaOutcome.Failed(AiOutcome.Rejected("The request could not be made (${e.javaClass.simpleName})."))
@@ -237,6 +260,10 @@ class MediaQueue(
         settle(day, provider, estimate, seconds, outcome)
         if (outcome is MediaOutcome.Failed && outcome.why is AiOutcome.Closed) {
             return note(sending.copy(attempts = job.attempts), "Waiting for a connection.")
+        }
+        // Nothing left the phone, so it is not an attempt. The next run decides afresh what to do.
+        if (outcome is MediaOutcome.Failed && outcome.why == AiOutcome.Withdrawn) {
+            return note(sending.copy(attempts = job.attempts), "", now())
         }
         return apply(sending, provider, outcome)
     }
@@ -248,7 +275,7 @@ class MediaQueue(
         val provider = ProviderId.entries.find { it.name == job.provider } ?: return null
         val selection = Selection.parse(job.selection) ?: return null
         val item = sendable(job.itemId) ?: return null
-        if (item.revision != job.revision || repository.effectivePrivacy(item) != job.privacy) return null
+        if (item.revision != job.revision || repository.privacyToSend(item) != job.privacy) return null
         if (provider != settings.provider || task(selection) != job.task || model(job.task, provider) != job.model) return null
         val file = file(item, selection)?.takeIf { it.file == job.file } ?: return null
         return Current(item, provider, selection, file)
@@ -281,6 +308,7 @@ class MediaQueue(
                 else note(job, "${why.reason}. Will retry.", now() + backoff(job.attempts))
             is AiOutcome.Rejected -> giveUp(job, "Failed: ${why.reason}")
             is AiOutcome.Closed -> note(job, "Waiting for a connection.")
+            AiOutcome.Withdrawn -> note(job, "", now())
             is AiOutcome.Success -> null
         }
     }
@@ -394,11 +422,19 @@ class MediaQueue(
         return sent + seconds <= audioLimit() && (provider != ProviderId.GROQ || used.audioSeconds + seconds <= 7_200)
     }
 
+    /** [fits] for a request already counted: the budget may have been lowered since. */
+    private suspend fun stillFits(day: Long, provider: ProviderId, estimate: Long, seconds: Long): Boolean {
+        if (!meter.stillFits(day, provider, estimate, automatic = false)) return false
+        if (seconds == 0L) return true
+        return ProviderId.entries.sumOf { meter.used(day, it).audioSeconds } <= audioLimit() &&
+            (provider != ProviderId.GROQ || meter.used(day, provider).audioSeconds <= 7_200)
+    }
+
     /** As [AiQueue] settles; audio seconds are given back when the provider refused before working. */
     private suspend fun settle(day: Long, provider: ProviderId, estimate: Long, seconds: Long, outcome: MediaOutcome) {
         val why = (outcome as? MediaOutcome.Failed)?.why
-        val refused = why is AiOutcome.Closed || why is AiOutcome.RateLimited || why == AiOutcome.AuthFailed ||
-            why is AiOutcome.ModelUnavailable
+        val unsent = why is AiOutcome.Closed || why == AiOutcome.Withdrawn
+        val refused = unsent || why is AiOutcome.RateLimited || why == AiOutcome.AuthFailed || why is AiOutcome.ModelUnavailable
         val reported = when {
             outcome is MediaOutcome.Seen -> outcome.usage
             why is AiOutcome.Rejected -> why.usage
@@ -406,7 +442,7 @@ class MediaQueue(
         }?.takeIf { it.inputTokens + it.outputTokens > 0 }
         val spent = if (refused) AiUsage(0, 0) else reported ?: AiUsage(estimate, 0)
         meter.settle(
-            day, provider, estimate, spent, sent = why !is AiOutcome.Closed, audioSeconds = seconds, processed = !refused,
+            day, provider, estimate, spent, sent = !unsent, audioSeconds = seconds, processed = !refused,
         )
     }
 

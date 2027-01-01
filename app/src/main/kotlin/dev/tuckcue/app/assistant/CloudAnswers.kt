@@ -14,6 +14,7 @@ import dev.tuckcue.app.network.Credentials
 import dev.tuckcue.app.network.Gate
 import dev.tuckcue.app.network.NetworkMode
 import dev.tuckcue.app.network.OnlineSettings
+import dev.tuckcue.app.network.SendCheck
 import dev.tuckcue.app.policy.Budget
 import dev.tuckcue.app.policy.Consent
 import dev.tuckcue.app.policy.Dispatch
@@ -24,6 +25,9 @@ import dev.tuckcue.app.search.Snippet
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.storage.Repository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -138,7 +142,7 @@ class CloudAnswers(
 
     /** Redacted. A private item goes without its title, file names and links. */
     private suspend fun excerpt(id: String, item: Item, terms: List<String>): Excerpt? {
-        val privacy = repository.effectivePrivacy(item)
+        val privacy = repository.privacyToSend(item)
         val hidden = privacy == Privacy.PRIVATE
         val text = assistant.textOf(item, identifiers = !hidden)
         val whole = listOfNotNull(item.title.takeIf { !hidden && it !in text }, text).joinToString("\n")
@@ -155,8 +159,8 @@ class CloudAnswers(
     }
 
     /**
-     * Why [chosen] may not be sent or its reply shown right now, or null. Checked immediately before
-     * sending and again before the reply is used.
+     * Why [chosen] may not be sent or its reply shown right now, or null. Checked before anything is
+     * reserved, again as the request starts and again before the reply is used.
      */
     private suspend fun blocked(preview: CloudPreview, chosen: List<Excerpt>): String? {
         val provider = preview.provider
@@ -165,9 +169,11 @@ class CloudAnswers(
             !credentials.has(provider) -> return "No key is saved for ${provider.label}."
             settings.provider != provider || settings.model(provider) != preview.model -> return "The provider or model changed."
         }
+        // Only what was on the review screen was approved.
+        if (!preview.excerpts.containsAll(chosen)) return "Look at the preview again."
         for (excerpt in chosen) {
             val item = repository.items.get(excerpt.itemId)
-            if (item == null || item.deletedAt != null || item.revision != excerpt.revision ||
+            if (item == null || item.uuid != excerpt.uuid || item.deletedAt != null || item.revision != excerpt.revision ||
                 excerpt(excerpt.id, item, preview.terms)?.let { it.text == excerpt.text && it.privacy == excerpt.privacy } != true
             ) {
                 return "“${excerpt.label}” or its privacy changed. Look at the preview again."
@@ -184,36 +190,61 @@ class CloudAnswers(
         return null
     }
 
+    /** Why no request may start now whatever it carries, or null. */
+    private fun unready(provider: ProviderId): String? {
+        settings.paused(provider)?.let { return "Paused. $it" }
+        if (settings.coolUntil(provider) > now()) return "The provider asked TuckCue to wait. Try again later."
+        return when (gate()) {
+            Gate.OPEN -> null
+            Gate.METERED -> "Waiting for Wi-Fi."
+            else -> "No connection."
+        }
+    }
+
     suspend fun send(preview: CloudPreview, chosen: List<Excerpt>): CloudResult {
         fun refuse(reason: String) = CloudResult.Refused(reason)
         if (chosen.isEmpty()) return refuse("Choose at least one excerpt.")
         val provider = preview.provider
         blocked(preview, chosen)?.let { return refuse(it) }
-        settings.paused(provider)?.let { return refuse("Paused. $it") }
-        if (settings.coolUntil(provider) > now()) return refuse("The provider asked TuckCue to wait. Try again later.")
-        when (gate()) {
-            Gate.OPEN -> Unit
-            Gate.METERED -> return refuse("Waiting for Wi-Fi.")
-            else -> return refuse("No connection.")
-        }
+        unready(provider)?.let { return refuse(it) }
         val credential = credentials.get(provider) ?: return refuse("No key is saved for ${provider.label}.")
         val content = content(preview.question, chosen)
         val estimate = Outgoing.tokens(content) + INSTRUCTION_TOKENS + MAX_OUTPUT
         val day = Budget.day(now())
-        val reserved = repository.db.withWriteTransaction {
-            meter.fits(meter.used(day, provider), provider, estimate, automatic = false)
-                .also { if (it) meter.reserve(day, provider, estimate) }
+        // Not cancellable, so nothing is ever reserved without the code below knowing.
+        val reserved = withContext(NonCancellable) {
+            repository.db.withWriteTransaction {
+                meter.fits(meter.used(day, provider), provider, estimate, automatic = false)
+                    .also { if (it) meter.reserve(day, provider, estimate) }
+            }
         }
         if (!reserved) return refuse("Today's budget is used. Raise it in Intelligence settings or try tomorrow.")
 
+        var withdrawn: String? = null
+        val check = SendCheck {
+            repository.db.withWriteTransaction {
+                withdrawn = blocked(preview, chosen) ?: unready(provider)
+                    ?: "The key changed.".takeUnless { credentials.current(provider, credential) }
+                    ?: "Today's budget is used.".takeUnless { meter.stillFits(day, provider, estimate, automatic = false) }
+                withdrawn == null
+            }
+        }
         // The provider class already maps addresses and every failure status; only the request and the
         // successful reply differ here, so both are swapped at the transport.
         var reply: HttpReply? = null
-        val outcome = ChatCompletionsProvider.create(
-            provider, preview.model, credential.accountId, credential.key,
-            { url, key, _ -> transport.post(url, key, body(provider, preview.model, content)).also { reply = it } },
-            now,
-        ).extract("")
+        val outcome = try {
+            withContext(check) {
+                ChatCompletionsProvider.create(
+                    provider, preview.model, credential.accountId, credential.key,
+                    { url, key, _ -> transport.post(url, key, body(provider, preview.model, content)).also { reply = it } },
+                    now,
+                ).extract("")
+            }
+        } catch (e: CancellationException) {
+            // Cancelled before anything left: give back what was set aside.
+            if (!check.started) withContext(NonCancellable) { meter.settle(day, provider, estimate, AiUsage(0, 0), sent = false) }
+            throw e
+        }
         val answered = reply?.takeIf { it.status == 200 }
         val usage = answered?.let { usage(it.body) }
         settle(day, provider, estimate, if (answered != null) usage else null, outcome, answered != null)
@@ -228,6 +259,7 @@ class CloudAnswers(
                     AiOutcome.AuthFailed -> "The key or account ID was rejected.".also { settings.pause(provider, it) }
                     is AiOutcome.ModelUnavailable -> outcome.reason.also { settings.pause(provider, it) }
                     is AiOutcome.Closed -> "No connection. Nothing was sent."
+                    AiOutcome.Withdrawn -> "${withdrawn ?: "Settings changed."} Nothing was sent."
                     is AiOutcome.Retryable -> outcome.reason + ". Nothing was shown; you can try again."
                     is AiOutcome.Rejected -> outcome.reason
                     is AiOutcome.Success -> "Unreadable provider response."
@@ -250,14 +282,15 @@ class CloudAnswers(
 
     /** A request the provider may have worked on stays counted; one refused or never sent does not. */
     private suspend fun settle(day: Long, provider: ProviderId, estimate: Long, usage: AiUsage?, outcome: AiOutcome, answered: Boolean) {
-        val free = !answered && (outcome is AiOutcome.Closed || outcome is AiOutcome.RateLimited ||
-            outcome == AiOutcome.AuthFailed || outcome is AiOutcome.ModelUnavailable)
+        val unsent = !answered && (outcome is AiOutcome.Closed || outcome == AiOutcome.Withdrawn)
+        val free = unsent || !answered && (outcome is AiOutcome.RateLimited || outcome == AiOutcome.AuthFailed ||
+            outcome is AiOutcome.ModelUnavailable)
         val spent = when {
             free -> AiUsage(0, 0)
             usage != null && usage.inputTokens + usage.outputTokens > 0 -> usage
             else -> AiUsage(estimate, 0)
         }
-        meter.settle(day, provider, estimate, spent, sent = outcome !is AiOutcome.Closed || answered)
+        meter.settle(day, provider, estimate, spent, sent = !unsent)
     }
 
     private fun content(question: String, chosen: List<Excerpt>) = buildJsonObject {

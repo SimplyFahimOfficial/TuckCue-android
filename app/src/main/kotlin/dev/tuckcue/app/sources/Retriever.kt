@@ -8,6 +8,7 @@ import dev.tuckcue.app.network.Fetcher
 import dev.tuckcue.app.network.Gate
 import dev.tuckcue.app.network.NetworkMode
 import dev.tuckcue.app.network.OnlineSettings
+import dev.tuckcue.app.network.SendCheck
 import dev.tuckcue.app.network.UrlRules
 import dev.tuckcue.app.storage.BatchState
 import dev.tuckcue.app.storage.CaptureStatus
@@ -48,7 +49,7 @@ class Retriever(
     private val online = repository.online
     private val running = Mutex()
 
-    private suspend fun private(item: Item) = repository.effectivePrivacy(item) == Privacy.PRIVATE
+    private suspend fun private(item: Item) = repository.privacyToSend(item) == Privacy.PRIVATE
 
     private fun link(item: Item) = item.sourceUrl?.takeIf { item.kind == Kind.URL && item.captureStatus == CaptureStatus.SAVED }
 
@@ -104,6 +105,7 @@ class Retriever(
     }
 
     suspend fun drop(source: Source, note: String) {
+        SendCheck.changed()
         repository.putSource(source.dropped(note))
     }
 
@@ -152,13 +154,13 @@ class Retriever(
      * exists outside the trash and is not private, networking is on and its import is not paused.
      * Asked before the page, before every redirect, before the picture and before keeping anything.
      */
-    private suspend fun wanted(request: Source): Boolean {
-        val current = online.source(request.itemId) ?: return false
-        if (!current.pending || current.requestId != request.requestId) return false
-        val item = repository.items.get(request.itemId) ?: return false
-        if (item.deletedAt != null || private(item) || settings.mode == NetworkMode.OFFLINE) return false
+    private suspend fun wanted(request: Source): Boolean = repository.db.withWriteTransaction {
+        val current = online.source(request.itemId) ?: return@withWriteTransaction false
+        if (!current.pending || current.requestId != request.requestId) return@withWriteTransaction false
+        val item = repository.items.get(request.itemId) ?: return@withWriteTransaction false
+        if (item.deletedAt != null || private(item) || settings.mode == NetworkMode.OFFLINE) return@withWriteTransaction false
         val batch = current.batchId?.let { online.batch(it)?.state }
-        return batch != BatchState.PAUSED && batch != BatchState.CANCELLED
+        batch != BatchState.PAUSED && batch != BatchState.CANCELLED
     }
 
     private suspend fun fetchOne(queued: Source) {
@@ -313,11 +315,31 @@ class Retriever(
         null
     }
 
+    /**
+     * While the share sheet is up its links wait, so its Private switch and folder come before the
+     * request however long it stays open. The limit is for a process killed with the sheet up.
+     */
+    suspend fun hold(itemIds: List<Long>) = reschedule(itemIds) { now() + HOLD }
+
+    /** The sheet is gone. The short wait lets a choice just made on it be written first. */
+    suspend fun release(itemIds: List<Long>) = reschedule(itemIds) { maxOf(it.createdAt + GRACE, now() + SETTLE) }
+
+    private suspend fun reschedule(itemIds: List<Long>, at: (Item) -> Long) = repository.db.withWriteTransaction {
+        SendCheck.changed()
+        for (id in itemIds) {
+            val source = online.source(id)?.takeIf { it.pending && it.auto } ?: continue
+            val item = repository.items.get(id) ?: continue
+            repository.putSource(source.copy(nextAttemptAt = at(item)))
+        }
+    }
+
     companion object {
         fun newRequest(): String = java.util.UUID.randomUUID().toString()
 
         /** How long after saving a link before anything is requested for it. */
         const val GRACE = 30_000L
+        const val HOLD = 10 * 60_000L
+        private const val SETTLE = 5_000L
         private const val PARALLEL = 3
         private const val BATCH = 12
         private const val MAX_ATTEMPTS = 4

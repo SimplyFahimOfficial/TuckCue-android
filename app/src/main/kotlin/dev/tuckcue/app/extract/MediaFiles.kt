@@ -258,6 +258,8 @@ object MediaTemp {
 
     const val PART = ".part"
 
+    private val STAGED = Regex("(backup|snapshot)\\d*\\.(tcbk|bin)")
+
     /** The finished captures in [dir]. */
     fun finished(dir: File): List<File> = dir.listFiles().orEmpty().filterNot { it.name.endsWith(PART) }
 
@@ -279,6 +281,9 @@ object MediaTemp {
         // Where earlier builds recorded.
         File(context.noBackupFilesDir, "recording").deleteRecursively()
         tracks(context).deleteRecursively()
+        // A backup being staged or restored when the process died: encrypted, but a whole library that
+        // permanent deletion would otherwise never reach.
+        context.cacheDir.listFiles()?.filter { STAGED.matches(it.name) && it.lastModified() < now }?.forEach { it.delete() }
         captures(context).listFiles()?.filter { it.lastModified() < now - 3_600_000L }?.forEach { it.delete() }
     }
 }
