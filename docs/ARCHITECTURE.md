@@ -78,7 +78,7 @@ Example of a candidate before user confirmation
 - Only `SourceClient` and the provider transport open connections; CI fails if another file does.
 - Schema 5, auto-migrated from 4: `items.linkState`, `sources`, `ai_jobs`, `ai_results`, `usage`, `import_batches`, `import_entries`. Queues are these tables; WorkManager only wakes them.
 - Local analysis never creates a network request. AI jobs come only from approval or consented automatic analysis.
-- The response contract is version 2: title, short and detailed summaries, language, category, tags, unresolved points and a list of facts (key point, person, place, organization, date, deadline, amount, product, task, reminder, ingredient, step). Each fact quotes the sent text. A fact whose quote, name or number is not there is dropped; wrong types, formats or lengths reject the whole reply. A date the quoted words do not state is removed.
+- The response contract is version 2: title, short and detailed summaries, language, category, tags, unresolved points and a list of facts (key point, person, place, organization, date, deadline, amount, product, task, reminder, ingredient, step). Each fact quotes the sent text. A fact whose quote, name or number is not there is dropped; wrong types, formats or lengths reject the whole reply. A date or currency the quoted words do not state is removed, and a fact whose description states a number or currency its quote does not is shown as the quote.
 - Each provider call is one request. Retries go through the queue, so every retry is rechecked.
 - Backup format 4 adds retrieved pages and AI results and reads formats 1 to 3.
 
