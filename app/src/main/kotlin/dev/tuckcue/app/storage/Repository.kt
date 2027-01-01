@@ -25,6 +25,7 @@ class Repository(
     /** Replaceable so a test can act between a queue's read and its write. */
     val online: OnlineDao = db.online(),
 ) {
+    val knowledge = db.knowledge()
     val items = db.items()
     val reminders = db.reminders()
     val library = db.library()
@@ -41,7 +42,7 @@ class Repository(
         val wanted = wantedPrivacy[id] ?: return@withLock true
         db.withWriteTransaction {
             // A request approved under the old setting is not sent under the new one.
-            if (items.get(id)?.privacy != wanted) online.dropJob(id)
+            if (items.get(id)?.privacy != wanted) dropRequests(id)
             modify(id) { it.copy(privacy = wanted) } != null
         }
     }
@@ -51,6 +52,10 @@ class Repository(
         for (job in online.jobs()) {
             val item = items.get(job.itemId)
             if (item == null || effectivePrivacy(item) != job.privacy) online.dropJob(job.itemId)
+        }
+        for (job in knowledge.mediaJobs()) {
+            val item = items.get(job.itemId)
+            if (item == null || effectivePrivacy(item) != job.privacy) knowledge.dropMediaJob(job.itemId)
         }
     }
 
@@ -70,7 +75,7 @@ class Repository(
             val source = online.source(itemId) ?: return@withWriteTransaction null
             online.dropSource(itemId)
             // An approved request may hold the removed text.
-            online.dropJob(itemId)
+            dropRequests(itemId)
             items.get(itemId)?.let {
                 val updated = it.copy(linkState = null)
                 items.update(updated)
@@ -149,6 +154,7 @@ class Repository(
         }
         reminders.move(row.id, twin.id)
         library.moveAttachments(row.id, twin.id)
+        moveKnowledge(row, twin)
         // Downloaded content and AI results move across unless the kept item has its own.
         online.source(row.id)?.takeIf { moved ->
             val own = online.source(twin.id)
@@ -174,6 +180,27 @@ class Repository(
         derive(kept)
         reindex(kept)
         return kept
+    }
+
+    private suspend fun moveKnowledge(row: Item, twin: Item) {
+        knowledge.entry(row.id)?.takeIf { knowledge.entry(twin.id) == null }?.let { knowledge.put(it.copy(itemId = twin.id)) }
+        for (relation in knowledge.relationsOf(row.id)) {
+            val from = if (relation.fromId == row.id) twin.id else relation.fromId
+            val to = if (relation.toId == row.id) twin.id else relation.toId
+            if (from != to) knowledge.insert(relation.copy(id = 0, fromId = from, toId = to))
+        }
+        knowledge.moveCards(row.id, twin.id)
+        knowledge.movePlanEntries(row.id, twin.id)
+        // Added files keep their own rows; what was read from the dropped item's own file goes only if
+        // the kept item has nothing of the kind.
+        val own = knowledge.segments(twin.id).filter { it.attachmentId == 0L }.map { it.kind }.toSet()
+        knowledge.segments(row.id).filter { it.attachmentId != 0L || it.kind !in own || it.edited }
+            .forEach { knowledge.moveSegment(it.id, twin.id, it.attachmentId) }
+    }
+
+    private suspend fun dropRequests(itemId: Long) {
+        online.dropJob(itemId)
+        knowledge.dropMediaJob(itemId)
     }
 
     private class MergeRefused(reason: String) : Exception(reason)
@@ -292,7 +319,7 @@ class Repository(
             }
         }
         // Words approved for sending may no longer be what the item says.
-        online.dropJob(id)
+        dropRequests(id)
         // An automatic result came from the public page alone, so the owner's words do not affect it.
         // Any other may quote what was just changed, so it goes.
         val keepAi = old.body != edited.body && online.result(id)?.auto == true
@@ -397,7 +424,7 @@ class Repository(
     /** Recoverable deletion. Failed captures too: their notes, reminders and added files are real. */
     suspend fun trash(id: Long, now: Long) {
         db.withWriteTransaction {
-            online.dropJob(id)
+            dropRequests(id)
             modify(id) { it.copy(deletedAt = now) }
         }
     }
@@ -463,7 +490,8 @@ class Repository(
         val unused = db.withWriteTransaction {
             val row = library.attachment(attachmentId) ?: return@withWriteTransaction null
             library.deleteAttachment(attachmentId)
-            online.dropJob(row.itemId)
+            dropRequests(row.itemId)
+            knowledge.dropSegmentsOfFile(row.itemId, attachmentId)
             // A result may quote the removed file, so it goes with it.
             val hadResult = online.result(row.itemId)?.takeUnless { it.auto } != null
             if (hadResult) online.dropResult(row.itemId)
@@ -565,6 +593,9 @@ class Repository(
         }
     }
 
+    /** Rebuilds one item's search entry after something about it changed outside the item row. */
+    suspend fun refreshIndex(itemId: Long) = db.withWriteTransaction { items.get(itemId)?.let { reindex(it) } }
+
     suspend fun repairIndexIfDamaged() {
         if (items.indexDamage() > 0) rebuildIndex()
     }
@@ -574,7 +605,10 @@ class Repository(
         val page = online.source(item.id)?.let {
             listOf(it.title, it.description, it.siteName, it.author, it.article) + SourceText.recipe(it.recipe)
         }.orEmpty()
-        val text = listOf(item.title, item.body, item.sourceUrl.orEmpty(), item.extractedText, item.summary, item.tags, item.userTags) + added + page
+        val read = knowledge.segments(item.id).map { it.text }
+        val details = knowledge.entry(item.id)?.let { EntryFields.values(it.fields) + it.type.label }.orEmpty()
+        val text = listOf(item.title, item.body, item.sourceUrl.orEmpty(), item.extractedText, item.summary, item.tags, item.userTags) +
+            added + page + read + details
         items.index(item.id, LocalAnalyzer.normalize(text.joinToString("\n")))
     }
 }

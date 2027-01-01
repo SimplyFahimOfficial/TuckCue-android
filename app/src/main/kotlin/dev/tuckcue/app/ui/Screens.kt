@@ -80,6 +80,8 @@ private val tabs = listOf(
     Tab(Route.HOME, "Home", R.drawable.ic_home),
     Tab(Route.LIBRARY, "Library", R.drawable.ic_folder),
     Tab(Route.TASKS, "Tasks", R.drawable.ic_task),
+    Tab(Route.PLAN, "Plan", R.drawable.ic_checklist),
+    Tab(Route.ASSISTANT, "Ask", R.drawable.ic_search),
 )
 
 @Composable
@@ -287,6 +289,10 @@ private fun androidx.compose.foundation.layout.ColumnScope.Destination(
     Route.id(route, Route.ITEM)?.let { DetailScreen(viewModel, online, it, pickers); return }
     Route.id(route, Route.READER)?.let { ReaderScreen(viewModel, online, it); return }
     Route.id(route, Route.ANALYSE)?.let { AnalyseScreen(viewModel, online, it); return }
+    Route.id(route, Route.MEDIA)?.let { MediaScreen(viewModel, it); return }
+    Route.id(route, Route.PDF)?.let { PdfScreen(viewModel, it); return }
+    Route.id(route, Route.SEND_MEDIA)?.let { SendMediaScreen(viewModel, online, it); return }
+    if (route.startsWith(Route.TYPE)) return TypeScreen(viewModel, route.removePrefix(Route.TYPE))
     Route.id(route, Route.EDIT)?.let { EditorScreen(viewModel, it, pickers); return }
     Route.id(route, Route.FOLDER)?.let { FolderScreen(viewModel, it); return }
     Route.id(route, Route.COLLECTION)?.let { CollectionScreen(viewModel, it); return }
@@ -299,6 +305,10 @@ private fun androidx.compose.foundation.layout.ColumnScope.Destination(
         Route.DUPLICATES -> DuplicatesScreen(viewModel)
         Route.INTELLIGENCE -> IntelligenceScreen(viewModel, online)
         Route.IMPORT -> ImportScreen(viewModel, online, pickers)
+        Route.RECORD -> RecordScreen(viewModel)
+        Route.PLAN -> PlanScreen(viewModel)
+        Route.STUDY -> StudyScreen(viewModel)
+        Route.ASSISTANT -> AssistantScreen(viewModel)
         else -> HomeScreen(viewModel, pickers)
     }
 }

@@ -95,6 +95,7 @@ fun LibraryScreen(viewModel: MainViewModel) {
             }
         }
         if (query.isBlank()) {
+            item(key = "organize") { OrganizeSection(viewModel) }
             item(key = "folders") {
                 SectionHeader("Folders") { TextButton(onClick = { creating = "folder" }) { Text("New folder") } }
             }

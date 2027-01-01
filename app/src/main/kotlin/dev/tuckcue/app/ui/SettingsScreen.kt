@@ -136,6 +136,7 @@ fun SettingsScreen(viewModel: MainViewModel, pickers: Pickers, activity: Activit
             Text("Alerts need notification access. Some phones also restrict background apps.")
             BriefingSetting()
         }
+        item { ResurfacingSettings() }
         item {
             SectionHeader("Library care")
             TextButton(onClick = { viewModel.open(Route.IMPORT) }) { Text("Import links or bookmarks") }

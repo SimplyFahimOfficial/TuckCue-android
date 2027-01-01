@@ -205,6 +205,7 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
             item.attachment?.let { Preview(it, item.mime, item.kind, item.sizeBytes, item.title) }
             if (item.body.isNotEmpty()) NoteBody(item.body, if (trashed) null else { line -> viewModel.toggleCheck(item.id, line) })
             LinkSection(viewModel, online, item)
+            MediaSection(viewModel, item, state.attachments)
             val page by remember(item.id) { online.source(item.id) }.collectAsStateWithLifecycle(null)
             AiSection(viewModel, online, item, reader = page?.article?.isNotEmpty() == true || page?.recipe?.isNotEmpty() == true)
 
@@ -262,6 +263,8 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
                     if (item.kind != Kind.TASK) AssistChip(onClick = { viewModel.makeTask(item.id) }, label = { Text("Make a task") })
                 }
                 item.sourceUuid?.let { SourceLink(viewModel, it) }
+
+                KnowledgeSection(viewModel, item)
 
                 SectionHeader("Organize")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {

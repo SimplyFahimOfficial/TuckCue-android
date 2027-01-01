@@ -1,6 +1,8 @@
 package dev.tuckcue.app
 
 import dev.tuckcue.app.search.SearchQuery
+import dev.tuckcue.app.storage.EntryStatus
+import dev.tuckcue.app.storage.EntryType
 import dev.tuckcue.app.storage.Kind
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -62,5 +64,13 @@ class SearchQueryTest {
         val base = SearchQuery.parse("x")
         assertEquals("amount ≤ 92233720368547758.07 INR", base.copy(maxAmount = Long.MAX_VALUE).describe())
         assertEquals("amount ≥ -92233720368547758.08 INR", base.copy(minAmount = Long.MIN_VALUE).describe())
+    }
+
+    @Test
+    fun entryTypeAndStatusAreFilters() {
+        val query = SearchQuery.parse("entry:movie status:want dune")
+        assertEquals(EntryType.MOVIE to EntryStatus.WANT, query.entryType to query.status)
+        assertEquals(listOf("dune"), query.terms)
+        assertEquals(null, SearchQuery.parse("entry:nonsense").entryType)
     }
 }

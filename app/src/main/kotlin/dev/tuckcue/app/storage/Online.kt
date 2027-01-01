@@ -110,6 +110,8 @@ data class Usage(
     val requests: Int = 0,
     val inputTokens: Long = 0,
     val outputTokens: Long = 0,
+    /** Seconds of audio sent for transcription. */
+    @ColumnInfo(defaultValue = "0") val audioSeconds: Long = 0,
 )
 
 enum class BatchState { RUNNING, PAUSED, CANCELLED, DONE }

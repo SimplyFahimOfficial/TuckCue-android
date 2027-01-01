@@ -39,6 +39,24 @@ class ReadableExport(private val repository: Repository) {
                                 .filter { it.isNotEmpty() }.forEach { appendLine("$it\n") }
                         }
                         if (item.summary.isNotEmpty()) appendLine("\n## AI summary\n\n${item.summary}")
+                        repository.knowledge.entry(item.id)?.let { entry ->
+                            appendLine("\n## ${entry.type.label}${entry.status?.let { " (${it.name.lowercase()})" }.orEmpty()}\n")
+                            EntryFields.read(entry.fields).forEach { (key, value) -> appendLine("$key: $value") }
+                        }
+                        val read = repository.knowledge.segments(item.id)
+                        if (read.isNotEmpty()) {
+                            appendLine("\n## Transcript and located text\n")
+                            read.forEach { segment ->
+                                val at = segment.startMs?.let { "[${it / 60_000}:${"%02d".format(it / 1000 % 60)}] " }
+                                    ?: segment.page?.let { "[page $it] " }.orEmpty()
+                                appendLine(at + segment.text)
+                            }
+                        }
+                        val cards = repository.knowledge.cards(item.id)
+                        if (cards.isNotEmpty()) {
+                            appendLine("\n## Study cards\n")
+                            cards.forEach { appendLine("Q: ${it.front}\nA: ${it.back}\n") }
+                        }
                         reminders.forEach { appendLine("\nReminder: ${it.text} at ${Instant.ofEpochMilli(it.nextAt)} (${it.state.name.lowercase()})") }
                     }
                     zip.putNextEntry(ZipEntry("$base.md"))
@@ -73,6 +91,17 @@ class ReadableExport(private val repository: Repository) {
                         put("file", "$base.md")
                     }
                 }
+            }
+            val plans = repository.knowledge.planEntries()
+            if (plans.isNotEmpty()) {
+                zip.putNextEntry(ZipEntry("plans.md"))
+                zip.write(
+                    plans.joinToString("\n") { entry ->
+                        val day = entry.day?.let { LocalDate.ofEpochDay(it).toString() + " " }.orEmpty()
+                        "${entry.plan}: $day${entry.note}"
+                    }.toByteArray(),
+                )
+                zip.closeEntry()
             }
             zip.putNextEntry(ZipEntry("index.json"))
             zip.write(index.toString().toByteArray())

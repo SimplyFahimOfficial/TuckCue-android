@@ -11,6 +11,7 @@ import dev.tuckcue.app.policy.Budget
 import dev.tuckcue.app.policy.Consent
 import dev.tuckcue.app.policy.Dispatch
 import dev.tuckcue.app.policy.Policy
+import dev.tuckcue.app.policy.UsageMeter
 import dev.tuckcue.app.storage.AiJob
 import dev.tuckcue.app.storage.AiResult
 import dev.tuckcue.app.storage.CaptureStatus
@@ -52,6 +53,7 @@ class AiQueue(
     private val random: () -> Double = Random::nextDouble,
 ) {
     private val online = repository.online
+    private val meter = UsageMeter(repository, settings)
     private val running = Mutex()
 
     /** The text a request for this item would start from, redacted. Null if there is nothing to send. */
@@ -237,10 +239,7 @@ class AiQueue(
         val decision = Policy.decide(
             item.copy(privacy = privacy), provider.name, consent,
             online = open == Gate.OPEN, paused = settings.paused(provider) != null,
-            withinBudget = Budget.allows(
-                used.requests, used.inputTokens + used.outputTokens, estimate,
-                settings.requestBudget(provider), settings.tokenBudget(provider), job.auto,
-            ),
+            withinBudget = meter.fits(used, provider, estimate, job.auto),
             reviewedExcerpt = job.excerpt,
         )
         // Larger than a whole day's budget: waiting for tomorrow would never help.
@@ -272,7 +271,7 @@ class AiQueue(
                 (!job.auto || settings.consent == provider) && settings.mode == NetworkMode.CLOUD
             if (unchanged) {
                 online.put(sending)
-                reserve(day, provider, estimate)
+                meter.reserve(day, provider, estimate)
             }
             unchanged
         }
@@ -386,20 +385,11 @@ class AiQueue(
         return (base * (0.5 + random())).toLong()
     }
 
-    private suspend fun usage(provider: ProviderId): Usage {
-        val day = Budget.day(now())
-        return online.usage(day, provider.name) ?: Usage(day, provider.name)
-    }
+    private suspend fun usage(provider: ProviderId): Usage = meter.used(Budget.day(now()), provider)
 
     /** Content, instructions and the whole output allowance: a reply may use all of it. */
     private fun estimate(content: String) =
         Outgoing.tokens(content) + ChatCompletionsProvider.PROMPT_TOKENS + ChatCompletionsProvider.MAX_OUTPUT_TOKENS
-
-    /** Counts a request and its estimated tokens before it is sent. */
-    private suspend fun reserve(day: Long, provider: ProviderId, estimate: Long) = repository.db.withWriteTransaction {
-        val used = online.usage(day, provider.name) ?: Usage(day, provider.name)
-        online.put(used.copy(requests = used.requests + 1, inputTokens = used.inputTokens + estimate))
-    }
 
     /**
      * Replaces the reservation with what the provider reported. A call the provider refused before
@@ -407,8 +397,7 @@ class AiQueue(
      * reports nothing, such as a timeout or an unreadable reply, stays at the estimate; one that never
      * left is not counted at all.
      */
-    private suspend fun settle(day: Long, provider: ProviderId, estimate: Long, outcome: AiOutcome) = repository.db.withWriteTransaction {
-        val used = online.usage(day, provider.name) ?: Usage(day, provider.name)
+    private suspend fun settle(day: Long, provider: ProviderId, estimate: Long, outcome: AiOutcome) {
         val reported = when (outcome) {
             is AiOutcome.Success -> outcome.usage
             is AiOutcome.Rejected -> outcome.usage
@@ -418,13 +407,7 @@ class AiQueue(
             is AiOutcome.Closed, is AiOutcome.RateLimited, AiOutcome.AuthFailed, is AiOutcome.ModelUnavailable -> AiUsage(0, 0)
             else -> reported ?: AiUsage(estimate, 0)
         }
-        online.put(
-            used.copy(
-                requests = (used.requests - if (outcome is AiOutcome.Closed) 1 else 0).coerceAtLeast(0),
-                inputTokens = (used.inputTokens - estimate + spent.inputTokens).coerceAtLeast(0),
-                outputTokens = used.outputTokens + spent.outputTokens,
-            ),
-        )
+        meter.settle(day, provider, estimate, spent, sent = outcome !is AiOutcome.Closed)
     }
 
     /**
@@ -442,11 +425,7 @@ class AiQueue(
         val estimate = estimate(SYNTHETIC)
         val day = Budget.day(time)
         val allowed = repository.db.withWriteTransaction {
-            val used = usage(provider)
-            Budget.allows(
-                used.requests, used.inputTokens + used.outputTokens, estimate,
-                settings.requestBudget(provider), settings.tokenBudget(provider), automatic = false,
-            ).also { if (it) reserve(day, provider, estimate) }
+            meter.fits(usage(provider), provider, estimate, automatic = false).also { if (it) meter.reserve(day, provider, estimate) }
         }
         if (!allowed) return "$BUDGET_NOTE. Raise the daily budget or try tomorrow."
         val outcome = try {

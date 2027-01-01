@@ -159,12 +159,26 @@ object Route {
     const val READER = "reader/"
     const val ANALYSE = "analyse/"
 
+    // M7: media. M8: knowledge and plans. M9: assistant.
+    const val MEDIA = "media/"
+    const val PDF = "pdf/"
+    const val SEND_MEDIA = "sendMedia/"
+    const val RECORD = "record"
+    const val PLAN = "plan"
+    const val STUDY = "study"
+    const val TYPE = "type/"
+    const val ASSISTANT = "assistant"
+
     fun item(id: Long) = "$ITEM$id"
     fun edit(id: Long) = "$EDIT$id"
     fun folder(id: Long) = "$FOLDER$id"
     fun collection(id: Long) = "$COLLECTION$id"
     fun reader(id: Long) = "$READER$id"
     fun analyse(id: Long) = "$ANALYSE$id"
+    fun media(id: Long) = "$MEDIA$id"
+    fun pdf(id: Long) = "$PDF$id"
+    fun sendMedia(id: Long) = "$SEND_MEDIA$id"
+    fun type(name: String) = "$TYPE$name"
 
     fun id(route: String, prefix: String): Long? = if (route.startsWith(prefix)) route.removePrefix(prefix).toLongOrNull() else null
 }
@@ -292,6 +306,7 @@ class MainViewModel @JvmOverloads constructor(
 
     fun open(route: String) {
         if (stack.value.last() != route) saved[STACK] = ArrayList(stack.value + route)
+        Route.id(route, Route.ITEM)?.let { id -> run { app.repository.items.opened(id, System.currentTimeMillis()) } }
     }
 
     fun tab(route: String) {
@@ -303,7 +318,9 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     private fun closeItem(id: Long) {
-        val gone = setOf(Route.item(id), Route.edit(id), Route.reader(id), Route.analyse(id))
+        val gone = setOf(
+            Route.item(id), Route.edit(id), Route.reader(id), Route.analyse(id), Route.media(id), Route.pdf(id), Route.sendMedia(id),
+        )
         val left = stack.value.filterNot { it in gone }
         if (left.size != stack.value.size) saved[STACK] = ArrayList(left.ifEmpty { listOf(Route.HOME) })
     }

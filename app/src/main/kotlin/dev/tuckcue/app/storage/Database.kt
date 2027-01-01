@@ -87,6 +87,8 @@ data class Item(
     val sourceUuid: String? = null,
     /** Links only: what was retrieved of the page, kept here so lists can show it. */
     override val linkState: LinkState? = null,
+    /** When the owner last opened it, for resurfacing what was forgotten. */
+    val lastOpenedAt: Long? = null,
 ) : Listed
 
 object Tags {
@@ -398,6 +400,9 @@ interface ItemDao {
     )
     fun observeInCollection(collectionId: Long, limit: Int): Flow<List<ListEntry>>
 
+    @Query("UPDATE items SET lastOpenedAt = :at WHERE id = :id")
+    suspend fun opened(id: Long, at: Long)
+
     @Query("UPDATE items SET sourceUuid = :to WHERE sourceUuid = :from")
     suspend fun repointSource(from: String, to: String)
 
@@ -607,14 +612,17 @@ interface LibraryDao {
         Item::class, Fact::class, Reminder::class, SearchDoc::class,
         Folder::class, ItemCollection::class, Membership::class, Attachment::class, EditDraft::class,
         Source::class, AiJob::class, AiResult::class, Usage::class, ImportBatch::class, ImportEntry::class,
+        Entry::class, Relation::class, SavedSearch::class, StudyCard::class, PlanEntry::class, ContentSegment::class,
+        MediaJob::class, ChatTurn::class, Resurfaced::class,
     ],
-    version = 6,
+    version = 7,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
         AutoMigration(from = 2, to = 3),
         AutoMigration(from = 3, to = 4, spec = ReadAttachments::class),
         AutoMigration(from = 4, to = 5),
         AutoMigration(from = 5, to = 6, spec = RequestIds::class),
+        AutoMigration(from = 6, to = 7),
     ],
 )
 abstract class TuckCueDatabase : RoomDatabase() {
@@ -622,6 +630,7 @@ abstract class TuckCueDatabase : RoomDatabase() {
     abstract fun reminders(): ReminderDao
     abstract fun library(): LibraryDao
     abstract fun online(): OnlineDao
+    abstract fun knowledge(): KnowledgeDao
 }
 
 /** Gives requests queued by version 5 an identity of their own. */

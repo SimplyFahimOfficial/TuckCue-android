@@ -41,13 +41,28 @@ private data class LibraryRecord(
     val memberships: List<Pair<String, String>>,
 )
 
+/** One row of what the owner built on top of items. Exactly one field is set. */
+@Serializable
+private data class KnowledgeRecord(
+    val entry: Entry? = null,
+    val relation: Relation? = null,
+    val search: SavedSearch? = null,
+    val card: StudyCard? = null,
+    val plan: PlanEntry? = null,
+    val segment: ContentSegment? = null,
+    val turn: ChatTurn? = null,
+    /** Item id, when it was shown and whether it was dismissed. */
+    val resurfaced: Triple<Long, Long, Boolean>? = null,
+)
+
 /** What an export could not include, so it is never reported as complete when it is not. */
 data class ExportReport(val unreadableFiles: Int, val addedSinceStart: Int)
 
 /**
  * Portable archive: header, then a Tink streaming-AEAD ciphertext of a ZIP holding the version, one
- * entry per item followed by its file, retrieved pages, AI results and the reminders. Items are
- * streamed one at a time, so the archive size is not bounded by memory. Provider keys, queued
+ * entry per item followed by its file, retrieved pages, AI results, what the owner built on top
+ * (details, links, saved searches, cards, plans, transcripts and assistant history) and the reminders.
+ * Items are streamed one at a time, so the archive size is not bounded by memory. Provider keys, queued
  * requests, imports and preview pictures are never included. The key comes from the passphrase (PBKDF2-HMAC-SHA256),
  * never from the phone's Keystore. The header is authenticated.
  */
@@ -122,6 +137,10 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
                         val result = records.record().ifEmpty { null } ?: break
                         zip.entry("$RESULT${number++}", result, "An AI result is too large to back up. Remove it.")
                     }
+                    while (true) {
+                        val row = records.record().ifEmpty { null } ?: break
+                        zip.entry("$KNOWLEDGE${number++}", row, "A transcript or detail is too large to back up. Shorten it.")
+                    }
                     zip.entry(
                         REMINDERS,
                         records.record(),
@@ -173,9 +192,77 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
             out.record(Json.encodeToString(AiResult.serializer(), result))
         }
         out.record("")
+        snapshotKnowledge(out, ids)
         val reminders = repository.reminders.all().filter { it.itemId in included }
         out.record(Json.encodeToString(ListSerializer(Reminder.serializer()), reminders))
         count to (ids.lastOrNull() ?: 0L)
+    }
+
+    private suspend fun snapshotKnowledge(out: DataOutputStream, ids: List<Long>) {
+        val knowledge = repository.knowledge
+        val included = ids.toSet()
+        fun write(record: KnowledgeRecord) = out.record(Json.encodeToString(KnowledgeRecord.serializer(), record))
+        for (id in ids) {
+            knowledge.entry(id)?.let { write(KnowledgeRecord(entry = it)) }
+            knowledge.cards(id).forEach { write(KnowledgeRecord(card = it)) }
+            knowledge.segments(id).forEach { write(KnowledgeRecord(segment = it)) }
+        }
+        knowledge.relations().filter { it.fromId in included && it.toId in included }.forEach { write(KnowledgeRecord(relation = it)) }
+        knowledge.savedSearches().forEach { write(KnowledgeRecord(search = it)) }
+        knowledge.planEntries().filter { it.itemId == null || it.itemId in included }.forEach { write(KnowledgeRecord(plan = it)) }
+        knowledge.turns().forEach { write(KnowledgeRecord(turn = it)) }
+        knowledge.resurfaced().filter { it.itemId in included }
+            .forEach { write(KnowledgeRecord(resurfaced = Triple(it.itemId, it.shownAt, it.dismissed))) }
+        out.record("")
+    }
+
+    /**
+     * [added] maps backup ids to items created by this restore; [all] also covers items that were already
+     * here. Details, cards and transcripts go only onto new items, so the phone's own copy is never changed.
+     */
+    private suspend fun restoreKnowledge(
+        records: List<KnowledgeRecord>,
+        added: Map<Long, Long>,
+        all: Map<Long, Long>,
+        files: Map<Long, Long>,
+    ) {
+        val knowledge = repository.knowledge
+        val searches = knowledge.savedSearches().map { it.uuid }.toHashSet()
+        val cards = HashSet<String>()
+        all.values.forEach { id -> knowledge.cards(id).forEach { cards += it.uuid } }
+        val plans = knowledge.planEntries().map { it.uuid }.toHashSet()
+        val turns = knowledge.turns().map { it.createdAt to it.question }.toHashSet()
+        val touched = HashSet<Long>()
+        for (record in records) {
+            record.entry?.let { entry ->
+                added[entry.itemId]?.let {
+                    knowledge.put(entry.copy(itemId = it))
+                    touched += it
+                }
+            }
+            record.segment?.let { segment ->
+                added[segment.itemId]?.let { item ->
+                    // A transcript of a file that did not come along has nothing to point at.
+                    val file = if (segment.attachmentId == 0L) 0L else files[segment.attachmentId] ?: return@let
+                    knowledge.insert(segment.copy(id = 0, itemId = item, attachmentId = file))
+                    touched += item
+                }
+            }
+            record.card?.let { card -> all[card.itemId]?.let { if (cards.add(card.uuid)) knowledge.insert(card.copy(id = 0, itemId = it)) } }
+            record.relation?.let { relation ->
+                val from = all[relation.fromId]
+                val to = all[relation.toId]
+                if (from != null && to != null) knowledge.insert(relation.copy(id = 0, fromId = from, toId = to))
+            }
+            record.search?.let { if (searches.add(it.uuid)) knowledge.insert(it.copy(id = 0)) }
+            record.plan?.let { plan ->
+                val item = plan.itemId?.let { all[it] }
+                if ((plan.itemId == null || item != null) && plans.add(plan.uuid)) knowledge.insert(plan.copy(id = 0, itemId = item))
+            }
+            record.turn?.let { if (turns.add(it.createdAt to it.question)) knowledge.insert(it.copy(id = 0)) }
+            record.resurfaced?.let { (id, at, dismissed) -> added[id]?.let { knowledge.put(Resurfaced(it, at, dismissed)) } }
+        }
+        touched.forEach { repository.refreshIndex(it) }
     }
 
     private fun DataOutputStream.record(json: String) {
@@ -265,6 +352,9 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
         var present = 0
         val conflicts = mutableListOf<String>()
         val ids = mutableMapOf<Long, Long>()
+        /** Every backup item this phone now has, whether it was added or already here. */
+        val all = mutableMapOf<Long, Long>()
+        val fileIds = mutableMapOf<Long, Long>()
         /** The new row the added files that follow belong to; null if their item was already here. */
         var owner: Long? = null
         /** Contents of the files already on this phone's copy of that item, by digest. */
@@ -277,6 +367,7 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
                 owner?.let { itemId ->
                     val stored = stage(zip, file.sha256, staged)
                     repository.attach(itemId, stored, file.name, file.mime)?.let { row ->
+                        fileIds[file.id] = row.id
                         // Version 2 had no status: text that is present was read.
                         val read = file.extractedText ?: return@let
                         val status = file.status.takeUnless { it == AnalysisStatus.PENDING } ?: AnalysisStatus.LOCAL_COMPLETE
@@ -295,6 +386,7 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
             kept = existing?.let { found -> found.title to repository.library.attachments(found.id).map { it.sha256 }.toSet() }
             if (existing != null) {
                 owner = null
+                all[item.id] = existing.id
                 if (existing.title != item.title || existing.body != item.body) conflicts += existing.title
                 if (existing.deletedAt != null && item.deletedAt == null) {
                     // Restoring is how the owner gets a deleted item back.
@@ -320,6 +412,7 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
                 )
                 owner = repository.insert(row).id
                 ids[item.id] = owner
+                all[item.id] = owner
                 library.memberships.filter { it.first == item.uuid }.forEach { (_, uuid) ->
                     collectionIds[uuid]?.let { repository.library.join(it, ids.getValue(item.id)) }
                 }
@@ -343,6 +436,12 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
             ids[result.itemId]?.let { repository.online.put(result.copy(itemId = it)) }
             entry = zip.nextEntry
         }
+        val knowledge = mutableListOf<KnowledgeRecord>()
+        while (entry != null && entry.name.startsWith(KNOWLEDGE)) {
+            knowledge += zip.decode(KnowledgeRecord.serializer())
+            entry = zip.nextEntry
+        }
+        restoreKnowledge(knowledge, ids, all, fileIds)
         if (entry?.name != REMINDERS) throw BackupException("Backup is incomplete.")
         val now = System.currentTimeMillis()
         val zone = ZoneId.systemDefault()
@@ -428,8 +527,10 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
     companion object {
         const val MIN_PASSPHRASE = 10
         // 3 added the owner's corrections, and tags, favourites and repeating tasks on items. 4 added
-        // retrieved pages and AI results.
-        private const val VERSION = 4
+        // retrieved pages and AI results. 5 added structured details, links, saved searches, study
+        // cards, plans, transcripts and assistant history.
+        private const val VERSION = 5
+        private const val KNOWLEDGE = "knowledge/"
         private const val SOURCE = "source/"
         private const val RESULT = "ai/"
         private const val LIBRARY = "library.json"

@@ -71,6 +71,11 @@ class OnlineSettings(private val prefs: SharedPreferences) {
 
     fun tokenBudget(of: ProviderId): Int = prefs.getInt("tokens.${of.name}", of.defaultTokens)
 
+    /** Minutes of audio a day that may be sent for transcription. */
+    var audioMinutes: Int
+        get() = prefs.getInt("audioMinutes", 30)
+        set(value) = edit { putInt("audioMinutes", value.coerceIn(0, 480)) }
+
     fun setBudget(of: ProviderId, requests: Int, tokens: Int) = edit {
         putInt("requests.${of.name}", requests.coerceIn(0, 10_000))
         putInt("tokens.${of.name}", tokens.coerceIn(0, 10_000_000))

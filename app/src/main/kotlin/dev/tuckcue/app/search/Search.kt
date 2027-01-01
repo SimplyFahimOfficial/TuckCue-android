@@ -3,6 +3,8 @@ package dev.tuckcue.app.search
 import androidx.room3.RoomRawQuery
 import androidx.room3.useReaderConnection
 import dev.tuckcue.app.extract.LocalAnalyzer
+import dev.tuckcue.app.storage.EntryStatus
+import dev.tuckcue.app.storage.EntryType
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.TuckCueDatabase
@@ -14,8 +16,8 @@ import java.time.format.DateTimeParseException
 /**
  * Parsed search box input. Filters: `type:url`, `amount<1000`, `amount>500`, `date:2027-01-01`,
  * `before:2027-01-31`, `after:2027-01-01` (dates written in the item), `savedafter:`, `savedbefore:`,
- * `tag:home`, `is:favorite`, `is:archived`, `sort:newest|oldest|title`. Everything else is a
- * prefix-matched word.
+ * `tag:home`, `is:favorite`, `is:archived`, `entry:movie`, `status:want`, `sort:newest|oldest|title`.
+ * Everything else is a prefix-matched word.
  */
 data class SearchQuery(
     val terms: List<String>,
@@ -32,6 +34,9 @@ data class SearchQuery(
     val favorite: Boolean = false,
     /** Archived items are left out unless asked for. */
     val archived: Boolean = false,
+    /** What the owner says the item is, and how far they are with it. */
+    val entryType: EntryType? = null,
+    val status: EntryStatus? = null,
     val sort: Sort = Sort.RELEVANCE,
     /** The terms and their spelling corrections actually searched, for highlighting. */
     val matched: List<String> = terms,
@@ -53,6 +58,8 @@ data class SearchQuery(
         tags.takeIf { it.isNotEmpty() }?.joinToString(" ") { "#$it" },
         "favourites".takeIf { favorite },
         "archived".takeIf { archived },
+        entryType?.label?.lowercase(),
+        status?.let { "status ${it.name.lowercase()}" },
         sort.takeIf { it != Sort.RELEVANCE }?.let { "${it.name.lowercase()} first" },
     ).joinToString(" · ")
 
@@ -76,6 +83,8 @@ data class SearchQuery(
         }
         kind?.let { where += "items.kind = ?"; args += it.name }
         if (favorite) where += "items.favorite = 1"
+        entryType?.let { where += "items.id IN (SELECT itemId FROM entries WHERE type = ?)"; args += it.name }
+        status?.let { where += "items.id IN (SELECT itemId FROM entries WHERE status = ?)"; args += it.name }
         tags.forEach {
             // The wildcard characters are literal in a tag.
             where += "items.userTags LIKE ? ESCAPE '!'"
@@ -131,7 +140,7 @@ data class SearchQuery(
             var query = SearchQuery(emptyList())
             val terms = mutableListOf<String>()
             for (token in LocalAnalyzer.normalize(input).split(Regex("\\s+")).filter { it.isNotBlank() }) {
-                val filter = Regex("(?i)^(type:|amount<|amount>|date:|before:|after:|savedafter:|savedbefore:|tag:|is:|sort:)(.+)$")
+                val filter = Regex("(?i)^(type:|amount<|amount>|date:|before:|after:|savedafter:|savedbefore:|tag:|is:|entry:|status:|sort:)(.+)$")
                     .find(token)
                 val (name, value) = filter?.destructured ?: run {
                     // Split the way unicode61 does, so "e-mail" or "youtu.be" become separate prefixes.
@@ -156,6 +165,8 @@ data class SearchQuery(
                         "archived" -> query.copy(archived = true)
                         else -> null
                     }
+                    "entry:" -> EntryType.entries.find { it.name.equals(value, true) }?.let { query.copy(entryType = it) }
+                    "status:" -> EntryStatus.entries.find { it.name.equals(value, true) }?.let { query.copy(status = it) }
                     "sort:" -> Sort.entries.find { it.name.equals(value, true) }?.let { query.copy(sort = it) }
                     else -> day()?.let { query.copy(fromDay = it) }
                 }
