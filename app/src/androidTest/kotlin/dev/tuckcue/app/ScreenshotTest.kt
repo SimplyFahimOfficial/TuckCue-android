@@ -4,6 +4,21 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import dev.tuckcue.app.storage.StudyCard
+import dev.tuckcue.app.storage.SegmentKind
+import dev.tuckcue.app.storage.SavedSearch
+import dev.tuckcue.app.storage.RelationKind
+import dev.tuckcue.app.storage.Relation
+import dev.tuckcue.app.storage.PlanEntry
+import dev.tuckcue.app.storage.EntryType
+import dev.tuckcue.app.storage.EntryStatus
+import dev.tuckcue.app.storage.EntryFields
+import dev.tuckcue.app.storage.Entry
+import dev.tuckcue.app.storage.ContentSegment
+import dev.tuckcue.app.storage.ChatTurn
+import dev.tuckcue.app.storage.CaptureStatus
+import dev.tuckcue.app.storage.AnalysisStatus
+import android.graphics.pdf.PdfDocument
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
@@ -71,7 +86,7 @@ class ScreenshotTest {
             repository.insert(
                 Item(
                     kind = kind, title = title, titleEdited = true, body = body, dueDay = due, sourceUrl = url,
-                    createdAt = now, analysisStatus = dev.tuckcue.app.storage.AnalysisStatus.LOCAL_COMPLETE, analyzedRevision = 1,
+                    createdAt = now, analysisStatus = AnalysisStatus.LOCAL_COMPLETE, analyzedRevision = 1,
                 ),
             )
         val study = repository.library.insert(Folder(name = "Study"))
@@ -107,6 +122,8 @@ class ScreenshotTest {
     /** A retrieved recipe link, an AI result and an import, all written directly: nothing is sent or fetched. */
     private suspend fun seedOnline() {
         val repository = app.repository
+        val now = System.currentTimeMillis()
+        val today = LocalDate.now().toEpochDay()
         // Cloud mode so the screens show their controls. There is no key, so nothing can leave.
         app.online.settings.mode = NetworkMode.CLOUD
         app.online.settings.provider = ProviderId.GROQ
@@ -145,7 +162,7 @@ class ScreenshotTest {
         val meeting = repository.insert(
             Item(
                 kind = Kind.TEXT, title = "Workshop notice", body = "Workshop on 5 January 2027. Bring a laptop. Fee ₹200.",
-                privacy = Privacy.PREVIEW, createdAt = System.currentTimeMillis(), analysisStatus = dev.tuckcue.app.storage.AnalysisStatus.LOCAL_COMPLETE,
+                privacy = Privacy.PREVIEW, createdAt = System.currentTimeMillis(), analysisStatus = AnalysisStatus.LOCAL_COMPLETE,
                 analyzedRevision = 1,
             ),
         )
@@ -162,6 +179,29 @@ class ScreenshotTest {
                 dropped = 0, json = Json.encodeToString(AiExtraction.serializer(), summary), createdAt = System.currentTimeMillis(),
             ),
         )
+        val knowledge = repository.knowledge
+        val recording = repository.media(wav(12), Kind.AUDIO, "audio/wav", "Lecture recording")
+        knowledge.insert(ContentSegment(itemId = recording.id, kind = SegmentKind.TRANSCRIPT, startMs = 0, endMs = 5_000, text = "Today we cover acids and bases.", source = "GroqCloud", createdAt = 1))
+        knowledge.insert(ContentSegment(itemId = recording.id, kind = SegmentKind.TRANSCRIPT, startMs = 5_000, endMs = 12_000, text = "Revise chapter four before Friday.", source = "GroqCloud", uncertain = true, createdAt = 1))
+        repository.media(document(), Kind.PDF, "application/pdf", "Course handout")
+        val film = repository.insert(Item(kind = Kind.NOTE, title = "The Synthetic Voyage", body = "Recommended by a friend.", createdAt = now))
+        knowledge.put(Entry(film.id, EntryType.MOVIE, EntryStatus.WANT, EntryFields.write(mapOf("creator" to "A. Director", "year" to "2026")), "Typed by you", now))
+        knowledge.insert(Relation(fromId = film.id, toId = link.id, kind = RelationKind.RELATED, createdAt = now))
+        knowledge.insert(StudyCard(itemId = recording.id, front = "What turns litmus red?", back = "An acid.", dueDay = today, createdAt = now))
+        knowledge.insert(PlanEntry(plan = "Meals", itemId = link.id, day = today, note = "Dinner"))
+        knowledge.insert(PlanEntry(plan = "Meals", day = today + 1, note = "Use leftover rice", done = true))
+        knowledge.insert(SavedSearch(name = "Films to watch", query = "entry:movie status:want"))
+        knowledge.insert(ChatTurn(question = "what tasks are due today?", answer = "1 task is due today: Submit registration form.", sources = repository.items.all().first { it.title == "Submit registration form" }.uuid, origin = "On this phone", createdAt = now))
+        repository.insert(
+            Item(
+                kind = Kind.FILE, title = "Scan that did not copy", createdAt = now, captureStatus = CaptureStatus.FAILED,
+                analysisStatus = AnalysisStatus.UNSUPPORTED, analysisNote = "Not enough free storage. Free some space and share it again.",
+            ),
+        )
+        val broken = repository.insert(
+            Item(kind = Kind.URL, title = "Unreachable page", body = "https://example.com/missing", sourceUrl = "https://example.com/missing", createdAt = now),
+        )
+        repository.putSource(Source(broken.id, LinkState.FAILED, "The page no longer exists (404).", "https://example.com/missing"))
         app.online.imports.start(
             "bookmarks.html", app.online.imports.preview("https://example.org/a\nhttps://example.org/b\n$url").candidates,
         )
@@ -172,7 +212,38 @@ class ScreenshotTest {
         app.repository.items.all().first { it.sourceUrl == "https://example.com/lemon-rice" }.id
     }
 
+    private fun titled(title: String): Long = runBlocking { app.repository.items.all().first { it.title == title }.id }
+
+    /** Two pages of synthetic text. */
+    private fun document(): ByteArray {
+        val pdf = PdfDocument()
+        listOf("Handout page one: acids and bases.", "Handout page two: salts and indicators.").forEachIndexed { index, line ->
+            val page = pdf.startPage(PdfDocument.PageInfo.Builder(595, 842, index + 1).create())
+            page.canvas.drawText(line, 50f, 100f, Paint().apply { textSize = 24f })
+            pdf.finishPage(page)
+        }
+        return ByteArrayOutputStream().also { pdf.writeTo(it); pdf.close() }.toByteArray()
+    }
+
+    /** What a new owner sees, and what Offline mode says on a link. */
+    private fun captureEmpty(night: String) {
+        runBlocking {
+            app.ready.await()
+            app.repository.items.all().forEach { app.repository.delete(it.id) }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            for (route in TABS) {
+                scenario.onActivity { androidx.lifecycle.ViewModelProvider(it)[MainViewModel::class.java].tab(route) }
+                capture("empty-$route-$night")
+            }
+        }
+    }
+
     private fun workshop(): Long = runBlocking { app.repository.items.all().first { it.title == "Workshop notice" }.id }
+
+    private companion object {
+        val TABS = listOf(Route.HOME, Route.LIBRARY, Route.TASKS, Route.PLAN, Route.ASSISTANT)
+    }
 
     private fun capture(name: String) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -185,6 +256,11 @@ class ScreenshotTest {
 
     @Test
     fun captureTheMainScreens() {
+        for ((mode, name) in listOf("no" to "light", "yes" to "dark")) {
+            shell("cmd uimode night $mode")
+            Thread.sleep(2_000)
+            captureEmpty(name)
+        }
         val (note, bill) = seed()
         val shot = runBlocking { app.repository.items.all().single { it.kind == Kind.IMAGE }.id }
         val screens = listOf(
@@ -193,6 +269,11 @@ class ScreenshotTest {
             "image" to Route.item(shot), "editor" to Route.edit(note), "settings" to Route.SETTINGS,
             "link" to Route.item(recipeLink()), "reader" to Route.reader(recipeLink()), "analyse" to Route.analyse(recipeLink()),
             "intelligence" to Route.INTELLIGENCE, "import" to Route.IMPORT, "summary" to Route.item(workshop()),
+            "audio" to Route.media(titled("Lecture recording")), "pdf" to Route.pdf(titled("Course handout")),
+            "send" to Route.sendMedia(titled("Lecture recording")), "record" to Route.RECORD, "plan" to Route.PLAN,
+            "study" to Route.STUDY, "films" to Route.type("MOVIE"), "film" to Route.item(titled("The Synthetic Voyage")),
+            "ask" to Route.ASSISTANT, "failed" to Route.item(titled("Scan that did not copy")),
+            "unreachable" to Route.item(titled("Unreachable page")),
         )
         try {
             for (night in listOf("no" to "light", "yes" to "dark")) {
@@ -210,7 +291,7 @@ class ScreenshotTest {
                                 else -> TasksTab.LIST
                             }
                             if (route != Route.HOME) {
-                                if (route == Route.LIBRARY || route == Route.TASKS) model.tab(route) else model.open(route)
+                                if (route in TABS) model.tab(route) else model.open(route)
                             }
                         }
                         capture("$name-${night.second}")
@@ -227,7 +308,17 @@ class ScreenshotTest {
                 }
                 capture("summary-dark-large-text")
             }
+            runBlocking { app.online.setMode(NetworkMode.OFFLINE) }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { androidx.lifecycle.ViewModelProvider(it)[MainViewModel::class.java].open(Route.item(recipeLink())) }
+                capture("offline-link-dark-large-text")
+            }
+            // Landscape, for the wide layout.
+            shell("settings put system font_scale 1.0")
+            InstrumentationRegistry.getInstrumentation().uiAutomation.setRotation(android.app.UiAutomation.ROTATION_FREEZE_90)
+            ActivityScenario.launch(MainActivity::class.java).use { capture("home-dark-landscape") }
         } finally {
+            InstrumentationRegistry.getInstrumentation().uiAutomation.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE)
             runBlocking { app.online.setMode(NetworkMode.OFFLINE) }
             shell("settings put system font_scale 1.0")
             shell("cmd uimode night no")
