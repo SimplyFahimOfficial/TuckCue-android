@@ -44,7 +44,7 @@ class LibraryActionsTest {
 
     private suspend fun get(item: Item) = app.repository.items.get(item.id)!!
 
-    private fun removing(vararg items: Item, block: suspend () -> Unit): Unit = runBlocking {
+    private suspend fun removing(vararg items: Item, block: suspend () -> Unit) {
         try {
             block()
         } finally {
@@ -53,7 +53,7 @@ class LibraryActionsTest {
     }
 
     @Test
-    fun undoingArchiveAndFavouriteLeavesAlreadyChangedItemsAlone() = runBlocking {
+    fun undoingArchiveAndFavouriteLeavesAlreadyChangedItemsAlone(): Unit = runBlocking {
         app.ready.await()
         val plain = note("Synthetic plain")
         val done = note("Synthetic done") { copy(archivedAt = 5, favorite = true) }
@@ -73,7 +73,7 @@ class LibraryActionsTest {
     }
 
     @Test
-    fun undoingTrashRestoresOnlyWhatThisMoved() = runBlocking {
+    fun undoingTrashRestoresOnlyWhatThisMoved(): Unit = runBlocking {
         app.ready.await()
         val kept = note("Synthetic kept")
         val gone = note("Synthetic gone") { copy(deletedAt = 7) }
@@ -89,7 +89,7 @@ class LibraryActionsTest {
     }
 
     @Test
-    fun removingFromACollectionCanBeUndone() = runBlocking {
+    fun removingFromACollectionCanBeUndone(): Unit = runBlocking {
         app.ready.await()
         val item = note("Synthetic member")
         val collection = app.repository.library.insert(ItemCollection(name = "Synthetic"))

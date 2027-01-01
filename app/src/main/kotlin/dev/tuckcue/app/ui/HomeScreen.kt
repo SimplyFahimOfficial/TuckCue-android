@@ -24,7 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import dev.tuckcue.app.tasks.BriefingCounts
 
 @Composable
-fun HomeScreen(viewModel: MainViewModel) {
+fun HomeScreen(viewModel: MainViewModel, online: OnlineViewModel) {
     val draft = viewModel.draft
     val saving by viewModel.savingRevision.collectAsStateWithLifecycle()
     val canSave = draft.text.isNotBlank() && saving != draft.revision
@@ -108,7 +108,8 @@ fun HomeScreen(viewModel: MainViewModel) {
             item(key = "reading") { SectionHeader("Continue reading") }
             items(reading, key = { "read${it.first.pdf}${it.first.itemId}.${it.first.attachmentId}" }) { (place, title) ->
                 Panel(onClick = {
-                    if (place.pdf) media.shown = place.attachmentId
+                    // Not a quote being looked up, which would move away from the place and not keep it.
+                    if (place.pdf) media.shown = place.attachmentId else online.highlight = null
                     viewModel.open(if (place.pdf) Route.pdf(place.itemId) else Route.reader(place.itemId))
                 }) {
                     Column(Modifier.padding(Space.m)) {

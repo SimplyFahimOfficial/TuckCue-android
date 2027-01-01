@@ -346,7 +346,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.Destination(
         Route.PLAN -> PlanScreen(viewModel)
         Route.STUDY -> StudyScreen(viewModel)
         Route.ASSISTANT -> AssistantScreen(viewModel)
-        else -> HomeScreen(viewModel)
+        else -> HomeScreen(viewModel, online)
     }
 }
 

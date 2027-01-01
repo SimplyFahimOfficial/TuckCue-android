@@ -165,7 +165,9 @@ class AppShellTest {
     fun theReviewInboxShowsTheQuoteAndTakesAChangedDateBeforeAccepting(): Unit = runBlocking {
         app.ready.await()
         val marker = "review${UUID.randomUUID().toString().take(6)}"
-        val item = app.repository.insert(Item(kind = Kind.NOTE, title = marker, body = "Pay $marker fee tomorrow", createdAt = 1))
+        val item = app.repository.insert(
+            Item(kind = Kind.NOTE, title = marker, body = "Pay $marker fee tomorrow", createdAt = System.currentTimeMillis()),
+        )
         try {
             app.repository.refreshFacts(item.id)
             compose.runOnUiThread {
