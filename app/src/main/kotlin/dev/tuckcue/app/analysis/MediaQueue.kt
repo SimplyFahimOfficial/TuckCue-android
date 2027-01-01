@@ -211,6 +211,8 @@ class MediaQueue(
             return giveUp(job, e.message.orEmpty())
         }
         if (content.hash != approvedHash(job, selection)) {
+            // Part of a recording is already transcribed, so the rest does not vanish without a word.
+            if (selection.ends.isNotEmpty()) return giveUp(job, "This part differs from what you approved, so it was not sent.")
             drop(job)
             return null
         }
