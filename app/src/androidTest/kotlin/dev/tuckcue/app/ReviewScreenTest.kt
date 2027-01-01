@@ -1,6 +1,13 @@
 package dev.tuckcue.app
 
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsEnabled
+import dev.tuckcue.app.analysis.Part
+import dev.tuckcue.app.analysis.ProviderId
+import dev.tuckcue.app.analysis.Selection
+import dev.tuckcue.app.network.NetworkMode
+import dev.tuckcue.app.ui.MediaViewModel
+import org.junit.Assume.assumeFalse
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.hasSetTextAction
@@ -62,6 +69,36 @@ class ReviewScreenTest {
             compose.onAllNodesWithText("private-link", substring = true).fetchSemanticsNodes().let { check(it.isEmpty()) }
             compose.onNodeWithText("I have read every line and want to send this excerpt").performScrollTo().assertExists()
             compose.onNodeWithText("Send to", substring = true).performScrollTo().assertIsNotEnabled()
+        }
+    }
+
+    @Test
+    fun aPrivateRecordingCannotBeSentUntilItIsConfirmed() {
+        val provider = ProviderId.GROQ
+        runBlocking { app.ready.await() }
+        // Never replaces a real key. With this made-up one the button can be enabled; it is not pressed.
+        assumeFalse(app.online.credentials.has(provider))
+        val mode = app.online.settings.mode
+        val chosen = app.online.settings.provider
+        val item = runBlocking { app.repository.media(wav(2), Kind.AUDIO, "audio/wav", "Private memo", Privacy.PRIVATE) }
+        try {
+            app.online.settings.provider = provider
+            app.online.settings.mode = NetworkMode.CLOUD
+            check(app.online.credentials.put(provider, "", "synthetic-key-that-is-not-real") == null)
+            compose.runOnUiThread {
+                ViewModelProvider(compose.activity)[MediaViewModel::class.java].sending = Selection(0, Part.AUDIO)
+                ViewModelProvider(compose.activity)[MainViewModel::class.java].open(Route.sendMedia(item.id))
+            }
+            waitFor("The whole recording")
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(1)
+            compose.onNodeWithText("Send to GroqCloud").assertIsNotEnabled()
+            compose.onNodeWithText("This item is private.", substring = true).performClick()
+            compose.onNodeWithText("Send to GroqCloud").assertIsEnabled()
+        } finally {
+            app.online.credentials.remove(provider)
+            app.online.settings.mode = mode
+            app.online.settings.provider = chosen
+            runBlocking { app.repository.delete(item.id) }
         }
     }
 

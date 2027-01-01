@@ -28,6 +28,12 @@ import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.ItemCollection
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.ui.MainViewModel
+import dev.tuckcue.app.ui.MediaViewModel
+import dev.tuckcue.app.analysis.Part
+import dev.tuckcue.app.analysis.Selection
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import org.junit.Rule
 import dev.tuckcue.app.ui.Route
 import dev.tuckcue.app.ui.TasksTab
 import dev.tuckcue.app.analysis.AiExtraction
@@ -56,6 +62,8 @@ import java.time.LocalDate
 @SdkSuppress(minSdkVersion = 29)
 @RunWith(AndroidJUnit4::class)
 class ScreenshotTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
     private val directory = File(InstrumentationRegistry.getArguments().getString("additionalTestOutputDir")!!).apply {
         // Android 9 does not let a test create the app's external directory until the app has asked for it.
         targetContext.getExternalFilesDir(null)
@@ -232,9 +240,10 @@ class ScreenshotTest {
             app.repository.items.all().forEach { app.repository.delete(it.id) }
         }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            for (route in TABS) {
+            val shows = listOf("Nothing saved yet.", "Nothing saved yet.", "No tasks.", "No plans yet.", "Answers come from your library")
+            for ((route, expected) in TABS.zip(shows)) {
                 scenario.onActivity { androidx.lifecycle.ViewModelProvider(it)[MainViewModel::class.java].tab(route) }
-                capture("empty-$route-$night")
+                capture("empty-$route-$night", expected)
             }
         }
     }
@@ -245,11 +254,16 @@ class ScreenshotTest {
         val TABS = listOf(Route.HOME, Route.LIBRARY, Route.TASKS, Route.PLAN, Route.ASSISTANT)
     }
 
-    private fun capture(name: String) {
+    /** [expected] is text only the loaded screen shows, so an error or a spinner fails the run. */
+    private fun capture(name: String, expected: String) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         instrumentation.waitForIdleSync()
+        compose.waitUntil("$name shows \"$expected\"", 30_000) {
+            compose.onAllNodesWithText(expected, substring = true).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+        }
         // Long enough for a slow emulator to finish loading a screen.
         Thread.sleep(4_000)
+        compose.waitForIdle()
         val bitmap = instrumentation.uiAutomation.takeScreenshot()
         File(directory, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 90, it) }
     }
@@ -263,24 +277,34 @@ class ScreenshotTest {
         }
         val (note, bill) = seed()
         val shot = runBlocking { app.repository.items.all().single { it.kind == Kind.IMAGE }.id }
+        val month = java.time.format.DateTimeFormatter.ofPattern("LLLL yyyy").format(LocalDate.now())
+        // Name, route and a text the loaded screen shows.
         val screens = listOf(
-            "home" to Route.HOME, "library" to Route.LIBRARY, "search" to Route.LIBRARY, "tasks" to Route.TASKS,
-            "review" to Route.TASKS, "calendar" to Route.TASKS, "note" to Route.item(note), "bill" to Route.item(bill),
-            "image" to Route.item(shot), "editor" to Route.edit(note), "settings" to Route.SETTINGS,
-            "link" to Route.item(recipeLink()), "reader" to Route.reader(recipeLink()), "analyse" to Route.analyse(recipeLink()),
-            "intelligence" to Route.INTELLIGENCE, "import" to Route.IMPORT, "summary" to Route.item(workshop()),
-            "audio" to Route.media(titled("Lecture recording")), "pdf" to Route.pdf(titled("Course handout")),
-            "send" to Route.sendMedia(titled("Lecture recording")), "record" to Route.RECORD, "plan" to Route.PLAN,
-            "study" to Route.STUDY, "films" to Route.type("MOVIE"), "film" to Route.item(titled("The Synthetic Voyage")),
-            "ask" to Route.ASSISTANT, "failed" to Route.item(titled("Scan that did not copy")),
-            "unreachable" to Route.item(titled("Unreachable page")),
+            Triple("home", Route.HOME, "Today"), Triple("library", Route.LIBRARY, "Weekend"),
+            Triple("search", Route.LIBRARY, "Passport"), Triple("tasks", Route.TASKS, "Renew library card"),
+            Triple("review", Route.TASKS, "Remind me"), Triple("calendar", Route.TASKS, month),
+            Triple("note", Route.item(note), "Before leaving"), Triple("bill", Route.item(bill), "help@example.org"),
+            Triple("image", Route.item(shot), "Exam timetable"), Triple("editor", Route.edit(note), "Before leaving"),
+            Triple("settings", Route.SETTINGS, "Intelligence settings"), Triple("link", Route.item(recipeLink()), "Example Kitchen"),
+            Triple("reader", Route.reader(recipeLink()), "Lemon rice (synthetic)"),
+            Triple("analyse", Route.analyse(recipeLink()), "To GroqCloud"), Triple("intelligence", Route.INTELLIGENCE, "Mode"),
+            Triple("import", Route.IMPORT, "Paste links"), Triple("summary", Route.item(workshop()), "A workshop on 5 January"),
+            Triple("audio", Route.media(titled("Lecture recording")), "Today we cover acids"),
+            Triple("pdf", Route.pdf(titled("Course handout")), "Page 1 of 2"),
+            Triple("send", Route.sendMedia(titled("Lecture recording")), "Send to GroqCloud"),
+            Triple("record", Route.RECORD, "Start recording"), Triple("plan", Route.PLAN, "Meals"),
+            Triple("study", Route.STUDY, "What turns litmus red?"), Triple("films", Route.type("MOVIE"), "The Synthetic Voyage"),
+            Triple("film", Route.item(titled("The Synthetic Voyage")), "Recommended by a friend"),
+            Triple("ask", Route.ASSISTANT, "Answers come from your library"),
+            Triple("failed", Route.item(titled("Scan that did not copy")), "Pick the file again"),
+            Triple("unreachable", Route.item(titled("Unreachable page")), "The page no longer exists"),
         )
         try {
             for (night in listOf("no" to "light", "yes" to "dark")) {
                 shell("cmd uimode night ${night.first}")
                 Thread.sleep(2_000)
                 ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                    for ((name, route) in screens) {
+                    for ((name, route, expected) in screens) {
                         scenario.onActivity {
                             val model = androidx.lifecycle.ViewModelProvider(it)[MainViewModel::class.java]
                             model.tab(Route.HOME)
@@ -290,11 +314,15 @@ class ScreenshotTest {
                                 "calendar" -> TasksTab.CALENDAR
                                 else -> TasksTab.LIST
                             }
+                            if (name == "send") {
+                                // The review screen shows what was chosen on the media screen; the recording is the item's own file.
+                                androidx.lifecycle.ViewModelProvider(it)[MediaViewModel::class.java].sending = Selection(0, Part.AUDIO)
+                            }
                             if (route != Route.HOME) {
                                 if (route in TABS) model.tab(route) else model.open(route)
                             }
                         }
-                        capture("$name-${night.second}")
+                        capture("$name-${night.second}", expected)
                     }
                 }
             }
@@ -302,21 +330,21 @@ class ScreenshotTest {
             shell("settings put system font_scale 1.3")
             Thread.sleep(2_000)
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                capture("home-dark-large-text")
+                capture("home-dark-large-text", "Today")
                 scenario.onActivity {
                     androidx.lifecycle.ViewModelProvider(it)[MainViewModel::class.java].open(Route.item(workshop()))
                 }
-                capture("summary-dark-large-text")
+                capture("summary-dark-large-text", "A workshop on 5 January")
             }
             runBlocking { app.online.setMode(NetworkMode.OFFLINE) }
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { androidx.lifecycle.ViewModelProvider(it)[MainViewModel::class.java].open(Route.item(recipeLink())) }
-                capture("offline-link-dark-large-text")
+                capture("offline-link-dark-large-text", "Lemon rice recipe")
             }
             // Landscape, for the wide layout.
             shell("settings put system font_scale 1.0")
             InstrumentationRegistry.getInstrumentation().uiAutomation.setRotation(android.app.UiAutomation.ROTATION_FREEZE_90)
-            ActivityScenario.launch(MainActivity::class.java).use { capture("home-dark-landscape") }
+            ActivityScenario.launch(MainActivity::class.java).use { capture("home-dark-landscape", "Today") }
         } finally {
             InstrumentationRegistry.getInstrumentation().uiAutomation.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE)
             runBlocking { app.online.setMode(NetworkMode.OFFLINE) }
