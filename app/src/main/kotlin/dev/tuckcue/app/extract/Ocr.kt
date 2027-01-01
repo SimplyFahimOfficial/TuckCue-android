@@ -22,7 +22,8 @@ import java.io.File
 class Ocr(private val context: Context) {
     private val mutex = Mutex()
 
-    data class Result(val text: String, val hardToRead: Boolean = false)
+    /** [confidence] is the engine's own estimate out of 100, not a measured accuracy. */
+    data class Result(val text: String, val hardToRead: Boolean = false, val confidence: Int = 0)
 
     /**
      * Reads the picture as it is. Only if that reads badly are a cleaned-up copy and the three other
@@ -36,8 +37,8 @@ class Ocr(private val context: Context) {
                 check(tesseract.init(data.absolutePath, LANGUAGES)) { "OCR engine failed to start" }
                 var best = read(tesseract, bitmap)
                 // shortcut: a photo with no text costs every pass, add orientation detection (osd) if that matters.
-                // A blank or flat picture has nothing that another pass could find.
-                val retries = if (contrast(bitmap) < 40) emptyList() else listOf(0, 90, 270, 180)
+                // A blank or flat picture has nothing that another pass could find. Faint text is stretched first.
+                val retries = if (contrast(bitmap) < 12) emptyList() else listOf(0, 90, 270, 180)
                 for (degrees in retries) {
                     if (best.confidence >= GOOD) break
                     coroutineContext.ensureActive()
@@ -45,7 +46,7 @@ class Ocr(private val context: Context) {
                     val next = try { read(tesseract, copy) } finally { copy.recycle() }
                     if (next.score > best.score) best = next
                 }
-                Result(best.text, hardToRead = best.text.isNotEmpty() && best.confidence < GOOD)
+                Result(best.text, hardToRead = best.text.isNotEmpty() && best.confidence < GOOD, confidence = best.confidence)
             } finally {
                 tesseract.recycle()
             }
@@ -63,24 +64,34 @@ class Ocr(private val context: Context) {
         return Pass(text, tesseract.meanConfidence())
     }
 
-    /** Brightness of a sparse grid of pixels. */
-    private fun samples(source: Bitmap): List<Int> = buildList {
-        for (y in 0 until source.height step maxOf(1, source.height / 64)) {
-            for (x in 0 until source.width step maxOf(1, source.width / 64)) {
-                val c = source.getPixel(x, y)
-                add((Color.red(c) + Color.green(c) + Color.blue(c)) / 3)
-            }
+    /** Brightness of a grid of pixels. */
+    private fun samples(source: Bitmap): IntArray {
+        val columns = minOf(source.width, SAMPLE)
+        val rows = minOf(source.height, SAMPLE)
+        return IntArray(columns * rows) { i ->
+            val c = source.getPixel(i % columns * source.width / columns, i / columns * source.height / rows)
+            (Color.red(c) + Color.green(c) + Color.blue(c)) / 3
         }
     }
 
     private fun contrast(source: Bitmap): Int = samples(source).let { it.max() - it.min() }
 
-    /** Grey, dark-on-light, upscaled if small, and turned by [degrees]. */
+    /** Grey, dark-on-light, contrast stretched to the full range, upscaled if small, and turned by [degrees]. */
     private fun enhanced(source: Bitmap, degrees: Int): Bitmap {
-        val scale = if (maxOf(source.width, source.height) < 1500) 2f else 1f
+        val longest = maxOf(source.width, source.height)
+        val scale = if (longest < 500) 3f else if (longest < 1500) 2f else 1f
+        val values = samples(source).also { it.sort() }
+        // The extreme half percent is ignored, so one stray pixel does not decide the range.
+        val low = values[values.size / 200]
+        val high = values[values.size - 1 - values.size / 200]
+        val gain = if (high - low in 1..200) 255f / (high - low) else 1f
+        val shift = if (gain > 1f) -low * gain else 0f
         val matrix = ColorMatrix().apply { setSaturation(0f) }
+        matrix.postConcat(
+            ColorMatrix(floatArrayOf(gain, 0f, 0f, 0f, shift, 0f, gain, 0f, 0f, shift, 0f, 0f, gain, 0f, shift, 0f, 0f, 0f, 1f, 0f)),
+        )
         // Dark-mode screenshots are inverted.
-        if (samples(source).average() < 110) {
+        if (values.average() < 110) {
             matrix.postConcat(ColorMatrix(floatArrayOf(-1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f, 0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f)))
         }
         val turn = Matrix().apply {
@@ -115,5 +126,6 @@ class Ocr(private val context: Context) {
         const val LANGUAGES = "eng+hin+ben"
         /** Mean confidence, out of 100, above which the first reading is trusted. */
         private const val GOOD = 70
+        private const val SAMPLE = 256
     }
 }

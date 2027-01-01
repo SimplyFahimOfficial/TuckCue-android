@@ -155,6 +155,8 @@ class Repository(
         reminders.move(row.id, twin.id)
         library.moveAttachments(row.id, twin.id)
         moveKnowledge(row, twin)
+        // A transcript that moved across is also the kept item's text, for facts and AI review.
+        transcript(twin.id, 0).takeIf { it.isNotEmpty() }?.let { kept = kept.copy(extractedText = it) }
         // Downloaded content and AI results move across unless the kept item has its own.
         online.source(row.id)?.takeIf { moved ->
             val own = online.source(twin.id)

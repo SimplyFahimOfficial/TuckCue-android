@@ -8,6 +8,7 @@ import dev.tuckcue.app.analysis.AnalysisPipeline
 import dev.tuckcue.app.analysis.AnalysisWorker
 import dev.tuckcue.app.capture.Importer
 import dev.tuckcue.app.extract.ContentExtractor
+import dev.tuckcue.app.extract.MediaTemp
 import dev.tuckcue.app.extract.Ocr
 import dev.tuckcue.app.network.UrlRules
 import dev.tuckcue.app.security.AppLock
@@ -54,6 +55,8 @@ class App : Application() {
         private set
     lateinit var pipeline: AnalysisPipeline
         private set
+    /** Shared, so two readers never install or use the language data at once. */
+    val ocr by lazy { Ocr(this) }
     lateinit var backup: Backup
         private set
     lateinit var online: Online
@@ -72,6 +75,8 @@ class App : Application() {
         scope.launch(Dispatchers.IO) {
             // First, so it runs even when the library cannot be opened.
             releaseAbandonedGrants(processStart)
+            // Plaintext recordings, video sound and old camera files left by a killed process.
+            MediaTemp.sweep(this@App, processStart)
             try {
                 val vault = Vault(File(noBackupFilesDir, "keys"))
                 val db = EncryptedDatabase.open(this@App, vault)
@@ -85,7 +90,7 @@ class App : Application() {
                     linkSaved = { if (online.retriever.captured(it)) online.kick() },
                 )
                 reminders = ReminderScheduler(this@App, repository.reminders, quiet = repository.items::isQuiet)
-                pipeline = AnalysisPipeline(repository, ContentExtractor(repository.attachments, Ocr(this@App)))
+                pipeline = AnalysisPipeline(repository, ContentExtractor(repository.attachments, ocr))
                 backup = Backup(repository)
                 ready.complete(Unit)
             } catch (e: Throwable) {

@@ -276,6 +276,9 @@ interface KnowledgeDao {
     @Query("DELETE FROM segments WHERE id = :id")
     suspend fun dropSegment(id: Long)
 
+    @Query("SELECT * FROM segments WHERE id = :id")
+    suspend fun segment(id: Long): ContentSegment?
+
     @Query("SELECT * FROM segments WHERE itemId = :itemId ORDER BY kind, attachmentId, page, startMs, id")
     suspend fun segments(itemId: Long): List<ContentSegment>
 
@@ -302,6 +305,9 @@ interface KnowledgeDao {
 
     @Query("SELECT * FROM media_jobs ORDER BY createdAt, itemId")
     suspend fun mediaJobs(): List<MediaJob>
+
+    @Query("SELECT * FROM media_jobs ORDER BY createdAt, itemId")
+    fun observeMediaJobs(): Flow<List<MediaJob>>
 
     @Query("DELETE FROM media_jobs WHERE itemId = :itemId")
     suspend fun dropMediaJob(itemId: Long)

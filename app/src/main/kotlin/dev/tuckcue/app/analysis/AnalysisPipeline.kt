@@ -10,6 +10,7 @@ import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Repository
+import dev.tuckcue.app.storage.transcript
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -57,7 +58,9 @@ class AnalysisPipeline(
                 kind = Importer.kindFor(file.mime, file.name), attachment = file.file, mime = file.mime, sizeBytes = file.sizeBytes,
             )
             try {
-                val result = extractor.extract(asItem)
+                // A transcript is what is known about a recording; reading the file again cannot replace it.
+                val spoken = repository.transcript(itemId, file.id)
+                val result = if (spoken.isEmpty()) extractor.extract(asItem) else Extraction(spoken)
                 repository.setAttachmentText(file.id, result.text, result.status, result.note)
             } catch (e: CancellationException) {
                 // Stopped by the system, not by the file, so it does not count as an attempt.
@@ -92,10 +95,12 @@ class AnalysisPipeline(
         if (!started) return
         try {
             // Editing the words around a fully read file does not read the file again.
-            val result = if (item.attachment != null && item.extractorVersion == READ) {
-                Extraction(item.extractedText)
-            } else {
-                extractor.extract(item)
+            val spoken = repository.transcript(item.id, 0)
+            val result = when {
+                // A transcript is what is known about a recording; reading the file again cannot replace it.
+                spoken.isNotEmpty() -> Extraction(spoken)
+                item.attachment != null && item.extractorVersion == READ -> Extraction(item.extractedText)
+                else -> extractor.extract(item)
             }
             val facts = LocalFacts.of(item, result.text, result.note == LocalFacts.HARD_TO_READ)
             repository.applyAnalysis(item.id, item.revision, facts) { current ->

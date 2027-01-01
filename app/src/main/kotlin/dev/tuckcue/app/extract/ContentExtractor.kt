@@ -39,10 +39,10 @@ class ContentExtractor(private val attachments: AttachmentStore, private val ocr
                 status = if (item.sizeBytes > MAX_TEXT) AnalysisStatus.PARTIAL else AnalysisStatus.LOCAL_COMPLETE,
             )
             item.mime in OFFICE -> office(name, OFFICE.getValue(item.mime!!))
-            item.kind == Kind.AUDIO || item.kind == Kind.VIDEO -> Extraction(
-                status = AnalysisStatus.UNSUPPORTED,
-                note = "Media saved. Transcription is not available on this device.",
-            )
+            item.mime == EPUB -> document(Documents.epub(attachments.read(name)))
+            item.mime == XLSX -> document(Documents.xlsx(attachments.read(name)))
+            // A recording has no words until the owner asks for a transcript.
+            item.kind == Kind.AUDIO || item.kind == Kind.VIDEO -> Extraction()
             else -> Extraction(status = AnalysisStatus.UNSUPPORTED, note = "File saved. Its text cannot be read yet.")
         }
     }
@@ -75,6 +75,12 @@ class ContentExtractor(private val attachments: AttachmentStore, private val ocr
         }
         return Extraction(read.text, dimensions, note = note)
     }
+
+    private fun document(read: Documents.Text) = Extraction(
+        read.text,
+        status = if (read.cut) AnalysisStatus.PARTIAL else AnalysisStatus.LOCAL_COMPLETE,
+        note = if (read.cut) "Only the start of this document was read." else "",
+    )
 
     /** Word, PowerPoint and OpenDocument files are ZIP archives of XML; only their text is read. */
     private fun office(name: String, parts: Regex): Extraction {
@@ -163,6 +169,9 @@ class ContentExtractor(private val attachments: AttachmentStore, private val ocr
             .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
             .replace(Regex("\\n{3,}"), "\n\n")
             .trim()
+
+        const val EPUB = "application/epub+zip"
+        const val XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
         private const val MAX_XML = 2_000_000
         const val MAX_TEXT = 200_000
