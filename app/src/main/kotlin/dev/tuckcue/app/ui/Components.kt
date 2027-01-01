@@ -65,6 +65,8 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import dev.tuckcue.app.storage.Kind
 import kotlinx.coroutines.launch
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 
 @DrawableRes
 fun iconFor(kind: Kind) = when (kind) {
@@ -81,6 +83,21 @@ fun iconFor(kind: Kind) = when (kind) {
 @Composable
 fun ActionIcon(@DrawableRes icon: Int, description: String, enabled: Boolean = true, onClick: () -> Unit) {
     IconButton(onClick = onClick, enabled = enabled) { Icon(painterResource(icon), description) }
+}
+
+/** A filter chip with a check when selected: the fill colour alone is hard to see. */
+@Composable
+fun CheckChip(selected: Boolean, onClick: () -> Unit, label: String) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label) },
+        leadingIcon = if (selected) {
+            { Icon(painterResource(R.drawable.ic_check), null, Modifier.size(FilterChipDefaults.IconSize)) }
+        } else {
+            null
+        },
+    )
 }
 
 /** A centred, width-limited scrolling screen. */

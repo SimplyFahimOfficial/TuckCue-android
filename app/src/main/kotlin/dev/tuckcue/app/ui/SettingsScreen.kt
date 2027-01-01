@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -41,6 +40,9 @@ import dev.tuckcue.app.R
 import dev.tuckcue.app.security.AppLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.lifecycle.compose.LifecycleResumeEffect
 
 /** Runs [onSuccess] after the owner proves who they are. */
 @Composable
@@ -61,7 +63,7 @@ private fun rememberAuthentication(lock: AppLock, activity: Activity): (String, 
 fun LockScreen(lock: AppLock, activity: Activity) {
     val authenticate = rememberAuthentication(lock, activity)
     Column(
-        Modifier.fillMaxSize().padding(Space.xl),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Space.xl),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -115,7 +117,7 @@ fun SettingsScreen(viewModel: MainViewModel, pickers: Pickers, activity: Activit
                 Text("Lock after leaving the app", style = MaterialTheme.typography.bodySmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                     listOf("At once" to 0L, "30 seconds" to 30_000L, "5 minutes" to 300_000L).forEach { (label, grace) ->
-                        FilterChip(selected = lock.graceMillis == grace, onClick = { lock.set(true, grace) }, label = { Text(label) })
+                        CheckChip(selected = lock.graceMillis == grace, onClick = { lock.set(true, grace) }, label = label)
                     }
                 }
             }

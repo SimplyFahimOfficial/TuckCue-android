@@ -35,7 +35,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -275,15 +274,15 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
                     }
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                    FilterChip(
+                    CheckChip(
                         selected = item.favorite,
                         onClick = { viewModel.setFavorite(listOf(item.id), !item.favorite) },
-                        label = { Text("Favourite") },
+                        label = "Favourite",
                     )
-                    FilterChip(
+                    CheckChip(
                         selected = item.archivedAt != null,
                         onClick = { viewModel.setArchived(listOf(item.id), item.archivedAt == null) },
-                        label = { Text(if (item.archivedAt == null) "Archive" else "Archived") },
+                        label = if (item.archivedAt == null) "Archive" else "Archived",
                     )
                     if (item.kind != Kind.TASK) AssistChip(onClick = { viewModel.makeTask(item.id) }, label = { Text("Make a task") })
                 }
@@ -313,10 +312,10 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
                 }
                 if (item.kind == Kind.TASK) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                        FilterChip(
+                        CheckChip(
                             selected = item.completedAt != null,
                             onClick = { viewModel.setDone(item.id, item.completedAt == null) },
-                            label = { Text(if (item.completedAt == null) "Mark done" else "Completed") },
+                            label = if (item.completedAt == null) "Mark done" else "Completed",
                         )
                         AssistChip(
                             onClick = {
@@ -330,20 +329,20 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
                         item.dueDay?.let {
                             AssistChip(onClick = { addToCalendar(context, item.title, it) }, label = { Text("Add to calendar") })
                         }
-                        FilterChip(
+                        CheckChip(
                             selected = item.priority > 0,
                             onClick = { viewModel.setPriority(item.id, item.priority == 0) },
-                            label = { Text("High priority") },
+                            label = "High priority",
                         )
                     }
                     if (item.completedAt == null) {
                         Text("Repeat this task", style = small)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                             Recurrence.entries.forEach {
-                                FilterChip(
+                                CheckChip(
                                     selected = item.recurrence == it,
                                     onClick = { viewModel.setRepeat(item.id, it) },
-                                    label = { Text(it.name.lowercase()) },
+                                    label = it.name.lowercase(),
                                 )
                             }
                         }
@@ -353,10 +352,10 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
                 SectionHeader("Privacy")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                     Privacy.entries.forEach { privacy ->
-                        FilterChip(
+                        CheckChip(
                             selected = item.privacy == privacy,
                             onClick = { viewModel.setPrivacy(item.id, privacy) },
-                            label = { Text(privacy.name.lowercase()) },
+                            label = privacy.name.lowercase(),
                         )
                     }
                 }
@@ -512,16 +511,23 @@ private fun Reminders(viewModel: MainViewModel, state: DetailState) {
         }
     }
 
+    Text("Reminder repeats", style = MaterialTheme.typography.bodySmall)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Recurrence.entries.forEach {
-            FilterChip(selected = recurrence == it, onClick = { recurrence = it }, label = { Text("repeat ${it.name.lowercase()}") })
+            CheckChip(selected = recurrence == it, onClick = { recurrence = it }, label = "repeat ${it.name.lowercase()}")
         }
     }
     if (recurrence != Recurrence.NONE && recurrence != Recurrence.WEEKDAYS) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { if (interval > 1) interval-- }) { Text("Less") }
+            TextButton(
+                onClick = { if (interval > 1) interval-- },
+                modifier = Modifier.semantics { contentDescription = "Less: shorten the reminder repeat interval" },
+            ) { Text("Less") }
             Text("Every $interval")
-            TextButton(onClick = { interval++ }) { Text("More") }
+            TextButton(
+                onClick = { interval++ },
+                modifier = Modifier.semantics { contentDescription = "More: lengthen the reminder repeat interval" },
+            ) { Text("More") }
         }
     }
     state.facts.filter { it.type == FactType.ACTION && it.state == FactState.FOUND }.take(10).forEach { suggestion ->

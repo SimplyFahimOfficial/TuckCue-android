@@ -51,6 +51,8 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.format.TextStyle
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.semantics.Role
 
 private fun Suggestion.due() = value.takeIf { it != NO_DAY }?.let(LocalDate::ofEpochDay)
 
@@ -177,9 +179,11 @@ fun calendar(viewModel: MainViewModel, tasks: List<ListEntry>, alerts: List<Upco
                                 Surface(
                                     color = if (date == chosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                                     shape = MaterialTheme.shapes.medium,
+                                    // The fill alone barely differs from the surface.
+                                    border = if (date == chosen) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
                                 ) {
                                     Column(
-                                        Modifier.selectable(date == chosen) { chosen = date }
+                                        Modifier.selectable(date == chosen, role = Role.Button) { chosen = date }
                                             .semantics { contentDescription = "${date.format(dayName)}, $count item(s)" }
                                             .heightIn(min = 48.dp).fillMaxWidth().padding(vertical = Space.xs),
                                         horizontalAlignment = Alignment.CenterHorizontally,

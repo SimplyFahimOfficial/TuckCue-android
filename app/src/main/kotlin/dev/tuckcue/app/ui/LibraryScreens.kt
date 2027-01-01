@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -70,7 +69,7 @@ fun LibraryScreen(viewModel: MainViewModel) {
                 viewModel::search,
                 label = { Text("Search") },
                 leadingIcon = { Icon(painterResource(R.drawable.ic_search), null) },
-                supportingText = { Text(state.filters.ifEmpty { "Filters: type:url amount<1000 tag:home" }) },
+                supportingText = { Text(state.filters.ifEmpty { "Try: type:url amount<1000 tag:home" }) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -79,18 +78,18 @@ fun LibraryScreen(viewModel: MainViewModel) {
                 if (query.isNotBlank()) SaveSearchChip(query)
                 listOf("Favourites" to "is:favorite", "Archived" to "is:archived").forEach { (label, token) ->
                     val on = token in query.split(' ')
-                    FilterChip(
+                    CheckChip(
                         selected = on,
                         onClick = { viewModel.search(filtered(query, token, token.takeUnless { on })) },
-                        label = { Text(label) },
+                        label = label,
                     )
                 }
                 typeFilters.forEach { (label, token) ->
                     val on = token in query.split(' ')
-                    FilterChip(
+                    CheckChip(
                         selected = on,
                         onClick = { viewModel.search(filtered(query, "type:", token.takeUnless { on })) },
-                        label = { Text(label) },
+                        label = label,
                     )
                 }
             }
@@ -206,7 +205,7 @@ private fun FilterDialog(query: String, apply: (String) -> Unit, onDismiss: () -
         FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
             listOf("Best match" to null, "Newest" to "sort:newest", "Oldest" to "sort:oldest", "Title" to "sort:title").forEach { (label, token) ->
                 val on = if (token == null) "sort:" !in query else token in query.split(' ')
-                FilterChip(selected = on, onClick = { apply(filtered(query, "sort:", token)) }, label = { Text(label) })
+                CheckChip(selected = on, onClick = { apply(filtered(query, "sort:", token)) }, label = label)
             }
         }
         listOf(

@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -114,7 +113,7 @@ private fun TypeDetails(viewModel: MainViewModel, knowledge: KnowledgeViewModel,
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
             EntryStatus.entries.forEach { status ->
-                FilterChip(
+                CheckChip(
                     selected = entry.status == status,
                     onClick = {
                         knowledge.act {
@@ -122,7 +121,7 @@ private fun TypeDetails(viewModel: MainViewModel, knowledge: KnowledgeViewModel,
                             null
                         }
                     },
-                    label = { Text(EntryTypes.statusLabel(entry.type, status)) },
+                    label = EntryTypes.statusLabel(entry.type, status),
                 )
             }
         }

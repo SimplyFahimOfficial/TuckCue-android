@@ -15,7 +15,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -117,20 +116,20 @@ fun IntelligenceScreen(viewModel: MainViewModel, online: OnlineViewModel) {
             SectionHeader("AI provider")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                 ProviderId.entries.forEach {
-                    FilterChip(selected = provider == it, onClick = { settings.provider = it; online.act { kick(); null } }, label = { Text(it.label) })
+                    CheckChip(selected = provider == it, onClick = { settings.provider = it; online.act { kick(); null } }, label = it.label)
                 }
             }
             Text("Model", style = MaterialTheme.typography.bodySmall)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                 provider.models.forEach { model ->
-                    FilterChip(
+                    CheckChip(
                         selected = settings.model(provider) == model,
                         onClick = {
                             settings.setModel(provider, model)
                             settings.pause(provider, null)
                             online.act { kick(); null }
                         },
-                        label = { Text(model.substringAfterLast('/')) },
+                        label = model.substringAfterLast('/'),
                     )
                 }
             }

@@ -43,12 +43,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tuckcue.app.R
 import dev.tuckcue.app.storage.ListEntry
 import dev.tuckcue.app.storage.Recurrence
-import androidx.compose.material3.FilterChip
 import dev.tuckcue.app.tasks.ReminderScheduler
 import dev.tuckcue.app.tasks.TaskGroups
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import androidx.compose.foundation.layout.FlowRow
 
 private val day = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
 
@@ -163,10 +163,10 @@ fun TasksScreen(viewModel: MainViewModel) {
     val alerts by viewModel.alerts.collectAsStateWithLifecycle()
 
     TopBar("Tasks") { SettingsAction(viewModel) }
-    Row(Modifier.padding(horizontal = Space.m), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+    FlowRow(Modifier.padding(horizontal = Space.m), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
         TasksTab.entries.forEach {
             val count = if (it == TasksTab.REVIEW && suggestions.isNotEmpty()) " (${suggestions.size})" else ""
-            FilterChip(selected = tab == it, onClick = { viewModel.tasksTab.value = it }, label = { Text(it.label + count) })
+            CheckChip(selected = tab == it, onClick = { viewModel.tasksTab.value = it }, label = it.label + count)
         }
     }
     val other = when (tab) {
@@ -193,7 +193,7 @@ fun TasksScreen(viewModel: MainViewModel) {
                     viewModel.focusNewTask.value = false
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s), itemVerticalAlignment = Alignment.CenterVertically) {
                 AssistChip(
                     onClick = { pickDate(context, due ?: today) { due = it } },
                     label = { Text(due?.let { "Due ${it.format(day)}" } ?: "Due date") },

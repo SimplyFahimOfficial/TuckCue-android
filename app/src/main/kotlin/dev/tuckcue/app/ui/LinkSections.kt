@@ -61,6 +61,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.time.LocalDate
 import java.time.LocalTime
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.Role
 
 fun linkStateLabel(state: LinkState?) = when (state) {
     null, LinkState.LINK_ONLY -> "link only"
@@ -358,7 +360,10 @@ private fun Fact(viewModel: MainViewModel, online: OnlineViewModel, item: Item, 
         fact.date?.let { runCatching { formatDay(LocalDate.parse(it).toEpochDay()) }.getOrNull() },
         fact.time,
     ).joinToString(" · ")
-    Column(Modifier.fillMaxWidth().clickable(onClickLabel = "Show source words") { open = !open }.padding(vertical = Space.xs)) {
+    Column(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .clickable(onClickLabel = "Show source words", role = Role.Button) { open = !open }.padding(vertical = Space.xs),
+    ) {
         Text(fact.text + if (extra.isEmpty()) "" else " — $extra", style = MaterialTheme.typography.bodyMedium)
         if (open) {
             Text("“${fact.quote}”", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

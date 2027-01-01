@@ -13,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -127,7 +126,7 @@ fun PlanEntryDialog(
         if (!editing) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                 (planned.map { it.entry.plan } + PLAN_NAMES).distinct().forEach {
-                    FilterChip(selected = name == it, onClick = { name = it }, label = { Text(it) })
+                    CheckChip(selected = name == it, onClick = { name = it }, label = it)
                 }
             }
             OutlinedTextField(name, { name = it.take(Organizer.MAX_PLAN_NAME) }, Modifier.fillMaxWidth(), label = { Text("Plan name") }, singleLine = true)

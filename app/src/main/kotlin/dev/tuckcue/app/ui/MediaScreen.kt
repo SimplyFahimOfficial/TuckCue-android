@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -104,10 +103,10 @@ fun MediaScreen(viewModel: MainViewModel, id: Long) {
                 if (files.size > 1) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                         files.forEach {
-                            FilterChip(
+                            CheckChip(
                                 selected = it.attachmentId == file.attachmentId,
                                 onClick = { shown = it.attachmentId; media.shown = it.attachmentId },
-                                label = { Text(it.name.take(30)) },
+                                label = it.name.take(30),
                             )
                         }
                     }
@@ -300,12 +299,12 @@ private fun PictureActions(
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-            FilterChip(selected = dragging, onClick = { dragging = !dragging }, label = { Text("Drag to select an area") })
+            CheckChip(selected = dragging, onClick = { dragging = !dragging }, label = "Drag to select an area")
             listOf(
                 "Top half" to Region(0f, 0f, 1f, 0.5f), "Bottom half" to Region(0f, 0.5f, 1f, 1f),
                 "Left half" to Region(0f, 0f, 0.5f, 1f), "Right half" to Region(0.5f, 0f, 1f, 1f),
             ).forEach { (label, preset) ->
-                FilterChip(selected = region == preset, onClick = { choose(preset.toString()) }, label = { Text(label) })
+                CheckChip(selected = region == preset, onClick = { choose(preset.toString()) }, label = label)
             }
             if (region != null) TextButton(onClick = { choose(null) }) { Text("Clear area") }
         }

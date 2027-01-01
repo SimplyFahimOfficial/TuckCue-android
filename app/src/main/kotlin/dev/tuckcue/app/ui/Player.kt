@@ -12,7 +12,6 @@ import android.media.MediaPlayer
 import android.view.Surface
 import android.view.TextureView
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -46,6 +45,7 @@ import dev.tuckcue.app.App
 import dev.tuckcue.app.extract.MediaFile
 import dev.tuckcue.app.extract.mediaSource
 import kotlinx.coroutines.delay
+import androidx.compose.foundation.layout.FlowRow
 
 fun clock(ms: Long): String {
     val seconds = ms.coerceAtLeast(0) / 1000
@@ -228,7 +228,7 @@ fun PlayerControls(playback: Playback, name: String, video: Boolean) {
                 stateDescription = "${clock(playback.position)} of ${clock(playback.duration)}"
             },
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(itemVerticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(onClick = playback::toggle, enabled = playback.prepared) { Text(if (playback.playing) "Pause" else "Play") }
             TextButton(onClick = { playback.seekTo(playback.position - 10_000) }, enabled = playback.prepared) { Text("Back 10 s") }
             Text("${clock(playback.position)} / ${clock(playback.duration)}", style = MaterialTheme.typography.labelLarge)
