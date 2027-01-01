@@ -162,6 +162,32 @@ class SourceClientTest {
         assertEquals(120L, (fetch("/busy") as Fetch.Status).retryAfterSeconds)
     }
 
+    /** The item is made private, say, while the name is being resolved: nothing may then be requested. */
+    @Test
+    fun anApprovalWithdrawnWhileConnectingSendsNoRequest() {
+        page("/page", body = "<title>x</title>".toByteArray())
+        var allowed = true
+        val rules = FetchRules(testRules.parse, { null }, { true })
+        // The lookup runs after the first check and before the connection: a fixed point between the two.
+        val dns = Dns { allowed = false; listOf(InetAddress.getByName("127.0.0.1")) }
+        val address = "http://site.example.com:${server.address.port}/page"
+        val result = runBlocking { SourceClient({ Gate.OPEN }, rules, dns).fetch(address, Accept.HTML, false) { allowed } }
+        assertEquals(null, hits["/page"])
+        assertTrue(result is Fetch.Failed)
+    }
+
+    @Test
+    fun aGateClosedWhileConnectingSendsNoRequest() {
+        page("/page", body = "<title>x</title>".toByteArray())
+        var open = Gate.OPEN
+        val rules = FetchRules(testRules.parse, { null }, { true })
+        val dns = Dns { open = Gate.OFFLINE_MODE; listOf(InetAddress.getByName("127.0.0.1")) }
+        val address = "http://site.example.com:${server.address.port}/page"
+        val result = runBlocking { SourceClient({ open }, rules, dns).fetch(address, Accept.HTML, false) { true } }
+        assertEquals(null, hits["/page"])
+        assertEquals(Fetch.Closed(Gate.OFFLINE_MODE), result)
+    }
+
     @Test
     fun cancellingStopsAHangingRequest() {
         val release = CountDownLatch(1)

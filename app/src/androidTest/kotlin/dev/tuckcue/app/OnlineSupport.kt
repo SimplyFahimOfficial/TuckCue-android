@@ -61,17 +61,21 @@ class FakeTransport : HttpTransport {
     val bodies = mutableListOf<String>()
     val replies = ArrayDeque<HttpReply>()
     var during: suspend () -> Unit = {}
+    /** Runs where a real transport is still connecting: after every check made before the call. */
+    var connecting: suspend () -> Unit = {}
     /** Media requests, which are sent as bytes: where each went and what it carried. */
     val uploads = mutableListOf<Pair<String, ByteArray>>()
     val mediaReplies = ArrayDeque<HttpReply>()
 
     override suspend fun post(url: String, apiKey: String, body: String): HttpReply {
+        connecting()
         bodies += body
         during()
         return replies.removeFirstOrNull() ?: reply()
     }
 
     override suspend fun post(url: String, apiKey: String, body: ByteArray, contentType: String): HttpReply {
+        connecting()
         uploads += url to body
         during()
         return mediaReplies.removeFirstOrNull() ?: HttpReply(500, "")

@@ -99,6 +99,22 @@ class AssistantCloudTest {
         assertTrue(result.reason, result.reason.startsWith("The reply was discarded"))
     }
 
+    /**
+     * The excerpts were checked and the request reserved; the item is made private while the connection
+     * is being opened. Nothing may leave, and nothing stays counted.
+     */
+    @Test
+    fun aChangeAfterTheChecksButBeforeTransmissionSendsNothing(): Unit = runBlocking {
+        val items = library()
+        val preview = answers.preview("when", listOf("exam"), listOf(items[0].id))
+        fixture.transport.connecting = { fixture.setPrivacy(items[0].id, Privacy.PRIVATE) }
+        val result = answers.send(preview, preview.excerpts)
+        assertTrue(fixture.transport.bodies.isEmpty())
+        assertTrue(result is CloudResult.Refused)
+        val used = repository.online.usage(Budget.day(fixture.time), ProviderId.GROQ.name)!!
+        assertEquals(0 to 0L, used.requests to used.inputTokens)
+    }
+
     @Test
     fun offlinePausedCoolingOrOverBudgetSendsNothing(): Unit = runBlocking {
         val items = library()
