@@ -188,6 +188,17 @@ ui wait 'Restored 3\. 0 already present\.' 180
 say "restored 3 items into a wiped app"
 search_finds QUARTZLANTERN 'Pdf · local complete' 'Image · local complete'
 
+# Emulator figures for comparison between builds, not a phone's.
+starts=()
+for _ in 1 2 3 4 5; do
+    adb shell am force-stop "$APP"
+    sleep 2
+    starts+=("$(adb shell am start -W -n "$APP/.MainActivity" | tr -d '\r' | sed -n 's/^TotalTime: //p')")
+done
+say "cold start of the release build in ms: ${starts[*]}"
+sleep 5
+say "memory after start: $(adb shell dumpsys meminfo "$APP" | grep -m1 -E '^ +TOTAL' | tr -s ' ')"
+
 # Retrieval in the shrunk build, against the reserved documentation domain. The state is recorded, not
 # required, because it depends on the runner's network; a missing keep rule would show as a crash.
 open_app

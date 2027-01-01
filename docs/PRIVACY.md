@@ -18,6 +18,11 @@
 - Restore into staging, verify schema and files, report conflicts, then commit atomically. Rebuild search and reconcile future alarms. Test wrong password, tampered archive, interrupted restore, clean reinstall and key loss. Keep cloud disabled after restore until explicitly configured.
 - Provider ZDR limits storage. It cannot prevent processing, disclosure of request metadata or all breach risks. Check the account's Data Controls manually before activation. If uncertain, use local mode. Do not describe a setting in the app as proof that ZDR is enabled remotely.
 
+## What M8 adds
+
+- Catalog lookup is the one new destination. Only when the owner taps it and confirms the words shown, the words go to openlibrary.org (books) or www.wikidata.org (films and series). It needs a mode other than Offline and passes the same network policy as page retrieval. Nothing else from the item is sent.
+- "Open in maps" passes saved coordinates or a saved address to the maps app you choose.
+
 ## What M9 adds
 
 - Assistant history is kept in the encrypted database and can be deleted. Permanently deleting an item also deletes the answers drawn from it.
