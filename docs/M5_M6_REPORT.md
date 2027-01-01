@@ -105,22 +105,22 @@ Automated reviewers on the PR (heydeer, greptile) left 20 inline findings on `0d
 
 ## CI results
 
-[Run 53045683580](https://github.com/SimplyFahimOfficial/TuckCue-android/actions/runs/53045683580), commit `d858874`. The code is the same as the PR head; later commits change only documentation.
+[Run 53051942755](https://github.com/SimplyFahimOfficial/TuckCue-android/actions/runs/53051942755), commit `836ecf7`, the last code change; later commits change only documentation. API 36 needed two reruns, both for infrastructure: first Maven Central answered HTTP 429 while dependencies downloaded, then the OCR benchmark module stalled in the emulator's graphics layer after all app tests had run. The third attempt passed.
 
 | Check | Result |
 |---|---|
 | Unit tests | 98 run, no failures, 2 live-provider tests skipped |
 | Android lint | No errors |
 | Network boundary (`scripts/check-network-policy.sh`) | Passed: exact permission set, no clear text, connections only in the two clients, no tracking libraries |
-| Instrumentation, including migrations 1→6 and backup formats 1–4 | 242 of 242 on API 28 and on API 36 (16 KB pages) |
+| Instrumentation, including migrations 1→6 and backup formats 1–4 | 243 of 243 on API 28 and on API 36 (16 KB pages) |
 | Process death, reboot in forced Doze, release-build smoke | Passed on both. The R8 release build retrieved `https://example.com/` ("details available") with no crash |
-| Search at 10,000 records, p95 | At most 118 ms on API 28 and 152 ms on API 36, under 250 ms |
+| Search at 10,000 records, p95 | At most 116 ms on API 28 and 174 ms on API 36, under 250 ms |
 | APK | Release, arm64, unsigned: 20.4 MB (0.3.0: 19.7 MB). Debug: 71.2 MB |
 | Signed release | Skipped: the repository has no signing secrets |
 
 ## Install
 
-The debug APK is attached to [run 53045683580](https://github.com/SimplyFahimOfficial/TuckCue-android/actions/runs/53045683580) as `tuckcue-debug-apk`. Downloading it needs a GitHub login. There is no signed release until the owner adds the signing secrets described in [release signing](RELEASE_SIGNING.md).
+The debug APK is attached to [run 53051942755](https://github.com/SimplyFahimOfficial/TuckCue-android/actions/runs/53051942755) as `tuckcue-debug-apk`. Downloading it needs a GitHub login. There is no signed release until the owner adds the signing secrets described in [release signing](RELEASE_SIGNING.md).
 
 The debug APK is signed with a key that changes between CI runs, so it cannot update an installed build. **Export an encrypted backup, uninstall, install, restore.**
 
