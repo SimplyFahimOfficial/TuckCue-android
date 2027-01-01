@@ -60,9 +60,11 @@ object Ingredients {
 
     private fun measured(unit: String) = FAMILIES.any { unit in it }
 
+    private fun weighed(unit: String) = measured(unit) || unit == "oz" || unit == "lb"
+
     /** Another weight or volume later in the line, as in "1 kg 500 g": neither one is the amount. */
     private val SECOND = Regex(
-        "(?i)(?:\\d|$F) ?(?:${UNITS.filterValues { measured(it) || it == "oz" || it == "lb" }.keys.joinToString("|")})(?![\\p{L}\\d])",
+        "(?i)(?:\\d|$F) ?(?:${UNITS.filterValues(::weighed).keys.joinToString("|")})(?![\\p{L}\\d])",
     )
     private val BRACKETED = Regex("\\([^)]*\\)")
 
@@ -74,11 +76,13 @@ object Ingredients {
         val number = NUMBER.find(text) ?: return asWritten
         val quantity = value(number.groupValues)?.takeIf { it > 0 } ?: return asWritten
         var rest = text.substring(number.range.last + 1)
-        if (MORE.containsMatchIn(rest) || SECOND.containsMatchIn(rest.replace(BRACKETED, " "))) return asWritten
+        if (MORE.containsMatchIn(rest)) return asWritten
         val word = Regex("^ ?([A-Za-z]+)\\.?(?=[ (,]|$)").find(rest)
         var unit = word?.let { UNITS[it.groupValues[1].lowercase()] }.orEmpty()
         // "2nd", "2%" or "1/2-inch" are not amounts of anything.
         if (unit.isEmpty() && rest.isNotEmpty() && rest[0] != ' ' && rest[0] != '(') return asWritten
+        // "2 cans 400 g" counts cans, so a weight there is only their size.
+        if (weighed(unit) && SECOND.containsMatchIn(rest.replace(BRACKETED, " "))) return asWritten
         if (unit.isNotEmpty()) {
             var after = rest.substring(word!!.range.last + 1).trim()
             if (MORE.containsMatchIn(after) || after.startsWith("/")) return asWritten

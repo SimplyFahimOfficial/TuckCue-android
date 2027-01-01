@@ -212,6 +212,31 @@ class AssistantInterpreterTest {
     }
 
     @Test
+    fun aLongerExclusionIsOnePhraseAndNoPartOfItIsRequired() {
+        for ((question, phrase) in listOf(
+            "recipes without green chilli" to "green chilli", "recipes without olive oil" to "olive oil",
+            "recipes with no baking powder" to "baking powder", "recipes without added sugar" to "sugar",
+            "recipes without using oven" to "oven",
+        )) {
+            val request = ask(question)
+            assertEquals(question, emptyList<String>(), request.terms)
+            assertEquals(question, listOf(phrase), request.without)
+        }
+    }
+
+    @Test
+    fun aDurationInATitleIsNotADate() {
+        for (question in listOf("learn Spanish in 30 days", "Rome in a day", "article about sleeping in one day")) {
+            assertEquals(question, null, ask(question).due)
+            assertTrue(question, ask(question).terms.isNotEmpty())
+        }
+        ask("bills in 3 days").let { assertEquals(day(3, 13), it.due!!.from) }
+        ask("notes saved within a week").let {
+            assertEquals(day(3, 3) to day(3, 10), it.saved!!.from to it.saved!!.to)
+        }
+    }
+
+    @Test
     fun thingsStillToDoAreNotFinishedOnes() {
         for (question in listOf(
             "tasks not yet finished", "tasks to be done", "tasks that still need to be done", "tasks I haven't finished",

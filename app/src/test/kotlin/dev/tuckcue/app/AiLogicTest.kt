@@ -86,6 +86,13 @@ class AiLogicTest {
     }
 
     @Test
+    fun ordinaryDottedWordsWithASlashAreNotLinks() {
+        val text = "See Mr.Smith/Mrs.Smith and install node.js/express."
+        assertEquals(text, Redactor.redact(text, dropLinks = true).text)
+        assertEquals("[link] and [link]", Redactor.redact("youtu.be/abc and forms.gle/xyz", dropLinks = true).text)
+    }
+
+    @Test
     fun aPrivateItemsRecipeGoesWithoutItsName() {
         val source = Source(
             1, LinkState.ARTICLE, url = "https://a.example/", fetchedAt = 1,

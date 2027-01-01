@@ -230,7 +230,7 @@ object ResponseValidator {
 
     /** Marks of money, each with the codes it can stand for. */
     private val CURRENCIES = listOf(
-        "₹|(?<!\\p{L})rs(?!\\p{L})|\\brupees?\\b|रुपये|रुपए" to setOf("INR", "PKR", "LKR", "NPR"),
+        "₹|(?<!\\p{L})rs(?!\\p{L})|\\brupees?\\b|रुपये|रुपए|रु\\." to setOf("INR", "PKR", "LKR", "NPR"),
         "(?<!\\p{L})inr(?!\\p{L})" to setOf("INR"),
         "টাকা" to setOf("INR", "BDT"),
         "৳|(?<!\\p{L})bdt(?!\\p{L})|\\btaka\\b" to setOf("BDT"),

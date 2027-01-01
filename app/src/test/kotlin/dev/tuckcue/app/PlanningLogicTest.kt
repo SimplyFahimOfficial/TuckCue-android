@@ -221,6 +221,8 @@ class PlanningLogicTest {
             assertEquals(listOf("$line (not scaled)"), Ingredients.combine(listOf(RecipeLines(listOf(line), 2.0))))
         }
         assertEquals(1.0, Ingredients.parse("1 tin (400 g) tomatoes")!!.quantity)
+        assertEquals(2.0, Ingredients.parse("2 cans 400 g chickpeas")!!.quantity)
+        assertEquals(1.0, Ingredients.parse("1 bunch spinach, roughly 250g")!!.quantity)
         assertEquals(500.0, Ingredients.parse("500 g chicken, cut into 2 pieces")!!.quantity)
     }
 }

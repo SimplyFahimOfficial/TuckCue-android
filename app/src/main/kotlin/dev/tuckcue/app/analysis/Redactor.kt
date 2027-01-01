@@ -39,7 +39,7 @@ object Redactor {
 
     /** A link written without its scheme: "www.host.tld" or "host.tld/path". Email addresses are left to their rule. */
     private val BARE_LINK = Regex(
-        "(?i)(?<![\\p{L}\\p{N}@._-])(?:www\\.[^\\s<>\"']+|(?:[\\p{L}\\p{N}-]+\\.)+\\p{L}{2,}(?::\\d+)?/[^\\s<>\"']*)",
+        "(?i)(?<![\\p{L}\\p{N}@._-])(?:www\\.[^\\s<>\"']+|(?:[\\p{L}\\p{N}-]+\\.)+(?-i:com|org|net|in|io|co|gov|edu|ly|me|app|dev|info|uk|us|ai|be|tv|gg|gle)(?::\\d+)?/[^\\s<>\"']*)",
     )
 
     /** [dropLinks] removes whole links; otherwise only their query and fragment, which often carry tokens. */

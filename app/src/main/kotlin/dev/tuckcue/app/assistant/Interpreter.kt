@@ -155,6 +155,13 @@ object Interpreter {
             return -1
         }
 
+        /** Passes over words from [index] that carry nothing, so they are not searched for either. */
+        fun skip(index: Int, fillers: Set<String>): Int {
+            var at = index
+            while (tokens.getOrNull(at)?.folded in fillers) tokens[at++].used = true
+            return at
+        }
+
         /** Takes the word at [index] out of the question, unless there is none worth taking. */
         fun claim(index: Int): String? =
             tokens.getOrNull(index)?.takeIf { !it.used && it.folded !in STOPWORDS }?.also { it.used = true }?.typed
@@ -220,11 +227,14 @@ object Interpreter {
             while (true) {
                 var at = words.take(phrase).takeIf { it >= 0 } ?: break
                 at += phrase.split(' ').size
-                while (words.tokens.getOrNull(at)?.folded in setOf("a", "an", "any", "the")) at++
+                at = words.skip(at, EXCLUSION_FILLERS)
                 while (true) {
-                    without += words.claim(at) ?: break
+                    // "green chilli" or "baking powder" is one thing, and none of its words may be required.
+                    val parts = mutableListOf(words.claim(at) ?: break)
+                    while (parts.size < 3 && words.tokens.getOrNull(at + 1)?.folded !in HEAD_NOUNS) parts += words.claim(at + 1)?.also { at++ } ?: break
+                    without += parts.joinToString(" ")
                     if (words.tokens.getOrNull(at + 1)?.folded !in setOf("or", "and", "nor")) break
-                    at += 2
+                    at = words.skip(at + 2, EXCLUSION_FILLERS)
                 }
             }
         }
@@ -383,12 +393,24 @@ object Interpreter {
             val start = words.take(match.value)
             if (start >= 0) place(start, days)
         }
-        // "in 3 days" is that day; "within 3 days" is any day until then.
+        // "in 3 days" is that day; "within 3 days" is any day until then, or back from today for something saved.
+        // Only where a date is being asked about: "learn Spanish in 30 days" is a title.
+        val savedOnly = anySaved && !anyDue
+        val scheduled = anyDue || toDo || words.has(
+            "task", "tasks", "bill", "bills", "payment", "payments", "reminder", "reminders", "event", "events", "appointment", "appointments",
+        )
         Regex("(?i)\\b(in|within) (\\d{1,3}|a|an|one) (day|week|month)s?\\b").find(text)?.let { match ->
             val (way, number, unit) = match.destructured
-            val then = move(today, count(number), unit)
+            val within = way.lowercase() == "within"
+            if (!scheduled && !(within && savedOnly)) return@let
+            val days = if (within && savedOnly) {
+                span(move(today, -count(number), unit), today, match.value)
+            } else {
+                val then = move(today, count(number), unit)
+                span(if (within) today else then, then, match.value)
+            }
             val start = words.take(match.value)
-            if (start >= 0) place(start, span(if (way.lowercase() == "in") then else today, then, match.value))
+            if (start >= 0) place(start, days)
         }
         // "in March", "in March 2026": the latest one begun, or the next one for something due.
         Regex("(?i)\\b(?:in|during|from) (january|february|march|april|may|june|july|august|september|october|november|december)(?: (\\d{4}))?\\b")
@@ -495,6 +517,11 @@ object Interpreter {
     private val MONTHS = listOf(
         "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
     )
+
+    private val EXCLUSION_FILLERS = setOf("a", "an", "any", "the", "added", "extra", "using")
+
+    /** Words that name what is being looked for, so they are not part of what is left out. */
+    private val HEAD_NOUNS = setOf("recipe", "recipes", "dish", "dishes", "note", "notes", "link", "links", "film", "films", "movie", "movies", "book", "books")
 
     private val STOPWORDS = (
         "a an the i im me my mine you your we our it its this that these those them they their of in on at to for from with without by " +

@@ -13,7 +13,8 @@ class MediaLogicTest {
     private fun id3v2(body: ByteArray, footer: Boolean = false): ByteArray {
         val size = ByteArray(4) { (body.size shr (7 * (3 - it)) and 0x7f).toByte() }
         val head = "ID3".toByteArray() + byteArrayOf(4, 0, if (footer) 0x10 else 0) + size
-        return head + body + if (footer) ByteArray(10) else ByteArray(0)
+        // The footer repeats the header with its letters reversed.
+        return head + body + if (footer) "3DI".toByteArray() + head.copyOfRange(3, 10) else ByteArray(0)
     }
 
     private fun id3v1() = "TAGSecret title".toByteArray().copyOf(128)
@@ -35,6 +36,11 @@ class MediaLogicTest {
         assertArrayEquals(frames, stripMp3Tags(id3v2(title) + frames + id3v1()))
         assertArrayEquals(frames, stripMp3Tags(id3v2(title, footer = true) + id3v2(title) + frames))
         assertArrayEquals(frames, stripMp3Tags(frames + ape() + id3v1()))
+        // Appended tags: ID3v2.4 with its footer, and a Lyrics3 block whose six digits give its length.
+        assertArrayEquals(frames, stripMp3Tags(frames + id3v2(title, footer = true) + id3v1()))
+        val lyrics = "LYRICSBEGININD0000200AUT00006Secret"
+        val block = (lyrics + "%06dLYRICS200".format(lyrics.length)).toByteArray()
+        assertArrayEquals(frames, stripMp3Tags(frames + block + id3v1()))
         assertArrayEquals(frames, stripMp3Tags(frames))
     }
 

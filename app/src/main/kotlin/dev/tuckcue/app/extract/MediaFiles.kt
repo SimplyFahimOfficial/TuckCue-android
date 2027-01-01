@@ -215,15 +215,30 @@ fun stripMp3Tags(bytes: ByteArray): ByteArray {
         start = minOf(bytes.size, start + 10 + size + footer)
     }
     var end = bytes.size
-    if (end - 128 >= start && at(end - 128, "TAG")) {
-        end -= 128
-        if (end - 227 >= start && at(end - 227, "TAG+")) end -= 227
-    }
-    if (end - 32 >= start && at(end - 32, "APETAGEX")) {
-        fun number(offset: Int) = (0..3).sumOf { (bytes[offset + it].toInt() and 0xff).toLong() shl (8 * it) }
-        // The stated size leaves out the header, which flag bit 31 says is there.
-        val size = number(end - 20) + if (number(end - 12) and 0x80000000L != 0L) 32 else 0
-        end = maxOf(start.toLong(), end - size).toInt()
+    fun number(offset: Int) = (0..3).sumOf { (bytes[offset + it].toInt() and 0xff).toLong() shl (8 * it) }
+    // Tags are appended in no fixed order, so take them off until none is left at the end.
+    while (true) {
+        val before = end
+        if (end - 128 >= start && at(end - 128, "TAG")) {
+            end -= 128
+            if (end - 227 >= start && at(end - 227, "TAG+")) end -= 227
+        }
+        if (end - 32 >= start && at(end - 32, "APETAGEX")) {
+            // The stated size leaves out the header, which flag bit 31 says is there.
+            val size = number(end - 20) + if (number(end - 12) and 0x80000000L != 0L) 32 else 0
+            end = maxOf(start.toLong(), end - maxOf(32L, size)).toInt()
+        }
+        if (end - 10 >= start && at(end - 10, "3DI")) {
+            // An ID3v2.4 tag at the end: header, body and this footer.
+            var size = 0
+            for (i in end - 4 until end) size = (size shl 7) or (bytes[i].toInt() and 0x7f)
+            end = maxOf(start, end - size - 20)
+        }
+        if (end - 15 >= start && at(end - 9, "LYRICS200")) {
+            val size = String(bytes, end - 15, 6, Charsets.US_ASCII).toIntOrNull() ?: 0
+            end = maxOf(start, end - size - 15)
+        }
+        if (end == before) break
     }
     return bytes.copyOfRange(start, end)
 }

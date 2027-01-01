@@ -227,11 +227,14 @@ object LocalAnalyzer {
     // "₹1.5 lakh" is 150000, not 1.50. The lookahead keeps the k of "km" from counting.
     private val SCALE = "(\\s?(?:$SCALE_WORDS)|l)?(?![\\p{L}\\p{M}])"
 
-    /** After a large number "Cr" is a bank's "credit", not crore. */
-    private fun isCredit(word: String?, number: BigDecimal) = word?.trim().equals("cr", ignoreCase = true) && number >= BigDecimal(1000)
+    private val BANKING = Regex("(?i)\\b(?:credit(?:ed)?|debit(?:ed)?|balance|bal|a/c|acct|account)\\b")
 
-    internal fun multiplier(word: String?, number: BigDecimal): Long =
-        if (word == null || isCredit(word, number)) 1L else SCALES[word.trim().lowercase()] ?: 1L
+    /** A bank's "Cr" means credit: a large number written to the paisa, or beside account words. "₹1500 cr" is crore. */
+    private fun isCredit(word: String?, number: BigDecimal, context: String) = word?.trim().equals("cr", ignoreCase = true) &&
+        number >= BigDecimal(1000) && (number.scale() == 2 || BANKING.containsMatchIn(context))
+
+    internal fun multiplier(word: String?, number: BigDecimal, context: String = ""): Long =
+        if (word == null || isCredit(word, number, context)) 1L else SCALES[word.trim().lowercase()] ?: 1L
 
     // "12,50" is a decimal comma this parser does not read, so it records nothing rather than 12.
     private const val NUMBER = "(\\d+(?:\\.\\d{1,2})?)(?![\\d]|,\\d)"
@@ -255,11 +258,11 @@ object LocalAnalyzer {
             "৳", "bdt" -> "BDT"
             else -> "INR"
         }
-        val minor = value.multiply(BigDecimal.valueOf(multiplier(word, value))).movePointRight(2)
+        val minor = value.multiply(BigDecimal.valueOf(multiplier(word, value, sentence))).movePointRight(2)
         if (minor > BigDecimal.valueOf(Long.MAX_VALUE)) {
             null
         } else {
-            AmountHit(minor.toLong(), currency, original.trim().take(200), m.value, unsure = isCredit(word, value))
+            AmountHit(minor.toLong(), currency, original.trim().take(200), m.value, unsure = isCredit(word, value, sentence))
         }
     }.toList()
 }

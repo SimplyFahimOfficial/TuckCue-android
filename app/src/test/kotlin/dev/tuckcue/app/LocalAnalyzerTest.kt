@@ -129,6 +129,8 @@ class LocalAnalyzerTest {
         assertEquals(listOf(500_000L to true), stored("INR 5,000.00 Cr credited"))
         assertEquals(listOf(2_500_000_000L to false), stored("Budget Rs 2.5 Cr"))
         assertEquals(listOf(1_000_000_000_000L to "INR"), amounts("Rs 1000 crore"))
+        assertEquals(listOf(1_500_000_000_000L to "INR"), amounts("Revenue ₹ 1500 cr this year"))
+        assertEquals(listOf(500_000L to "INR"), amounts("Rs 5,000 Cr, balance updated"))
     }
 
     @Test
