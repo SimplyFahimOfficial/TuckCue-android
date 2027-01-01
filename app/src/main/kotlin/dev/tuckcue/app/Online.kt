@@ -73,8 +73,11 @@ class Online(
         tmp = MediaTemp.tracks(context), now = now,
     )
 
+    /** Also used for catalog lookups the owner asks for. */
+    val fetcher: Fetcher = fetcher ?: SourceClient(::gate)
+
     val retriever = Retriever(
-        repository, settings, fetcher ?: SourceClient(::gate), ::thumbnail, { gate(Purpose.PAGE) },
+        repository, settings, this.fetcher, ::thumbnail, { gate(Purpose.PAGE) },
         retrieved = { ai.considerAuto(it) }, now = now,
     )
 
@@ -90,7 +93,7 @@ class Online(
             return
         }
         // Approved requests are not held behind a long retrieval queue.
-        val next = listOfNotNull(retriever.run { ai.run() }, ai.run(), media.run()).minOrNull()
+        val next = listOfNotNull(retriever.run { ai.run(); media.run() }, ai.run(), media.run()).minOrNull()
         if (!schedule) return
         val open = gate(Purpose.PAGE)
         val waiting = repository.online.pendingSources().isNotEmpty() || repository.online.jobs().isNotEmpty() ||
