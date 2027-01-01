@@ -2,31 +2,50 @@ package dev.tuckcue.app
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.tuckcue.app.analysis.AnalysisPipeline
+import dev.tuckcue.app.extract.ContentExtractor
+import dev.tuckcue.app.extract.Extraction
+import dev.tuckcue.app.extract.Ocr
+import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.storage.Backup
+import dev.tuckcue.app.storage.BatchState
+import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.ChatTurn
 import dev.tuckcue.app.storage.ContentSegment
 import dev.tuckcue.app.storage.EncryptedDatabase
 import dev.tuckcue.app.storage.Entry
 import dev.tuckcue.app.storage.EntryFields
 import dev.tuckcue.app.storage.EntryStatus
+import dev.tuckcue.app.storage.EntryState
 import dev.tuckcue.app.storage.EntryType
+import dev.tuckcue.app.storage.ImportBatch
+import dev.tuckcue.app.storage.ImportEntry
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.PlanEntry
+import dev.tuckcue.app.storage.ReadableExport
 import dev.tuckcue.app.storage.Relation
 import dev.tuckcue.app.storage.RelationKind
+import dev.tuckcue.app.storage.Reminder
+import dev.tuckcue.app.storage.Resurfaced
 import dev.tuckcue.app.storage.SavedSearch
 import dev.tuckcue.app.storage.SegmentKind
 import dev.tuckcue.app.storage.StudyCard
+import dev.tuckcue.app.storage.putReading
+import dev.tuckcue.app.storage.syncTranscript
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
+import java.util.zip.ZipInputStream
 
 /** The tables M7 to M9 add: they survive upgrade, backup, restore, merge and deletion. */
 @RunWith(AndroidJUnit4::class)
@@ -52,8 +71,180 @@ class FoundationTest {
         knowledge.insert(PlanEntry(plan = "Weekend", note = "popcorn"))
         knowledge.insert(ContentSegment(itemId = film.id, kind = SegmentKind.TRANSCRIPT, startMs = 1_000, text = "quokkaline", source = "x", createdAt = 4))
         knowledge.insert(ChatTurn(question = "what", answer = "this", sources = film.uuid, origin = "On this phone", createdAt = 6))
+        // A removed first file, so the kept one's id differs from the one a restore gives it.
+        repository.detach(attach(film.id, "removed").id)
+        val file = attach(film.id, "added")
+        knowledge.insert(
+            ContentSegment(itemId = film.id, attachmentId = file.id, kind = SegmentKind.PAGE, page = 1, text = "from the added file", source = "x", createdAt = 4),
+        )
+        knowledge.put(Resurfaced(film.id, shownAt = 8, dismissed = true))
         repository.refreshIndex(film.id)
         return film to other
+    }
+
+    private suspend fun attach(itemId: Long, content: String) =
+        repository.attach(itemId, repository.attachments.write(content.byteInputStream()), "$content.txt", "text/plain")!!
+
+    private fun segment(itemId: Long, kind: SegmentKind, text: String, page: Int? = null, startMs: Long? = null, file: Long = 0) =
+        ContentSegment(itemId = itemId, attachmentId = file, kind = kind, page = page, startMs = startMs, text = text, source = "x", createdAt = 4)
+
+    private suspend fun archive() =
+        ByteArrayOutputStream().also { Backup(repository, iterations = 10_000).export(it, passphrase) }.toByteArray()
+
+    @Test
+    fun differentDetailsBlockAMerge(): Unit = runBlocking {
+        val kept = item("Same words")
+        val other = item("Same words")
+        val knowledge = repository.knowledge
+        knowledge.put(Entry(kept.id, EntryType.BOOK, fields = EntryFields.write(mapOf("author" to "One")), updatedAt = 1))
+        knowledge.put(Entry(other.id, EntryType.BOOK, fields = EntryFields.write(mapOf("author" to "Two")), updatedAt = 2))
+        assertFalse(repository.merge(kept.id, other.id, 9))
+        assertEquals(
+            listOf("One", "Two"),
+            listOf(kept, other).map { EntryFields.read(knowledge.entry(it.id)!!.fields)["author"] },
+        )
+        // Only when and where they were typed differs: nothing to choose between.
+        knowledge.put(knowledge.entry(kept.id)!!.copy(itemId = other.id, updatedAt = 3))
+        assertTrue(repository.merge(kept.id, other.id, 9))
+    }
+
+    @Test
+    fun replacingAFailedCaptureFillsTheBlankDetails(): Unit = runBlocking {
+        val failed = repository.insert(Item(kind = Kind.FILE, title = "f", captureStatus = CaptureStatus.FAILED, createdAt = 1))
+        val stored = repository.attachments.write("synthetic".byteInputStream())
+        val saved = repository.insert(Item(kind = Kind.FILE, title = "s", attachment = stored.name, sha256 = stored.sha256, createdAt = 2))
+        val knowledge = repository.knowledge
+        knowledge.put(Entry(saved.id, EntryType.BOOK, fields = EntryFields.write(mapOf("author" to "Kept")), updatedAt = 2))
+        knowledge.put(
+            Entry(failed.id, EntryType.BOOK, EntryStatus.DONE, EntryFields.write(mapOf("author" to "Other", "isbn" to "123")), "manual", 1),
+        )
+        repository.replaceFailed(failed.id, saved.id, 3)
+        val entry = knowledge.entry(saved.id)!!
+        assertEquals(EntryStatus.DONE, entry.status)
+        assertEquals(mapOf("author" to "Kept", "isbn" to "123"), EntryFields.read(entry.fields))
+    }
+
+    @Test
+    fun answersAndImportRecordsFollowAMergedItemIntoDeletion(): Unit = runBlocking {
+        val kept = item("Same words")
+        val other = item("Same words")
+        repository.knowledge.insert(
+            ChatTurn(question = "q", answer = "quoted", sources = "${other.uuid} ${kept.uuid}", origin = "On this phone", createdAt = 1),
+        )
+        val batch = repository.online.insert(ImportBatch(name = "b", state = BatchState.DONE, createdAt = 1))
+        repository.online.insert(
+            listOf(
+                ImportEntry(
+                    batchId = batch, url = "https://example.invalid/a", title = "a", folder = "", tags = "",
+                    state = EntryState.SAVED, itemId = other.id,
+                ),
+            ),
+        )
+        assertTrue(repository.merge(kept.id, other.id, 9))
+        assertEquals(listOf(kept.uuid), repository.knowledge.turns().map { it.sources })
+        assertEquals(listOf(kept.id), repository.online.entries(batch).map { it.itemId })
+        repository.delete(kept.id)
+        assertEquals(emptyList<Any>(), repository.knowledge.turns())
+        assertEquals(emptyList<Any>(), repository.online.entries(batch))
+    }
+
+    @Test
+    fun restoringAfterAMergeKeepsTheMovedCardAndReminderOnce(): Unit = runBlocking {
+        val kept = item("Same words")
+        val other = item("Same words")
+        repository.knowledge.insert(StudyCard(itemId = other.id, front = "Q", back = "A", dueDay = 10, createdAt = 3))
+        repository.reminders.insert(Reminder(itemId = other.id, text = "t", startLocal = "2099-01-01T09:00", nextAt = Long.MAX_VALUE / 2))
+        val archive = archive()
+        assertTrue(repository.merge(kept.id, other.id, 9))
+        assertEquals(1, Backup(repository).restore(archive.inputStream(), passphrase).added)
+        assertEquals(1, repository.knowledge.cards(kept.id).size)
+        assertEquals(listOf(kept.id), repository.reminders.all().map { it.itemId })
+    }
+
+    @Test
+    fun aPageReadAfterItsFileWasRemovedIsNotStored(): Unit = runBlocking {
+        val holder = item("Holder")
+        val file = attach(holder.id, "pages")
+        repository.detach(file.id)
+        assertFalse(repository.putReading(segment(holder.id, SegmentKind.PAGE, "late words", page = 1, file = file.id)))
+        assertEquals(emptyList<Any>(), repository.knowledge.segments(holder.id))
+    }
+
+    /** Merges the item holding two added files while the first is being read, then runs [after]. */
+    private suspend fun mergedWhileReading(after: () -> Unit): Pair<Item, Result<Unit>> {
+        val kept = item("Same words")
+        val other = item("Same words")
+        attach(other.id, "one")
+        attach(other.id, "two")
+        var merged = false
+        val pipeline = AnalysisPipeline(repository, ContentExtractor(repository.attachments, Ocr(targetContext))) {
+            if (!merged) {
+                merged = true
+                assertTrue(repository.merge(kept.id, other.id, 9))
+                after()
+            }
+            Extraction("read words")
+        }
+        return kept to runCatching { pipeline.analyze(other.id) }
+    }
+
+    @Test
+    fun aMergeWhileFilesAreReadDoesNotWriteTheDroppedItemBack(): Unit = runBlocking {
+        val (kept, outcome) = mergedWhileReading {}
+        outcome.getOrThrow()
+        assertEquals(listOf("read words", "read words"), repository.library.attachments(kept.id).map { it.extractedText })
+    }
+
+    @Test
+    fun aMergeFollowedByCancellationLeavesTheMovedFileWaiting(): Unit = runBlocking {
+        val (kept, outcome) = mergedWhileReading { throw CancellationException("stopped") }
+        assertTrue("$outcome", outcome.exceptionOrNull() is CancellationException)
+        assertEquals(
+            List(2) { AnalysisStatus.PENDING to 0 },
+            repository.library.attachments(kept.id).map { it.status to it.attempts },
+        )
+    }
+
+    @Test
+    fun anExportSaysHowManyDraftsItLeftOut(): Unit = runBlocking {
+        val note = item("Drafted")
+        repository.library.putDraft(note.id, note.title, "typed", note.title, note.body, 1)
+        val report = Backup(repository, iterations = 10_000).export(ByteArrayOutputStream(), passphrase)
+        assertEquals(1, report.unsavedDrafts)
+    }
+
+    @Test
+    fun matchesInPagesRecordingsAndPicturesAreShownWithTheirPlace(): Unit = runBlocking {
+        val holder = item("Synthetic holder")
+        val knowledge = repository.knowledge
+        knowledge.insert(segment(holder.id, SegmentKind.PAGE, "the zebrafinch appendix", page = 23))
+        knowledge.insert(segment(holder.id, SegmentKind.TRANSCRIPT, "a wombatron remark", startMs = 83_000))
+        knowledge.insert(segment(holder.id, SegmentKind.VISION, "a quibblesome sign"))
+        // Also makes the transcript the item's extracted text, and indexes all of it.
+        repository.syncTranscript(holder.id, 0)
+        suspend fun snippet(word: String) =
+            repository.search(word).let { (query, results) -> repository.snippets(query, results).getValue(holder.id) }
+        val page = snippet("zebrafinch")
+        assertEquals("Page 23 · the zebrafinch appendix", page.text)
+        assertEquals("zebrafinch", page.text.substring(page.highlights.single()))
+        assertEquals("1:23 · a wombatron remark", snippet("wombatron").text)
+        assertEquals("a quibblesome sign", snippet("quibblesome").text)
+    }
+
+    @Test
+    fun theReadableExportHoldsLinksAndSavedSearches(): Unit = runBlocking {
+        val (film, other) = everything()
+        val bytes = ByteArrayOutputStream().also { ReadableExport(repository).export(it) }.toByteArray()
+        val entries = buildMap {
+            ZipInputStream(bytes.inputStream()).use { zip ->
+                generateSequence { zip.nextEntry }.forEach { put(it.name, zip.readBytes().decodeToString()) }
+            }
+        }
+        assertEquals(
+            "${film.title} (item ${film.id}): related: ${other.title} (item ${other.id})",
+            entries["links.md"],
+        )
+        assertEquals("Films: kind:movie", entries["searches.md"])
     }
 
     @Test
@@ -79,7 +270,12 @@ class FoundationTest {
             assertEquals(1, knowledge.savedSearches().size)
             assertEquals(1, knowledge.cards(film.id).size)
             assertEquals(2, knowledge.planEntries().size)
-            assertEquals("quokkaline", knowledge.segments(film.id).single().text)
+            val file = clean.repository.library.attachments(film.id).single()
+            assertEquals(
+                listOf("from the added file" to file.id, "quokkaline" to 0L),
+                knowledge.segments(film.id).map { it.text to it.attachmentId },
+            )
+            assertEquals(listOf(Resurfaced(film.id, 8, dismissed = true)), knowledge.resurfaced())
             assertEquals(1, knowledge.turns().size)
             assertEquals(listOf(film.id), clean.repository.search("quokkaline").second.map { it.id })
         }
@@ -94,7 +290,8 @@ class FoundationTest {
         assertEquals(EntryType.MOVIE, knowledge.entry(kept.id)!!.type)
         assertEquals(other.id, knowledge.observeRelated(kept.id).first().single().itemId)
         assertEquals(1, knowledge.cards(kept.id).size)
-        assertEquals(1, knowledge.segments(kept.id).size)
+        assertEquals(2, knowledge.segments(kept.id).size)
+        assertEquals(listOf(Resurfaced(kept.id, 8, dismissed = true)), knowledge.resurfaced())
         assertEquals(kept.id, knowledge.planEntries().first { it.note == "watch" }.itemId)
         repository.delete(kept.id)
         assertNull(knowledge.entry(kept.id))
