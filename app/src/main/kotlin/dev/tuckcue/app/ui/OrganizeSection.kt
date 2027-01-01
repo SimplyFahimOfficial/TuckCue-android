@@ -1,6 +1,9 @@
 package dev.tuckcue.app.ui
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
@@ -46,20 +49,17 @@ fun OrganizeSection(viewModel: MainViewModel) {
     val counts = entries.groupingBy { it.type }.eachCount()
 
     Column {
-        SectionHeader("By type")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-            EntryType.entries.forEach { type ->
+        // One scrolling row, used shelves first, so the folders and items below stay in view.
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            EntryType.entries.sortedByDescending { counts[it] ?: 0 }.forEach { type ->
                 AssistChip(
                     onClick = { viewModel.open(Route.type(type.name)) },
-                    label = { Text("${shelfTitle(type)} (${counts[type] ?: 0})") },
+                    label = { Text(counts[type]?.let { "${shelfTitle(type)} ($it)" } ?: shelfTitle(type)) },
                 )
             }
             AssistChip(onClick = { viewModel.open(Route.STUDY) }, label = { Text("Study cards") })
         }
-        SectionHeader("Smart collections")
-        if (searches.isEmpty()) {
-            Text("Search, then tap Save search to keep it here.", style = MaterialTheme.typography.bodySmall)
-        }
+        if (searches.isNotEmpty()) SectionHeader("Smart collections")
         Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
             searches.forEach { search ->
                 Panel(onClick = { viewModel.search(search.query) }) {

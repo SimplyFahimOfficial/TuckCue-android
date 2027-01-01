@@ -1,6 +1,12 @@
 package dev.tuckcue.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -75,9 +81,7 @@ fun HomeScreen(viewModel: MainViewModel, pickers: Pickers) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                         Button(enabled = canSave, onClick = { viewModel.saveDraft(Kind.NOTE) }) { Text("Save note") }
                         OutlinedButton(enabled = canSave, onClick = { viewModel.saveDraft(Kind.TASK) }) { Text("Save task") }
-                        TextButton(onClick = pickers.images) { Text("Import screenshot") }
-                        TextButton(onClick = pickers.files) { Text("Import file") }
-                        MediaQuickActions(viewModel, pickers)
+                        AddMenu(viewModel, pickers)
                     }
                 }
             }
@@ -114,6 +118,25 @@ fun HomeScreen(viewModel: MainViewModel, pickers: Pickers) {
                     onTrash = { viewModel.trash(item.id) },
                 )
             }
+        }
+    }
+}
+
+/** Every other way in, behind one button so the saved items stay in view. */
+@Composable
+private fun AddMenu(viewModel: MainViewModel, pickers: Pickers) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }) { Text("Add…") }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            fun choose(action: () -> Unit) {
+                open = false
+                action()
+            }
+            DropdownMenuItem({ Text("Screenshot or photo") }, onClick = { choose(pickers.images) })
+            DropdownMenuItem({ Text("File") }, onClick = { choose(pickers.files) })
+            DropdownMenuItem({ Text("Take photo") }, onClick = { choose(pickers.photo) })
+            DropdownMenuItem({ Text("Record audio") }, onClick = { choose { viewModel.open(Route.RECORD) } })
         }
     }
 }

@@ -96,10 +96,3 @@ fun MediaJobPanel(job: MediaJob) {
         }
     }
 }
-
-/** On Home, beside the imports: the two ways of capturing something that is not yet a file. */
-@Composable
-fun MediaQuickActions(viewModel: MainViewModel, pickers: Pickers) {
-    TextButton(onClick = pickers.photo) { Text("Take photo") }
-    TextButton(onClick = { viewModel.open(Route.RECORD) }) { Text("Record audio") }
-}
