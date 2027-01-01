@@ -19,6 +19,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
+import dev.tuckcue.app.storage.LinkState
+import dev.tuckcue.app.storage.Source
 import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.ui.MainViewModel
 import dev.tuckcue.app.ui.ReadingPlace
@@ -143,6 +145,26 @@ class AppShellTest {
             compose.waitUntil(30_000) { compose.onAllNodesWithText(title).fetchSemanticsNodes().isEmpty() }
         } finally {
             app.repository.delete(item.id)
+        }
+    }
+
+    @Test
+    fun aListPicturesTheCoverThenTheImageThenTheLinksPicture(): Unit = runBlocking {
+        TestLibrary().use { library ->
+            val repository = library.repository
+            suspend fun item(title: String, kind: Kind, attachment: String? = null, cover: String? = null) =
+                repository.insert(Item(kind = kind, title = title, createdAt = 1, attachment = attachment, cover = cover))
+            val image = item("image", Kind.IMAGE, attachment = "original")
+            val covered = item("covered", Kind.IMAGE, attachment = "original", cover = "cover")
+            item("file", Kind.FILE, attachment = "original")
+            val link = item("link", Kind.URL)
+            repository.putSource(Source(link.id, LinkState.ARTICLE, url = "https://example.com/x", imageFile = "page"))
+            assertEquals(
+                mapOf("image" to "original", "covered" to "cover", "file" to null, "link" to "page"),
+                repository.items.observePage(10).first().associate { it.title to it.thumbnail },
+            )
+            // Search results are whole items, which must agree with the list rows.
+            assertEquals(listOf("original", "cover"), listOf(image.thumbnail, covered.thumbnail))
         }
     }
 

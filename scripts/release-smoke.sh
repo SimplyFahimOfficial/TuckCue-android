@@ -269,7 +269,8 @@ say "snoozed reminder delivered again"
 press 'Done'
 open_app
 ui tap 'SMOKETEXT'
-ui wait '.* none · done'
+# The reminder can be below the fold, and only a tap scrolls to it; tapping the line does nothing.
+ui tap '.* none · done'
 say "Done completed the reminder"
 
 # Every backup that existed before the run is still there, byte for byte.

@@ -33,6 +33,16 @@ import dev.tuckcue.app.analysis.Part
 import dev.tuckcue.app.analysis.Selection
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import android.content.Intent
+import dev.tuckcue.app.assistant.AssistantViewModel
+import dev.tuckcue.app.capture.ShareActivity
 import org.junit.Rule
 import dev.tuckcue.app.ui.Route
 import dev.tuckcue.app.ui.TasksTab
@@ -267,6 +277,141 @@ class ScreenshotTest {
         compose.waitForIdle()
         val bitmap = instrumentation.uiAutomation.takeScreenshot()
         File(directory, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 90, it) }
+    }
+
+    /** Runs [block] once in light and once in dark, with a fresh activity for it to use. */
+    private fun inBothThemes(block: (night: String) -> Unit) {
+        try {
+            for ((mode, name) in listOf("no" to "light", "yes" to "dark")) {
+                shell("cmd uimode night $mode")
+                Thread.sleep(2_000)
+                block(name)
+            }
+        } finally {
+            shell("cmd uimode night no")
+        }
+    }
+
+    /** Opens the app, lets [set] choose what it shows, and hands over for the pictures. */
+    private fun show(set: (MainViewModel) -> Unit, then: (ActivityScenario<MainActivity>) -> Unit) =
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { set(androidx.lifecycle.ViewModelProvider(it)[MainViewModel::class.java]) }
+            then(scenario)
+        }
+
+    private fun tap(text: String) = compose.onNodeWithText(text).performClick()
+
+    /** A task with a start day, a blocker and a field of the owner's own, and two copies of one note. */
+    private fun seedOthers(): Long = runBlocking {
+        val repository = app.repository
+        val today = LocalDate.now().toEpochDay()
+        val now = System.currentTimeMillis()
+        val task = repository.insert(Item(kind = Kind.TASK, title = "Assemble the bookshelf", createdAt = now, dueDay = today + 5))
+        repository.setStart(task.id, today + 2)
+        repository.block(task.id, titled("Buy a notebook"), now)
+        repository.setCustom(task.id, "Room", "Study")
+        val weekend = repository.library.collections().single { it.name == "Weekend" }
+        repository.setCollectionCover(weekend.id, cover())
+        repository.library.join(weekend.id, titled("Lemon rice recipe"))
+        repository.setCover(titled("The Synthetic Voyage"), cover())
+        repeat(2) { repository.insert(Item(kind = Kind.NOTE, title = "Library hours", body = "Open nine to five on weekdays.", createdAt = now)) }
+        repository.knowledge.insert(PlanEntry(plan = "Pantry", note = "2 kg rice"))
+        task.id
+    }
+
+    private fun cover(): ByteArray {
+        val bitmap = Bitmap.createBitmap(640, 360, Bitmap.Config.ARGB_8888)
+        Canvas(bitmap).apply {
+            drawColor(Color.rgb(6, 78, 59))
+            drawCircle(460f, 120f, 70f, Paint().apply { color = Color.rgb(198, 246, 107); isAntiAlias = true })
+        }
+        return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray()
+    }
+
+    @Test
+    fun captureTheOtherScreens() {
+        seed()
+        val task = seedOthers()
+        val weekend = runBlocking { app.repository.library.collections().single { it.name == "Weekend" }.id }
+        inBothThemes { night ->
+            show({ it.welcome.value = true }) { capture("onboarding-$night", "Welcome to TuckCue") }
+            show({}) {
+                capture("fab-home-$night", "Recently saved")
+                compose.onNodeWithContentDescription("Create").performClick()
+                capture("create-menu-$night", "Plan entry")
+            }
+            show({ if (!it.grid.value) it.toggleGrid() }) {
+                capture("grid-$night", "Recently saved")
+                it.onActivity { activity -> androidx.lifecycle.ViewModelProvider(activity)[MainViewModel::class.java].toggleGrid() }
+            }
+            show({ it.open(Route.item(task)) }) { capture("task-detail-$night", "Blocked by: Buy a notebook") }
+            show({ it.open(Route.collection(weekend)) }) {
+                capture("collection-$night", "Lemon rice recipe")
+                tap("Arrange items")
+                capture("collection-order-$night", "Up")
+            }
+            show({ it.open(Route.DUPLICATES) }) {
+                capture("duplicates-$night", "Merge these 2")
+                tap("Merge these 2")
+                capture("merge-preview-$night", "This cannot be undone")
+            }
+            show({ it.tab(Route.PLAN) }) { capture("pantry-$night", "2 kg rice") }
+            show({ it.open(Route.item(recipeLink())) }) {
+                compose.waitUntil(30_000) {
+                    compose.onAllNodesWithText("Make grocery list").fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.onNodeWithText("Make grocery list").performScrollTo().performClick()
+                capture("grocery-$night", "Servings")
+            }
+            show({ it.open(Route.STUDY) }) {
+                capture("study-question-$night", "What turns litmus red?")
+                tap("Show answer")
+                capture("study-answer-$night", "An acid.")
+            }
+            show({ it.open(Route.SETTINGS) }) {
+                compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Export encrypted backup"))
+                tap("Export encrypted backup")
+                capture("backup-$night", "Protect this backup")
+            }
+            show({ it.tab(Route.LIBRARY); it.search("notes about trip") }) { capture("search-chips-$night", "type: note") }
+            show({ it.tab(Route.ASSISTANT) }) {
+                it.onActivity { activity ->
+                    androidx.lifecycle.ViewModelProvider(activity)[AssistantViewModel::class.java].ask("what tasks are due today?")
+                }
+                capture("assistant-result-$night", "Understood as")
+            }
+            val share = Intent(targetContext, ShareActivity::class.java).setAction(Intent.ACTION_SEND)
+                .setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Synthetic ticket number $night 4821")
+            ActivityScenario.launch<ShareActivity>(share).use { capture("share-sheet-$night", "Saved to TuckCue") }
+        }
+    }
+
+    /** The largest font size Android offers, on the screens used most. */
+    @Test
+    fun captureTheLargestText() {
+        val (note, _) = seed()
+        val task = seedOthers()
+        val screens = listOf(
+            Triple("home", Route.HOME, "Today"), Triple("library", Route.LIBRARY, "Weekend"),
+            Triple("tasks", Route.TASKS, "Renew library card"), Triple("plan", Route.PLAN, "Meals"),
+            Triple("ask", Route.ASSISTANT, "Answers come from your library"),
+            Triple("note", Route.item(note), "Before leaving"), Triple("task-detail", Route.item(task), "Blocked by: Buy a notebook"),
+            Triple("editor", Route.edit(note), "Before leaving"), Triple("settings", Route.SETTINGS, "Intelligence settings"),
+        )
+        try {
+            shell("settings put system font_scale 2.0")
+            Thread.sleep(2_000)
+            for ((name, route, expected) in screens) {
+                show({
+                    it.tab(Route.HOME)
+                    if (route != Route.HOME) {
+                        if (route in TABS) it.tab(route) else it.open(route)
+                    }
+                }) { capture("$name-xl", expected) }
+            }
+        } finally {
+            shell("settings put system font_scale 1.0")
+        }
     }
 
     @Test

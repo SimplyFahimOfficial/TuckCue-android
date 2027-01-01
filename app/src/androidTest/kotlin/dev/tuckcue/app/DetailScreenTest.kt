@@ -18,6 +18,7 @@ import dev.tuckcue.app.ui.MainViewModel
 import dev.tuckcue.app.ui.Route
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -65,6 +66,24 @@ class DetailScreenTest {
             waitFor("Remove lease.txt?")
             compose.onNode(hasText("Remove") and hasAnyAncestor(isDialog())).performClick()
             compose.waitUntil(30_000) { files() == 0 }
+        } finally {
+            runBlocking { app.repository.delete(item.id) }
+        }
+    }
+
+    @Test
+    fun aSectionWithNothingToDoStartsClosedAndOpensOnATap() {
+        val item = runBlocking {
+            app.ready.await()
+            app.repository.insert(Item(kind = Kind.NOTE, title = "Synthetic plain note", createdAt = 1))
+        }
+        fun shows(text: String) = compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+        try {
+            open(item.id)
+            waitFor("Privacy")
+            assertFalse(shows("Stays on this phone"))
+            compose.onNodeWithText("Privacy").performScrollTo().performClick()
+            waitFor("Stays on this phone")
         } finally {
             runBlocking { app.repository.delete(item.id) }
         }
