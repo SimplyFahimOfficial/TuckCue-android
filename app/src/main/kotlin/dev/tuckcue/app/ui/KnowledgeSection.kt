@@ -326,6 +326,7 @@ private fun relationLabel(related: Related) = when (related.kind) {
     RelationKind.EXTRACTED_FROM -> if (related.outgoing) "Made from" else "Used in"
     RelationKind.PART_OF -> if (related.outgoing) "Part of" else "Contains"
     RelationKind.TASK_FOR -> if (related.outgoing) "Task for" else "Has task"
+    RelationKind.BLOCKED_BY -> if (related.outgoing) "Blocked by" else "Blocks"
 }
 
 @Composable

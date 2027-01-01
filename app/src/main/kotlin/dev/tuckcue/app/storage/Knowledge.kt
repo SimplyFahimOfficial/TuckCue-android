@@ -37,7 +37,8 @@ data class Entry(
     val updatedAt: Long,
 )
 
-enum class RelationKind { RELATED, EXTRACTED_FROM, PART_OF, TASK_FOR }
+/** BLOCKED_BY reads "from is blocked by to"; only [Repository.block] adds one, so there are no cycles. */
+enum class RelationKind { RELATED, EXTRACTED_FROM, PART_OF, TASK_FOR, BLOCKED_BY }
 
 /** A reversible link between two items. Read in both directions, so one row is also the backlink. */
 @Serializable
@@ -59,6 +60,9 @@ data class Relation(
 
 /** A related item as shown on the other one. [outgoing] is true when this item is the "from" side. */
 data class Related(val relationId: Long, val itemId: Long, val title: String, val kind: RelationKind, val outgoing: Boolean)
+
+/** A task another one waits on. */
+data class Blocker(val relationId: Long, val itemId: Long, val title: String, val done: Boolean)
 
 /** A typed item as listed on its type's screen. */
 data class Shelved(@Embedded val entry: Entry, val title: String, val kind: Kind, val sourceUrl: String?)
@@ -258,6 +262,20 @@ interface KnowledgeDao {
     @Query("SELECT * FROM relations ORDER BY id")
     suspend fun relations(): List<Relation>
 
+    @Query(
+        "SELECT relations.id AS relationId, items.id AS itemId, items.title, items.completedAt IS NOT NULL AS done " +
+            "FROM relations JOIN items ON items.id = relations.toId " +
+            "WHERE relations.fromId = :itemId AND relations.kind = 'BLOCKED_BY' AND items.deletedAt IS NULL ORDER BY relations.id",
+    )
+    fun observeBlockers(itemId: Long): Flow<List<Blocker>>
+
+    @Query("SELECT * FROM relations WHERE kind = 'BLOCKED_BY'")
+    suspend fun dependencies(): List<Relation>
+
+    /** What waited on [from] waits on [to] instead. */
+    @Query("UPDATE OR IGNORE relations SET toId = :to WHERE toId = :from AND kind = 'BLOCKED_BY'")
+    suspend fun moveWaiting(from: Long, to: Long)
+
     @Insert suspend fun insert(search: SavedSearch): Long
 
     @Update suspend fun update(search: SavedSearch)
@@ -402,7 +420,8 @@ interface KnowledgeDao {
     @Query(
         "SELECT items.id, title, kind, createdAt, lastOpenedAt, dueDay, completedAt, userTags, linkState, entries.status AS status " +
             "FROM items LEFT JOIN entries ON entries.itemId = items.id WHERE deletedAt IS NULL AND archivedAt IS NULL " +
-            "AND captureStatus = 'SAVED' AND completedAt IS NULL AND (dueDay BETWEEN :from AND :to OR entries.status = 'ACTIVE' " +
+            "AND captureStatus = 'SAVED' AND completedAt IS NULL AND (items.startDay IS NULL OR items.startDay <= :from) " +
+            "AND (dueDay BETWEEN :from AND :to OR entries.status = 'ACTIVE' " +
             "OR (lastOpenedAt IS NULL AND linkState IN ('ARTICLE', 'PARTIAL')) OR createdAt >= :since " +
             "OR items.id IN (SELECT itemId FROM facts WHERE type IN ('DATE', 'ACTION') AND state != 'DISMISSED' " +
             "AND value BETWEEN :from AND :to) OR items.id IN (SELECT itemId FROM entries WHERE " + ENTRY_DAY +

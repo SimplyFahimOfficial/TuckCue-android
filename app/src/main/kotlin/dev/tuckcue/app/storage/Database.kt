@@ -89,6 +89,12 @@ data class Item(
     override val linkState: LinkState? = null,
     /** When the owner last opened it, for resurfacing what was forgotten. */
     val lastOpenedAt: Long? = null,
+    /** Tasks only: the epoch day before which it is not yet due now. Due days and reminders ignore it. */
+    override val startDay: Long? = null,
+    /** The owner's own name and value pairs, as JSON written by [EntryFields]; empty when there are none. */
+    @ColumnInfo(defaultValue = "") val custom: String = "",
+    /** File name of the cover picture inside the encrypted attachment store. */
+    val cover: String? = null,
 ) : Listed
 
 object Tags {
@@ -118,6 +124,8 @@ data class ItemCollection(
     val uuid: String = UUID.randomUUID().toString(),
     val name: String,
     val isPrivate: Boolean = false,
+    /** File name of the cover picture inside the encrypted attachment store. */
+    val cover: String? = null,
 )
 
 @Entity(
@@ -129,7 +137,12 @@ data class ItemCollection(
     ],
     indices = [Index("itemId")],
 )
-data class Membership(val collectionId: Long, val itemId: Long)
+data class Membership(
+    val collectionId: Long,
+    val itemId: Long,
+    /** The owner's order within the collection; 0 until they arrange it, which lists new members first. */
+    @ColumnInfo(defaultValue = "0") val position: Int = 0,
+)
 
 /** A file added to an item, beside the captured original the item row itself holds. */
 @Serializable
@@ -182,6 +195,7 @@ interface Listed {
     val analysisNote: String
     val completedAt: Long?
     val dueDay: Long?
+    val startDay: Long?
     val linkState: LinkState?
 }
 
@@ -201,10 +215,15 @@ data class ListEntry(
     /** The start of a task's text, for checklist progress; empty for other kinds. */
     val preview: String,
     override val linkState: LinkState?,
+    override val startDay: Long?,
+    /** A task waiting on another that is still open. */
+    val blocked: Boolean,
 ) : Listed
 
 private const val ENTRY = "items.id, items.kind, items.title, captureStatus, analysisStatus, analysisNote, createdAt, completedAt, " +
-    "dueDay, favorite, priority, recurrence, linkState, CASE WHEN items.kind = 'TASK' THEN substr(body, 1, 4000) ELSE '' END AS preview"
+    "dueDay, favorite, priority, recurrence, linkState, CASE WHEN items.kind = 'TASK' THEN substr(body, 1, 4000) ELSE '' END AS preview, " +
+    "startDay, EXISTS(SELECT 1 FROM relations JOIN items AS blocker ON blocker.id = relations.toId WHERE relations.fromId = items.id " +
+    "AND relations.kind = 'BLOCKED_BY' AND blocker.completedAt IS NULL AND blocker.deletedAt IS NULL) AS blocked"
 
 fun defaultPrivacy(kind: Kind) =
     if (kind == Kind.NOTE || kind == Kind.TASK || kind == Kind.TEXT) Privacy.PRIVATE else Privacy.PREVIEW
@@ -334,14 +353,16 @@ interface ItemDao {
 
     @Query(
         "SELECT (SELECT count(*) FROM items WHERE attachment = :name) + (SELECT count(*) FROM attachments WHERE file = :name) + " +
-            "(SELECT count(*) FROM sources WHERE imageFile = :name)",
+            "(SELECT count(*) FROM sources WHERE imageFile = :name) + (SELECT count(*) FROM items WHERE cover = :name) + " +
+            "(SELECT count(*) FROM collections WHERE cover = :name)",
     )
     suspend fun attachmentUses(name: String): Int
 
     /** Every file a row points to; anything else in the store is deleted as a leftover. */
     @Query(
         "SELECT attachment FROM items WHERE attachment IS NOT NULL UNION SELECT file FROM attachments " +
-            "UNION SELECT imageFile FROM sources WHERE imageFile IS NOT NULL",
+            "UNION SELECT imageFile FROM sources WHERE imageFile IS NOT NULL " +
+            "UNION SELECT cover FROM items WHERE cover IS NOT NULL UNION SELECT cover FROM collections WHERE cover IS NOT NULL",
     )
     suspend fun attachmentNames(): List<String>
 
@@ -396,7 +417,8 @@ interface ItemDao {
 
     @Query(
         "SELECT $ENTRY FROM items JOIN memberships ON memberships.itemId = items.id " +
-            "WHERE collectionId = :collectionId AND deletedAt IS NULL AND archivedAt IS NULL ORDER BY createdAt DESC LIMIT :limit",
+            "WHERE collectionId = :collectionId AND deletedAt IS NULL AND archivedAt IS NULL " +
+            "ORDER BY position, createdAt DESC, items.id DESC LIMIT :limit",
     )
     fun observeInCollection(collectionId: Long, limit: Int): Flow<List<ListEntry>>
 
@@ -559,6 +581,19 @@ interface LibraryDao {
     @Query("SELECT * FROM collections ORDER BY name COLLATE NOCASE")
     fun observeCollections(): Flow<List<ItemCollection>>
 
+    @Query("SELECT * FROM collections WHERE id = :id")
+    suspend fun collection(id: Long): ItemCollection?
+
+    @Query("SELECT * FROM memberships")
+    suspend fun memberships(): List<Membership>
+
+    @Query("UPDATE memberships SET position = :position WHERE collectionId = :collectionId AND itemId = :itemId")
+    suspend fun setPosition(collectionId: Long, itemId: Long, position: Int)
+
+    /** Places move with them; where [to] is already a member its own place stays. */
+    @Query("UPDATE OR IGNORE memberships SET itemId = :to WHERE itemId = :from")
+    suspend fun moveMemberships(from: Long, to: Long)
+
     @Query("INSERT OR IGNORE INTO memberships(collectionId, itemId) VALUES (:collectionId, :itemId)")
     suspend fun join(collectionId: Long, itemId: Long)
 
@@ -618,7 +653,7 @@ interface LibraryDao {
         Entry::class, Relation::class, SavedSearch::class, StudyCard::class, PlanEntry::class, ContentSegment::class,
         MediaJob::class, ChatTurn::class, Resurfaced::class,
     ],
-    version = 7,
+    version = 8,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
         AutoMigration(from = 2, to = 3),
@@ -626,6 +661,7 @@ interface LibraryDao {
         AutoMigration(from = 4, to = 5),
         AutoMigration(from = 5, to = 6, spec = RequestIds::class),
         AutoMigration(from = 6, to = 7),
+        AutoMigration(from = 7, to = 8),
     ],
 )
 abstract class TuckCueDatabase : RoomDatabase() {
