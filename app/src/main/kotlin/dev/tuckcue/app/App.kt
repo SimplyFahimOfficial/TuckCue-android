@@ -10,6 +10,7 @@ import dev.tuckcue.app.capture.Importer
 import dev.tuckcue.app.extract.ContentExtractor
 import dev.tuckcue.app.extract.Ocr
 import dev.tuckcue.app.network.UrlRules
+import dev.tuckcue.app.search.Multilingual
 import dev.tuckcue.app.security.AppLock
 import dev.tuckcue.app.storage.AttachmentStore
 import dev.tuckcue.app.storage.Backup
@@ -104,6 +105,12 @@ class App : Application() {
                 Briefing.schedule(this@App)
                 online.resume()
                 reminders.purgeTrash(repository, processStart - TRASH_DAYS * 86_400_000L)
+                // Items indexed by an older version lack the sound keys used to search across scripts.
+                val search = getSharedPreferences("search", MODE_PRIVATE)
+                if (search.getInt("index", 1) < Multilingual.INDEX_VERSION) {
+                    repository.rebuildIndex()
+                    search.edit().putInt("index", Multilingual.INDEX_VERSION).apply()
+                }
             } catch (e: Exception) {
                 // Recovery runs again next launch; a failure here must not crash the app.
                 Log.e("TuckCue", "Startup recovery failed: ${e.javaClass.simpleName}")

@@ -63,6 +63,8 @@ class SearchBenchmarkTest {
                 "twoWords" to "exam physics",
                 "hindi" to "परीक्षा",
                 "bengali" to "পরীক্ষা",
+                // Latin letters that find the Hindi and Bengali words through their sound keys.
+                "romanised" to "pariksha",
                 "rare" to "ref123",
                 "amount" to "amount<500",
                 "dateRange" to "after:2027-03-01 before:2027-03-07",

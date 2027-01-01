@@ -4,6 +4,7 @@ import androidx.room3.withWriteTransaction
 import dev.tuckcue.app.capture.SharedText
 import dev.tuckcue.app.extract.LocalAnalyzer
 import dev.tuckcue.app.extract.LocalFacts
+import dev.tuckcue.app.search.Multilingual
 import dev.tuckcue.app.search.SearchQuery
 import dev.tuckcue.app.search.Search
 import dev.tuckcue.app.search.Snippet
@@ -609,6 +610,7 @@ class Repository(
         val details = knowledge.entry(item.id)?.let { EntryFields.values(it.fields) + it.type.label }.orEmpty()
         val text = listOf(item.title, item.body, item.sourceUrl.orEmpty(), item.extractedText, item.summary, item.tags, item.userTags) +
             added + page + read + details
-        items.index(item.id, LocalAnalyzer.normalize(text.joinToString("\n")))
+        val normal = LocalAnalyzer.normalize(text.joinToString("\n"))
+        items.index(item.id, normal + "\n" + Multilingual.indexForms(normal))
     }
 }
