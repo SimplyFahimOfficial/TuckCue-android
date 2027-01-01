@@ -13,6 +13,10 @@ import dev.tuckcue.app.analysis.AiFact
 import dev.tuckcue.app.analysis.AnalysisWorker
 import dev.tuckcue.app.analysis.ProviderId
 import dev.tuckcue.app.policy.Budget
+import dev.tuckcue.app.sources.LinkTable
+import dev.tuckcue.app.sources.LinkTables
+import dev.tuckcue.app.sources.Mapping
+import dev.tuckcue.app.sources.TableProblem
 import dev.tuckcue.app.sources.Parsed
 import dev.tuckcue.app.storage.AiJob
 import dev.tuckcue.app.storage.AiResult
@@ -124,7 +128,26 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     /** Positions in the preview that the owner unticked. */
     val excluded = mutableStateOf(emptySet<Int>())
 
+    /** A CSV or JSON list waiting for its columns to be chosen. */
+    val table = MutableStateFlow<LinkTable?>(null)
+    val mapping = mutableStateOf(Mapping(-1))
+
+    private fun show(found: LinkTable) {
+        mapping.value = LinkTables.guess(found)
+        table.value = found
+    }
+
+    /** The dry run: what [mapping] would import, checked against the library. Nothing is saved. */
+    suspend fun dryRun(found: LinkTable, mapping: Mapping): Parsed {
+        app.ready.await()
+        return withContext(Dispatchers.Default) { online.imports.mark(LinkTables.read(found, mapping)) }
+    }
+
+    /** From the column choice to the list of links to tick. */
+    fun choose(parsed: Parsed) = show(parsed)
+
     private fun show(parsed: Parsed) {
+        table.value = null
         excluded.value = emptySet()
         importPreview.value = parsed
     }
@@ -140,12 +163,20 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
 
     fun preview(text: String, name: String = "Pasted links") = act {
         importName = name
-        val parsed = imports.preview(text)
-        show(parsed)
-        if (parsed.candidates.isEmpty()) "No web links were found." else null
+        // Pasted JSON gets the column choice too; anything that only looks like it is read as a list.
+        val json = text.trimStart().let { it.startsWith("[") || it.startsWith("{") }
+        val found = if (json) runCatching { LinkTables.json(text) }.getOrNull() else null
+        if (found != null) {
+            show(found)
+            null
+        } else {
+            val parsed = imports.preview(text)
+            show(parsed)
+            if (parsed.candidates.isEmpty()) "No web links were found." else null
+        }
     }
 
-    /** Reads a bookmark export or a text file of links, up to 10 MB. */
+    /** Reads a bookmark export, a CSV or JSON list, or a text file of links, up to 10 MB. */
     fun previewFile(uri: Uri) = act {
         val (name, text) = withContext(Dispatchers.IO) {
             val resolver = app.contentResolver
@@ -166,9 +197,19 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             name to bytes.decodeToString()
         }
         importName = name
-        val parsed = imports.preview(text)
-        show(parsed)
-        if (parsed.candidates.isEmpty()) "No web links were found in that file." else null
+        val extension = name.substringAfterLast('.', "").lowercase()
+        if (extension in setOf("csv", "tsv", "json")) {
+            try {
+                show(if (extension == "json") LinkTables.json(text) else LinkTables.csv(text))
+                null
+            } catch (e: TableProblem) {
+                e.message
+            }
+        } else {
+            val parsed = imports.preview(text)
+            show(parsed)
+            if (parsed.candidates.isEmpty()) "No web links were found in that file." else null
+        }
     }
 
     private companion object {

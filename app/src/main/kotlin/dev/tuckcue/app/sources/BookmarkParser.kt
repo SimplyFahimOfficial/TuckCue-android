@@ -15,8 +15,16 @@ data class ImportCandidate(
     val duplicate: Boolean = false,
 )
 
-/** [skipped] counts entries that are not web links; [truncated] that the list was cut at the limit. */
-data class Parsed(val candidates: List<ImportCandidate>, val skipped: Int, val truncated: Boolean)
+/**
+ * [skipped] counts entries that are not web links; [truncated] that the list was cut at the limit.
+ * [problems] says which rows of a table were skipped, and why.
+ */
+data class Parsed(
+    val candidates: List<ImportCandidate>,
+    val skipped: Int,
+    val truncated: Boolean,
+    val problems: List<RowProblem> = emptyList(),
+)
 
 /** Reads a browser's bookmark export (the Netscape HTML format) or a plain list of links. */
 object BookmarkParser {
@@ -81,7 +89,8 @@ object BookmarkParser {
         return found to skipped
     }
 
-    private fun web(url: String): String? = url.trim().takeIf { value ->
+    /** [url] trimmed, if it is an http or https link of reasonable length. */
+    fun web(url: String): String? = url.trim().takeIf { value ->
         value.length <= 2_048 && runCatching {
             val uri = URI(value)
             (uri.scheme.equals("http", true) || uri.scheme.equals("https", true)) && !uri.rawAuthority.isNullOrEmpty()

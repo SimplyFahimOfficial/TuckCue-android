@@ -142,7 +142,14 @@ fun TuckCueScreen(viewModel: MainViewModel) {
             exportIds = it.toLongArray()
             createSelected.launch("tuckcue-selected-${LocalDate.now()}.zip")
         },
-        importFile = { pickImport.launch(arrayOf("text/html", "text/plain", "application/xhtml+xml", "application/octet-stream")) },
+        importFile = {
+            pickImport.launch(
+                arrayOf(
+                    "text/html", "text/plain", "application/xhtml+xml", "application/octet-stream", "application/json",
+                    "text/csv", "text/comma-separated-values", "text/tab-separated-values",
+                ),
+            )
+        },
         photo = {
             val (name, uri) = media.newCapture()
             capture = name

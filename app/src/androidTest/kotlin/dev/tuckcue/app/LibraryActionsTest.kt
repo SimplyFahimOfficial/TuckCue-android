@@ -2,6 +2,8 @@ package dev.tuckcue.app
 
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.tuckcue.app.sources.BatchImport
+import dev.tuckcue.app.sources.LinkTables
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.ItemCollection
 import dev.tuckcue.app.storage.Kind
@@ -100,6 +102,23 @@ class LibraryActionsTest {
             }
         } finally {
             app.repository.library.deleteCollection(collection)
+        }
+    }
+
+    @Test
+    fun aMappedTableIsCheckedAgainstTheLibraryWithoutSaving(): Unit = runBlocking {
+        app.ready.await()
+        TestLibrary().use { library ->
+            val repository = library.repository
+            repository.insert(
+                Item(kind = Kind.URL, title = "Held", body = "https://example.com/a", sourceUrl = "https://example.com/a", createdAt = 1),
+            )
+            val table = LinkTables.csv("url,title\nhttps://example.com/a,A\nhttps://example.com/b,B\nftp://example.com/c,C")
+            val imports = BatchImport(repository, app.online.retriever)
+            val parsed = imports.mark(LinkTables.read(table, LinkTables.guess(table)))
+            assertEquals(listOf(true, false), parsed.candidates.map { it.duplicate })
+            assertEquals(1, parsed.problems.size)
+            assertEquals(1, repository.items.all().size)
         }
     }
 
