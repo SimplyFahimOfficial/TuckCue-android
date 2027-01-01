@@ -1,6 +1,6 @@
 # AI providers and cost controls
 
-Checked against official documentation on **31 December 2026**, and again after the stabilization pass the same day; nothing had changed. TuckCue 0.4.0 implements both providers against mocks. **No live inference has been run**, because no credentials exist in development or CI. The target is ₹0 in recurring service costs.
+Checked against official documentation on **31 December 2026**, and again after the stabilization pass the same day; nothing had changed. TuckCue 0.5.0 implements both providers against mocks. **No live inference has been run**, because no credentials exist in development or CI. The target is ₹0 in recurring service costs.
 
 ## What TuckCue offers
 
@@ -11,7 +11,7 @@ Checked against official documentation on **31 December 2026**, and again after 
 
 TuckCue caps what it sends at about 4,000 tokens of content, about 700 tokens of instructions and schema, and 3,000 output tokens. That fits inside Groq's free tokens-per-minute limit for one request. Longer content is cut, and the preview says so. There is no chunking.
 
-Other text models are not offered. Embedding models belong to M9.
+Other text models are not offered. M9 uses no embedding model; see [the measured recall](M9_NOTES.md#semantic-pack-not-built).
 
 ### Recordings and pictures (M7)
 

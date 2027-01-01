@@ -82,6 +82,24 @@ Example of a candidate before user confirmation
 - Each provider call is one request. Retries go through the queue, so every retry is rechecked.
 - Backup format 4 adds retrieved pages and AI results and reads formats 1 to 3.
 
+## As built in 0.5.0
+
+| Package | Contents |
+|---|---|
+| `extract` | Also media files and temporary plaintext, video frames, PDF pages, EPUB and XLSX |
+| `analysis` | Also `MediaProvider` and `MediaQueue` for approved recordings and pictures |
+| `planning` | Entry types, grocery lists, study intervals, plans, places, catalog lookup |
+| `assistant` | Fixed-rule question reading, local retrieval, extractive summaries, consented cloud answers |
+| `search` | Sound keys and synonyms across Latin, Devanagari and Bengali |
+| `tasks` | Also resurfacing and the weekly summary |
+| `widget` | A four-button capture widget that reads nothing from the library |
+
+- Schema 7, auto-migrated from 6: `entries`, `relations`, `saved_searches`, `study_cards`, `plan_entries`, `segments`, `media_jobs`, `chat_turns`, `resurfaced`; `items.lastOpenedAt` and `usage.audioSeconds`.
+- Text located in a file (page, time or area) is a `segments` row. The owner's corrections are kept when the file is read again.
+- One daily usage meter covers text, media and assistant requests, rechecked inside the write that reserves it.
+- A recording is written as `*.part` in `noBackupFilesDir/pending`, renamed when finished, and deleted only once an item holds it.
+- Backup format 5 adds the schema 7 tables and reads formats 1 to 4.
+
 ## Failure cases to preserve
 
 | Situation | Expected outcome |

@@ -1,6 +1,6 @@
 # M9: personal assistant and search
 
-Status: implemented and unit tested. The instrumentation tests compile but have not been run on an emulator or a phone, and no live AI provider has been called.
+Status: implemented, unit tested and run on emulators in CI. Nothing has run on a phone, and no live AI provider has been called.
 
 ## What is implemented
 
@@ -45,15 +45,14 @@ These figures are optimistic. The same author wrote the items, the queries and t
 ## Tests
 
 - JVM: query interpretation (the milestone examples, Hindi, Bengali, follow-ups, chip removal), transliteration and highlighting, the evaluation set, citation validation, resurfacing selection, quiet hours and extractive summary.
-- Instrumentation, not yet run: `AssistantTest` (retrieval), `AssistantCloudTest` (private exclusion, redaction, citations, rechecks, budget), `TransliteratedSearchTest` (FTS5), and a romanised query in `SearchBenchmarkTest`.
+- Instrumentation, in CI: `AssistantTest` (retrieval), `AssistantCloudTest` (private exclusion, redaction, citations, rechecks, budget), `TransliteratedSearchTest` (FTS5), and a romanised query in `SearchBenchmarkTest`.
 - `StorageTest` now expects the Hindi word for book to find the Bengali one too.
 
 ## Limits
 
-- The 250 ms p95 target at 10,000 records has not been measured for this change. Run `SearchBenchmarkTest`; `rebuildIndexMs` also shows how long the one-time reindex blocks other writes.
+- The 250 ms p95 target at 10,000 records is met on emulators ([report](M7_M10_REPORT.md#performance)), not yet measured on a phone. The one-time reindex runs in batches, so saves are not held up behind it.
 - Sound keys ignore some vowel differences, so unrelated short words can collide. Words spelt by English convention in Indic script often do not match.
 - Rules misread free phrasing. Unrecognised words become search words, all of which must match.
 - A follow-up's cloud preview sends the follow-up text, not the earlier question.
 - Redaction misses names and prose addresses. Read the preview.
-- A summary can be opened from Ask results or a collection, not from the item screen.
-- Notifications, shortcuts, the widget, TalkBack, dark mode and large text have not been checked on a device.
+- Notifications, shortcuts, the widget and TalkBack have not been checked on a phone.

@@ -1,6 +1,6 @@
 # TuckCue roadmap
 
-**Current stage** · M1 to M6 implemented, M0 still open. None of M1 to M6 has run on a phone, and no live provider call has been made. Details are in the [M0 report](M0_FEASIBILITY.md), the [M1/M2 report](M1_M2_REPORT.md), the [M3/M4 report](M3_M4_REPORT.md) and the [M5/M6 report](M5_M6_REPORT.md).
+**Current stage** · M1 to M10 implemented, M0 still open. None of M1 to M10 has run on a phone, no live provider call has been made and no signed release exists. Details are in the [M0 report](M0_FEASIBILITY.md), the [M1/M2 report](M1_M2_REPORT.md), the [M3/M4 report](M3_M4_REPORT.md), the [M5/M6 report](M5_M6_REPORT.md) and the [M7–M10 report](M7_M10_REPORT.md).
 
 | Milestone | State |
 |---|---|
@@ -11,6 +11,10 @@
 | M4 | Implemented, emulator-checked. Alerts on a phone are pending |
 | M5 | Implemented, checked with mock servers and emulators. Real websites, YouTube and social links on a phone are pending |
 | M6 | Implemented, checked with mocked providers. Live Cloudflare and Groq calls are pending |
+| M7 | Implemented, checked with mocked providers and emulators. Live vision and transcription, and recording, camera and video on a phone, are pending |
+| M8 | Implemented, emulator-checked. Live catalog lookups and maps on a phone are pending |
+| M9 | Implemented, emulator-checked. No semantic pack (measured recall below). Notifications, widget and shortcuts on a phone are pending |
+| M10 | Partly done: backup, restore, upgrade, accessibility and performance checks on emulators. The signed release, TalkBack, and phone measurements are pending |
 
 | M0 exit check | State |
 |---|---|

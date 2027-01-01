@@ -21,17 +21,17 @@ The media queue follows the AI queue: one job per item with a random request id,
 
 - JVM unit tests (`MediaProviderTest`, `DocumentsTest`): request bodies, both transcript shapes, malformed and oversized replies, instructions injected into replies, status mapping, the byte upload against a local server, EPUB and XLSX reading and expansion bounds.
 - `testDebugUnitTest`, `assembleDebug`, `assembleDebugAndroidTest`, `lintDebug` and `scripts/check-network-policy.sh` pass.
-- Instrumentation tests (`MediaQueueTest`, `MediaReadingTest`, `MediaPlaybackTest`, `CaptureSaveTest`) are compiled. **They have not been run**; they need a device or emulator.
+- Instrumentation tests (`MediaQueueTest`, `MediaReadingTest`, `MediaPlaybackTest`, `CaptureSaveTest`) run in CI on API 28 and 36 emulators; results are in the [M7–M10 report](M7_M10_REPORT.md).
 
 ## Not verified
 
 - No live provider request. Reply shapes, limits and prices come from the M7 brief. Picture requests turn Gemma's reasoning off so it does not use up the 2,000-token reply limit; that has not been tried live. It is unknown whether the 1,800 input tokens assumed for a picture are enough.
-- No screen was looked at on a device: layout, large fonts, TalkBack, dark mode, drag selection, video surface and PDF zoom are untested.
+- The media, PDF, record and review screens are in the CI screenshots. TalkBack, drag selection, the video surface and PDF zoom have not been tried on a device.
 - Recording, the recorder's error path, the camera hand-off, video playback, audio focus and headphone removal have no automated test.
 
 ## Limits
 
-- A capture that keeps failing to save stays waiting; there is no screen to view or discard it.
+- A capture that keeps failing to save stays waiting, listed in Settings with *Try again* and *Discard*. It cannot be played from there.
 - A recording stops and is saved when the app leaves the foreground or the screen is left. There is no background recording. Maximum three hours.
 - Cloudflare uploads are capped at 10 MB (about 40 minutes of TuckCue's own recordings), Groq at just under 25 MB. There is no splitting of longer recordings.
 - Sound is separated from a video only when the phone's MP4 writer accepts its format (AAC does). Other formats are refused with a message.
