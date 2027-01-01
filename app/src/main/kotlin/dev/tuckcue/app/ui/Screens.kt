@@ -19,6 +19,7 @@ import androidx.compose.animation.core.SeekableTransitionState
 import androidx.compose.animation.core.rememberTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,6 +62,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tuckcue.app.App
@@ -275,7 +277,7 @@ private fun Shell(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pi
                                 selected = stack.first() == it.route,
                                 onClick = { viewModel.tab(it.route) },
                                 icon = { Icon(painterResource(it.icon), null) },
-                                label = { Text(it.label) },
+                                label = { TabLabel(it.label) },
                             )
                         }
                     }
@@ -292,7 +294,7 @@ private fun Shell(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pi
                                     selected = route == it.route,
                                     onClick = { viewModel.tab(it.route) },
                                     icon = { Icon(painterResource(it.icon), null) },
-                                    label = { Text(it.label) },
+                                    label = { TabLabel(it.label) },
                                 )
                             }
                         }
@@ -333,6 +335,11 @@ private fun Shell(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pi
         }
     }
 }
+
+/** Shrinks rather than breaking a word over two lines at very large text. */
+@Composable
+private fun TabLabel(text: String) =
+    Text(text, maxLines = 1, autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = MaterialTheme.typography.labelMedium.fontSize))
 
 @Composable
 private fun androidx.compose.foundation.layout.ColumnScope.Destination(

@@ -392,8 +392,9 @@ class ScreenshotTest {
         val (note, _) = seed()
         val task = seedOthers()
         val screens = listOf(
-            Triple("home", Route.HOME, "Today"), Triple("library", Route.LIBRARY, "Weekend"),
-            Triple("tasks", Route.TASKS, "Renew library card"), Triple("plan", Route.PLAN, "Meals"),
+            // Lazy lists only compose what fits, and little does at this size.
+            Triple("home", Route.HOME, "Today"), Triple("library", Route.LIBRARY, "Filter and sort"),
+            Triple("tasks", Route.TASKS, "Add a task"), Triple("plan", Route.PLAN, "Meals"),
             Triple("ask", Route.ASSISTANT, "Answers come from your library"),
             Triple("note", Route.item(note), "Before leaving"), Triple("task-detail", Route.item(task), "Blocked by: Buy a notebook"),
             Triple("editor", Route.edit(note), "Before leaving"), Triple("settings", Route.SETTINGS, "Intelligence settings"),

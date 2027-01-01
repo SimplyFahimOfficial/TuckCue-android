@@ -3,7 +3,6 @@ package dev.tuckcue.app.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -374,7 +373,7 @@ private fun GroupRow(
 ) {
     Panel(onClick, modifier) {
         Row(
-            Modifier.padding(Space.s + Space.xs).heightIn(min = 40.dp),
+            Modifier.padding(horizontal = Space.s + Space.xs, vertical = Space.s),
             horizontalArrangement = Arrangement.spacedBy(Space.s + Space.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {

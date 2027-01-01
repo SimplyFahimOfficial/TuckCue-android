@@ -251,9 +251,9 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
                 OutlinedButton(onClick = { pickers.replace(item.id) }) { Text("Pick the file again") }
             }
 
-            // Filing and marking sit under the title, within reach before any scrolling.
+            // Filing and marking sit under the title in one row, so the content itself stays in view.
             if (!trashed) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                     if (item.kind == Kind.TASK) {
                         CheckChip(
                             selected = item.completedAt != null,

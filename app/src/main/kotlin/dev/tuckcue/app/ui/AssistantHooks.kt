@@ -126,7 +126,10 @@ fun AssistantScreen(viewModel: MainViewModel) {
         if (answer == null) {
             item(key = "examples") {
                 Text("Answers come from your library, on this phone.", style = MaterialTheme.typography.bodyMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(Space.s),
+                    verticalArrangement = Arrangement.spacedBy(Space.xs),
+                ) {
                     EXAMPLES.forEach { AssistChip(onClick = { ask(it) }, label = { Text(it) }) }
                 }
             }

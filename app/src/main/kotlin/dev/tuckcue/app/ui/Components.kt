@@ -184,7 +184,7 @@ fun Page(modifier: Modifier = Modifier, state: LazyListState = rememberLazyListS
 
 @Composable
 fun SectionHeader(title: String, modifier: Modifier = Modifier, action: @Composable () -> Unit = {}) {
-    Row(modifier.fillMaxWidth().padding(top = Space.m).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().padding(top = Space.m), verticalAlignment = Alignment.CenterVertically) {
         Text(
             title,
             Modifier.weight(1f).semantics { heading() },
