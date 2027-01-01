@@ -255,6 +255,9 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
                     OutlinedButton(onClick = { assistant.summarize(item.id); viewModel.tab(Route.ASSISTANT) }) {
                         Text("Summarise on this phone")
                     }
+                    OutlinedButton(onClick = { assistant.askAbout(listOf(item.id)); viewModel.tab(Route.ASSISTANT) }) {
+                        Text("Ask about this")
+                    }
                 }
             }
 

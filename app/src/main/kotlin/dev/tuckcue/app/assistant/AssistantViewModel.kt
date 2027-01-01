@@ -5,6 +5,8 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.tuckcue.app.App
+import dev.tuckcue.app.analysis.AnalysisWorker
+import dev.tuckcue.app.planning.Organizer
 import dev.tuckcue.app.network.NetworkMode
 import dev.tuckcue.app.storage.ChatTurn
 import dev.tuckcue.app.storage.Item
@@ -36,6 +38,8 @@ data class AssistantState(
     val sending: Boolean = false,
     val cloud: CloudAnswer? = null,
     val cloudError: String? = null,
+    /** Items picked in the Library or on an item's screen; questions read only these. */
+    val scope: List<Long> = emptyList(),
 )
 
 /** A past turn with the items it rested on that still exist. */
@@ -100,11 +104,33 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         val text = question.trim().take(500)
         if (text.isEmpty()) return
         val previous = state.value.answer?.request
-        work { run(text, Interpreter.interpret(text, LocalDate.now(), previous), record = true) }
+        val scope = state.value.scope
+        work { run(text, Interpreter.interpret(text, LocalDate.now(), previous).copy(only = scope), record = true) }
+    }
+
+    /** Starts over with only [ids] to answer from. */
+    fun askAbout(ids: List<Long>) {
+        sending?.cancel()
+        val chosen = ids.take(MAX_SCOPE)
+        state.update { AssistantState(collectionId = it.collectionId, scope = chosen) }
+        work { run(if (chosen.size == 1) "About one item" else "About ${chosen.size} items", Request(only = chosen), record = false) }
+    }
+
+    /** Keeps the answer on screen as a note of its own, linked to the items it cites. */
+    fun saveAsNote(open: (Long) -> Unit) {
+        val current = state.value
+        val answer = current.answer ?: return
+        work {
+            val cited = current.cloud?.cited?.map { it.itemId }.orEmpty().ifEmpty { answer.hits.map { it.item.id } }
+            val note = Organizer(app.repository).noteFrom(current.question, noteText(answer, current.cloud), cited, System.currentTimeMillis())
+            AnalysisWorker.enqueue(app, note.id)
+            withContext(Dispatchers.Main) { open(note.id) }
+        }
     }
 
     /** Runs the same question without one filter the owner says was misread. */
     fun remove(chip: Chip) {
+        if (chip.type == Chip.Type.SCOPE) state.update { it.copy(scope = emptyList()) }
         val current = state.value
         val request = current.answer?.request?.without(chip) ?: return
         work { run(current.question, request, record = false) }
@@ -238,5 +264,23 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         const val ON_PHONE = "On this phone"
         private const val PICKS = 4
         private const val SOURCES_SHOWN = 5
+        private const val MAX_SCOPE = 200
+
+        /** The answer with the words it rests on, so the note stands by itself. */
+        fun noteText(answer: Answer, cloud: CloudAnswer?): String = buildString {
+            appendLine(answer.headline)
+            answer.note?.let { appendLine(it) }
+            cloud?.let { appendLine("\nFrom ${it.origin}. Check it against the sources.\n${it.text}") }
+            answer.summary.filter { it.sentences.isNotEmpty() }.forEach { part ->
+                appendLine("\n${part.item.title}")
+                part.sentences.forEach { appendLine("• $it") }
+            }
+            answer.planned.forEach { appendLine("• $it") }
+            if (answer.hits.isNotEmpty()) appendLine("\nSources")
+            answer.hits.forEach { hit ->
+                appendLine("• ${hit.item.title}")
+                hit.quote?.let { appendLine("  “${it.trim()}”") }
+            }
+        }.trim()
     }
 }

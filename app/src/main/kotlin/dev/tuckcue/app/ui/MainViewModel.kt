@@ -29,6 +29,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dev.tuckcue.app.App
 import dev.tuckcue.app.analysis.AnalysisWorker
+import dev.tuckcue.app.assistant.Assistant
+import dev.tuckcue.app.assistant.Chip
 import dev.tuckcue.app.search.SearchQuery
 import dev.tuckcue.app.search.Snippet
 import dev.tuckcue.app.storage.Fact
@@ -83,6 +85,10 @@ data class ListState(
     val items: List<Listed> = emptyList(),
     val filters: String = "",
     val searching: Boolean = false,
+    /** Filters read from the words of the search, each removable. */
+    val chips: List<Chip> = emptyList(),
+    /** Lines of plans that link no item and say the searched words. */
+    val planned: List<String> = emptyList(),
     val loading: Boolean = true,
     val snippets: Map<Long, Snippet> = emptyMap(),
     /** The list was cut off at its current length. */
@@ -371,9 +377,27 @@ class MainViewModel @JvmOverloads constructor(
     /** Doubling keeps the total rows read within twice what is shown. */
     fun loadMore() = listLimit.update { it * 2 }
 
+    /** Labels of the interpreted filters the owner took away from the current search. */
+    private val removedFilters = MutableStateFlow(emptyList<String>())
+
+    fun removeFilter(chip: Chip) = removedFilters.update { it + chip.label }
+
+    fun restoreFilters() {
+        removedFilters.value = emptyList()
+    }
+
     fun search(text: String) {
         query.value = text
+        restoreFilters()
         listLimit.value = PAGE
+    }
+
+    /** The sites links are saved from, for the filter. */
+    suspend fun sites(): List<String> = withContext(Dispatchers.Default) {
+        app.ready.await()
+        app.repository.items.sourceUrls()
+            .mapNotNull { runCatching { java.net.URI(it.trim()).host?.lowercase()?.removePrefix("www.") }.getOrNull() }
+            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }.take(30)
     }
 
     /** The whole library, or one folder or collection, listed or searched. */
@@ -389,10 +413,22 @@ class MainViewModel @JvmOverloads constructor(
             return source.map { ListState(it, parsed.describe(), loading = false, more = it.size >= limit) }
         }
         // The one-row page only reports that something changed, so the search runs again.
-        return app.repository.reminders.observeSearchable().mapLatest {
-            val (query, results) = app.repository.search(text, limit, folderId, collectionId)
+        return combine(app.repository.reminders.observeSearchable(), removedFilters, ::Pair).mapLatest { (_, removed) ->
+            val (query, results, chips) = Assistant(app.repository).library(text, limit, folderId, collectionId, removed)
             val snippets = app.repository.snippets(query, results)
-            ListState(results, query.describe(), searching = true, loading = false, snippets = snippets, more = results.size >= limit)
+            val about = listOfNotNull(
+                "No item has every word; these are the closest.".takeIf { query.match == SearchQuery.Match.CLOSEST },
+                query.describe().ifEmpty { null },
+            ).joinToString(" ")
+            val planned = if (folderId == null && collectionId == null && chips.isEmpty()) {
+                app.repository.planMatches(query.terms)
+            } else {
+                emptyList()
+            }
+            ListState(
+                results, about, searching = true, loading = false, snippets = snippets, more = results.size >= limit,
+                chips = chips, planned = planned,
+            )
         }
     }
 

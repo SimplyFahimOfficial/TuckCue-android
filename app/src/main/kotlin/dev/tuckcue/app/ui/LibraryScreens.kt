@@ -1,42 +1,46 @@
 package dev.tuckcue.app.ui
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.MaterialTheme
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.InputChip
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tuckcue.app.App
 import dev.tuckcue.app.R
 import dev.tuckcue.app.storage.Folder
 import java.time.LocalDate
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.material3.AssistChip
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.foundation.lazy.rememberLazyListState
 
 private val typeFilters = listOf("Notes" to "type:note", "Tasks" to "type:task", "Links" to "type:url", "Images" to "type:image", "PDFs" to "type:pdf", "Files" to "type:file")
 
@@ -109,6 +113,7 @@ fun LibraryScreen(viewModel: MainViewModel, pickers: Pickers) {
                     )
                 }
             }
+            InterpretedFilters(viewModel, state)
         }
         if (query.isBlank()) {
             item(key = "organize") { OrganizeSection(viewModel) }
@@ -148,7 +153,7 @@ fun LibraryScreen(viewModel: MainViewModel, pickers: Pickers) {
         }
     }
 
-    if (filtering) FilterDialog(query, viewModel::search) { filtering = false }
+    if (filtering) FilterDialog(viewModel, query, viewModel::search) { filtering = false }
     creating?.let { kind ->
         NameDialog(
             if (kind == "folder") "New folder" else "New collection",
@@ -198,6 +203,8 @@ private fun SelectionBar(
     }
     TopBar("${selection.size} selected", onBack = clear)
     FlowRow(Modifier.padding(horizontal = Space.m), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+        val assistant = assistantViewModel()
+        TextButton(onClick = { act { assistant.askAbout(selection); viewModel.tab(Route.ASSISTANT) } }) { Text("Ask about these") }
         TextButton(onClick = { act { viewModel.setFavorite(selection, !favourites) } }) {
             Text(if (favourites) "Unfavourite" else "Favourite")
         }
@@ -234,10 +241,30 @@ private fun SelectionBar(
     }
 }
 
+/** The filters read from the search words, so a misread one can be taken away; and matching plan lines. */
+@Composable
+private fun InterpretedFilters(viewModel: MainViewModel, state: ListState) {
+    if (state.chips.isNotEmpty()) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            state.chips.forEach { chip ->
+                InputChip(
+                    selected = false,
+                    onClick = { viewModel.removeFilter(chip) },
+                    label = { Text(chip.label) },
+                    trailingIcon = { Text("✕") },
+                    modifier = Modifier.semantics { contentDescription = "Remove filter ${chip.label}" },
+                )
+            }
+        }
+    }
+    state.planned.forEach { Text("From your plans: $it", style = MaterialTheme.typography.bodyMedium) }
+}
+
 /** Every choice becomes a word in the search box, so what is applied is always visible. */
 @Composable
-private fun FilterDialog(query: String, apply: (String) -> Unit, onDismiss: () -> Unit) {
+private fun FilterDialog(viewModel: MainViewModel, query: String, apply: (String) -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val sites by produceState(emptyList<String>()) { value = viewModel.sites() }
     var amount by rememberSaveable { mutableStateOf<String?>(null) }
     ChoiceDialog("Filter and sort", onDismiss) {
         Text("Sort", style = MaterialTheme.typography.titleSmall)
@@ -257,6 +284,15 @@ private fun FilterDialog(query: String, apply: (String) -> Unit, onDismiss: () -
                     Text("$label: ${value ?: "any"}")
                 }
                 if (value != null) TextButton(onClick = { apply(filtered(query, prefix, null)) }) { Text("Clear") }
+            }
+        }
+        if (sites.isNotEmpty()) {
+            Text("Saved from site", style = MaterialTheme.typography.titleSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                sites.forEach { site ->
+                    val on = "site:$site" in query.split(' ')
+                    CheckChip(selected = on, onClick = { apply(filtered(query, "site:", "site:$site".takeUnless { on })) }, label = site)
+                }
             }
         }
         listOf("Amount at least" to "amount>", "Amount at most" to "amount<").forEach { (label, prefix) ->
@@ -340,7 +376,10 @@ fun FolderScreen(viewModel: MainViewModel, pickers: Pickers, id: Long) {
         }
     }
     Page {
-        item(key = "search") { ScopedSearch(query) { query = it } }
+        item(key = "search") {
+            ScopedSearch(query) { viewModel.restoreFilters(); query = it }
+            InterpretedFilters(viewModel, state)
+        }
         val children = folders.filter { it.parentId == id }
         if (query.isBlank()) items(children, key = { "f${it.id}" }) { FolderRow(viewModel, it) }
         if (!state.loading && state.items.isEmpty()) {
@@ -394,7 +433,10 @@ fun CollectionScreen(viewModel: MainViewModel, pickers: Pickers, id: Long) {
         }
     }
     Page {
-        item(key = "search") { ScopedSearch(query) { query = it } }
+        item(key = "search") {
+            ScopedSearch(query) { viewModel.restoreFilters(); query = it }
+            InterpretedFilters(viewModel, state)
+        }
         if (collection != null && query.isBlank()) item(key = "extras") { CollectionExtras(viewModel, collection) }
         if (!state.loading && state.items.isEmpty()) {
             item {

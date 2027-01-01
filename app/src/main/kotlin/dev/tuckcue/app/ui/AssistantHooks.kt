@@ -179,8 +179,15 @@ private fun LazyListScope.answerItems(
             Text(answer.headline, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.titleMedium)
             answer.note?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             if (answer.chooseCollection) OutlinedButton(onClick = choose) { Text("Choose a collection") }
+            answer.planned.forEach { Text("From your plans: $it", style = MaterialTheme.typography.bodyMedium) }
             if (answer.hits.isNotEmpty()) {
-                OutlinedButton(onClick = assistant::preview, enabled = !state.searching) { Text("Preview a cloud answer") }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    OutlinedButton(onClick = assistant::preview, enabled = !state.searching) { Text("Preview a cloud answer") }
+                    OutlinedButton(
+                        onClick = { assistant.saveAsNote { viewModel.open(Route.item(it)) } },
+                        enabled = !state.searching,
+                    ) { Text("Save answer as note") }
+                }
             }
         }
     }

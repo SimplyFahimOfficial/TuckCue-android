@@ -115,6 +115,14 @@ class Organizer(private val repository: Repository) {
     }
 
     /** A note with `- [ ]` lines that says which items it was made from. */
+    /** A note of [body] linked to the items it was drawn from. */
+    suspend fun noteFrom(title: String, body: String, sources: List<Long>, now: Long): Item = repository.db.withWriteTransaction {
+        // Private like any note, so nothing read from a private item becomes less private.
+        val note = repository.insert(Item(kind = Kind.NOTE, title = title.take(120), titleEdited = true, body = body, createdAt = now))
+        sources.distinct().forEach { relate(note.id, it, RelationKind.EXTRACTED_FROM, now) }
+        note
+    }
+
     private suspend fun checklist(title: String, intro: String, lines: List<String>, sources: List<Long>, now: Long): Item =
         repository.db.withWriteTransaction {
             // A note is private by default, so nothing read from a private item becomes less private.
