@@ -75,6 +75,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.onEach
 import dev.tuckcue.app.storage.FactType
 import dev.tuckcue.app.extract.MediaTemp
+import dev.tuckcue.app.storage.ContentSegment
 
 /** [conflicts] are items that differ from the backup; the phone's copy was kept. */
 data class RestoreResult(val summary: String, val conflicts: List<String> = emptyList())
@@ -201,7 +202,13 @@ object Route {
     fun sendMedia(id: Long) = "$SEND_MEDIA$id"
     fun type(name: String) = "$TYPE$name"
 
-    fun id(route: String, prefix: String): Long? = if (route.startsWith(prefix)) route.removePrefix(prefix).toLongOrNull() else null
+    /** The viewer for [place], opened at it. */
+    fun at(id: Long, place: Place) = (if (place.page != null) pdf(id) else media(id)) + "@" + place.encode()
+
+    fun place(route: String): Place? = Place.parse(route.substringAfter('@', ""))
+
+    fun id(route: String, prefix: String): Long? =
+        if (route.startsWith(prefix)) route.removePrefix(prefix).substringBefore('@').toLongOrNull() else null
 }
 
 /** Persisted grants shared by imports running at the same time: taken by the first, released by the last. */
@@ -326,8 +333,31 @@ class MainViewModel @JvmOverloads constructor(
     val stack = saved.getStateFlow(STACK, arrayListOf(Route.HOME))
 
     fun open(route: String) {
-        if (stack.value.last() != route) saved[STACK] = ArrayList(stack.value + route)
-        Route.id(route, Route.ITEM)?.let { id -> run { app.repository.items.opened(id, System.currentTimeMillis()) } }
+        val from = stack.value.last()
+        if (from != route) saved[STACK] = ArrayList(stack.value + route)
+        Route.id(route, Route.ITEM)?.let { id ->
+            run { app.repository.items.opened(id, System.currentTimeMillis()) }
+            // A search result opens where it matched; Back then shows the item.
+            val list = from == Route.LIBRARY || from.startsWith(Route.FOLDER) || from.startsWith(Route.COLLECTION)
+            if (list) found[id]?.let { snippet -> jump(id) { Place.of(it, snippet) } }
+        }
+    }
+
+    /** What the latest search showed under each result. */
+    private var found: Map<Long, Snippet> = emptyMap()
+
+    /** Opens the item and, when [quote] comes from a page, moment or area of one of its files, that place. */
+    fun openMatch(itemId: Long, quote: String?) {
+        open(Route.item(itemId))
+        if (quote != null) jump(itemId) { Place.of(it, quote) }
+    }
+
+    private fun jump(itemId: Long, place: (List<ContentSegment>) -> Place?) {
+        viewModelScope.launch {
+            val at = place(app.repository.knowledge.segments(itemId)) ?: return@launch
+            // Not if the owner has moved on meanwhile.
+            if (stack.value.last() == Route.item(itemId)) open(Route.at(itemId, at))
+        }
     }
 
     fun tab(route: String) {
@@ -342,7 +372,7 @@ class MainViewModel @JvmOverloads constructor(
         val gone = setOf(
             Route.item(id), Route.edit(id), Route.reader(id), Route.analyse(id), Route.media(id), Route.pdf(id), Route.sendMedia(id),
         )
-        val left = stack.value.filterNot { it in gone }
+        val left = stack.value.filterNot { it.substringBefore('@') in gone }
         if (left.size != stack.value.size) saved[STACK] = ArrayList(left.ifEmpty { listOf(Route.HOME) })
     }
 
@@ -381,6 +411,7 @@ class MainViewModel @JvmOverloads constructor(
         val items = app.repository.items
         val parsed = SearchQuery.parse(text)
         if (parsed.isEmpty) {
+            found = emptyMap()
             val source = when {
                 folderId != null -> items.observeInFolder(folderId, limit)
                 collectionId != null -> items.observeInCollection(collectionId, limit)
@@ -392,6 +423,7 @@ class MainViewModel @JvmOverloads constructor(
         return app.repository.reminders.observeSearchable().mapLatest {
             val (query, results) = app.repository.search(text, limit, folderId, collectionId)
             val snippets = app.repository.snippets(query, results)
+            found = snippets
             ListState(results, query.describe(), searching = true, loading = false, snippets = snippets, more = results.size >= limit)
         }
     }

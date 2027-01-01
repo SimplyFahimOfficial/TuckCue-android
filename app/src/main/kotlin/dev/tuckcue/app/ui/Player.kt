@@ -81,6 +81,7 @@ class Playback(app: App, file: MediaFile, private var startAt: Long) {
         override fun onReceive(context: Context, intent: Intent) = pause()
     }
     private val source = runCatching { app.repository.attachments.mediaSource(file.file, file.size) }.getOrNull()
+    val missing = !app.repository.attachments.exists(file.file)
     private var released = false
 
     init {
@@ -157,9 +158,9 @@ class Playback(app: App, file: MediaFile, private var startAt: Long) {
 
 /** Held at screen level, so scrolling the controls away does not stop the sound. */
 @Composable
-fun rememberPlayback(file: MediaFile): Playback {
+fun rememberPlayback(file: MediaFile, startAt: Long = 0): Playback {
     val app = LocalContext.current.applicationContext as App
-    var saved by rememberSaveable(file.file) { mutableLongStateOf(0) }
+    var saved by rememberSaveable(file.file) { mutableLongStateOf(startAt) }
     val playback = remember(file.file) { Playback(app, file, saved) }
     DisposableEffect(playback) {
         onDispose {
@@ -210,7 +211,10 @@ fun PlayerControls(playback: Playback, name: String, video: Boolean) {
             )
         }
         if (playback.failed) {
-            Text("This file cannot be played on this phone. The original is saved.", color = MaterialTheme.colorScheme.error)
+            Text(
+                if (playback.missing) "The stored file is missing." else "This file cannot be played on this phone. The original is saved.",
+                color = MaterialTheme.colorScheme.error,
+            )
             return@Column
         }
         var dragging by remember { mutableStateOf<Float?>(null) }

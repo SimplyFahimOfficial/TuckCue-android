@@ -45,6 +45,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tuckcue.app.App
+import dev.tuckcue.app.extract.MediaProblem
 import dev.tuckcue.app.extract.PdfPages
 import dev.tuckcue.app.extract.mediaFiles
 import dev.tuckcue.app.storage.ContentSegment
@@ -56,13 +57,14 @@ import kotlinx.coroutines.withContext
 
 /** Pages of a PDF, drawn as they are scrolled to, with search over the text read from them. */
 @Composable
-fun PdfScreen(viewModel: MainViewModel, id: Long) {
+fun PdfScreen(viewModel: MainViewModel, id: Long, at: Place? = null) {
     TopBar("Pages", onBack = viewModel::back)
     val media = mediaViewModel()
     val ready by media.ready.collectAsStateWithLifecycle()
     if (!ready) return Loading()
     val item by remember(id) { media.item(id) }.collectAsStateWithLifecycle(null)
     val attachments by remember(id) { media.attachments(id) }.collectAsStateWithLifecycle(emptyList())
+    OpenAt(media, at)
     val current = item ?: return Loading()
     val files = mediaFiles(current, attachments).filter { it.kind == Kind.PDF }
     val file = files.find { it.attachmentId == media.shown } ?: files.firstOrNull()
@@ -79,7 +81,7 @@ fun PdfScreen(viewModel: MainViewModel, id: Long) {
     DisposableEffect(pdf) { onDispose { pdf?.close() } }
     if (pdf == null) {
         if (opened == null) return Loading()
-        EmptyState(dev.tuckcue.app.R.drawable.ic_pdf, "Cannot open", opened?.exceptionOrNull()?.message ?: "The original is saved.")
+        EmptyState(dev.tuckcue.app.R.drawable.ic_pdf, "Cannot open", (opened?.exceptionOrNull() as? MediaProblem)?.message ?: "The file could not be read. Nothing else was changed.")
         return
     }
 
@@ -87,7 +89,7 @@ fun PdfScreen(viewModel: MainViewModel, id: Long) {
     val pages = segments.filter { it.kind == SegmentKind.PAGE && it.attachmentId == file.attachmentId }
     val progress by media.pageProgress.collectAsStateWithLifecycle()
     val list = rememberSaveable(file.attachmentId, saver = LazyListState.Saver) {
-        LazyListState(viewModel.place(id, pdf = true, file.attachmentId)?.index ?: 0)
+        LazyListState(at?.page?.minus(1) ?: viewModel.place(id, pdf = true, file.attachmentId)?.index ?: 0)
     }
     KeepPlace(viewModel, list, id, pdf = true, file.attachmentId)
     val page by remember { derivedStateOf { list.firstVisibleItemIndex } }

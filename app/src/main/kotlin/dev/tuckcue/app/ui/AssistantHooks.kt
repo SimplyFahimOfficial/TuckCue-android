@@ -184,7 +184,9 @@ private fun LazyListScope.answerItems(
             }
         }
     }
-    state.cloud?.let { cloud -> item(key = "cloud") { CloudPanel(viewModel, cloud) } }
+    state.cloud?.let { cloud ->
+        item(key = "cloud") { CloudPanel(viewModel, cloud, answer.hits.associate { it.item.id to it.quote }) }
+    }
     if (answer.summary.isNotEmpty()) {
         items(answer.summary, key = { "summary${it.item.id}" }) { part ->
             Panel(onClick = { viewModel.open(Route.item(part.item.id)) }) {
@@ -198,7 +200,7 @@ private fun LazyListScope.answerItems(
         item(key = "sources") { SectionHeader("Sources") }
     }
     items(answer.hits, key = { "hit${it.item.id}" }) { hit ->
-        Panel(onClick = { viewModel.open(Route.item(hit.item.id)) }) {
+        Panel(onClick = { viewModel.openMatch(hit.item.id, hit.quote) }) {
             Column(Modifier.padding(Space.m)) {
                 Text(hit.item.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(hit.why, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -215,7 +217,7 @@ private fun LazyListScope.answerItems(
 }
 
 @Composable
-private fun CloudPanel(viewModel: MainViewModel, cloud: CloudAnswer) {
+private fun CloudPanel(viewModel: MainViewModel, cloud: CloudAnswer, quotes: Map<Long, String?>) {
     Panel(onClick = null) {
         Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
             Text("From ${cloud.origin}. Check it against the sources.", style = MaterialTheme.typography.labelMedium)
@@ -223,7 +225,9 @@ private fun CloudPanel(viewModel: MainViewModel, cloud: CloudAnswer) {
             Text(cloud.text, style = MaterialTheme.typography.bodyLarge)
             if (!cloud.enough) Text("The provider said the excerpts do not fully answer this.", style = MaterialTheme.typography.bodySmall)
             cloud.cited.forEach { source ->
-                TextButton(onClick = { viewModel.open(Route.item(source.itemId)) }) { Text("[${source.id}] ${source.label}", maxLines = 2) }
+                TextButton(onClick = { viewModel.openMatch(source.itemId, quotes[source.itemId]) }) {
+                    Text("[${source.id}] ${source.label}", maxLines = 2)
+                }
             }
         }
     }

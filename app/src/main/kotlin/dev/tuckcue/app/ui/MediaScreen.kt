@@ -23,6 +23,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,7 +60,7 @@ import kotlinx.coroutines.withContext
 
 /** Pictures, recordings and videos of one item, with what has been read from them. */
 @Composable
-fun MediaScreen(viewModel: MainViewModel, id: Long) {
+fun MediaScreen(viewModel: MainViewModel, id: Long, at: Place? = null) {
     TopBar("Media", onBack = viewModel::back)
     val media = mediaViewModel()
     val ready by media.ready.collectAsStateWithLifecycle()
@@ -68,6 +69,7 @@ fun MediaScreen(viewModel: MainViewModel, id: Long) {
     val attachments by remember(id) { media.attachments(id) }.collectAsStateWithLifecycle(emptyList())
     val segments by remember(id) { media.segments(id) }.collectAsStateWithLifecycle(emptyList())
     val job by remember(id) { media.job(id) }.collectAsStateWithLifecycle(null)
+    OpenAt(media, at)
     val current = item ?: return Loading()
     val files = mediaFiles(current, attachments).filter { it.kind != Kind.PDF }
     // media.shown survives process death and is what the item screen sets, so nothing else is restored over it.
@@ -81,11 +83,12 @@ fun MediaScreen(viewModel: MainViewModel, id: Long) {
     var editing by rememberSaveable { mutableStateOf<Long?>(null) }
     var deleting by rememberSaveable { mutableStateOf(false) }
     val own = segments.filter { it.attachmentId == file.attachmentId && it.kind != SegmentKind.PAGE }
-    val playback = if (file.kind == Kind.AUDIO || file.kind == Kind.VIDEO) rememberPlayback(file) else null
+    val playback = if (file.kind == Kind.AUDIO || file.kind == Kind.VIDEO) rememberPlayback(file, at?.ms ?: 0) else null
     // The area of the picture being selected, or shown for a piece of text read from it.
-    var area by rememberSaveable(file.file) { mutableStateOf<String?>(null) }
+    var area by rememberSaveable(file.file) { mutableStateOf(at?.region) }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { if (at?.region != null) list.scrollToItem(1) }
     val showArea: ((String) -> Unit)? = if (file.kind != Kind.IMAGE) null else { region ->
         area = region
         // The first item holds the file chooser and name; the picture is the next one.
@@ -180,10 +183,20 @@ fun MediaScreen(viewModel: MainViewModel, id: Long) {
     }
 }
 
+/** Shows the file a search result or citation points into, once, before anything reads [MediaViewModel.shown]. */
+@Composable
+fun OpenAt(media: MediaViewModel, at: Place?) {
+    var arrived by rememberSaveable { mutableStateOf(false) }
+    if (at != null && !arrived) {
+        media.shown = at.attachmentId
+        arrived = true
+    }
+}
+
 private fun heading(kind: SegmentKind) = when (kind) {
     SegmentKind.TRANSCRIPT -> "Transcript"
     SegmentKind.FRAME -> "Read from video frames"
-    SegmentKind.REGION -> "Read from selected areas"
+    SegmentKind.REGION -> "Read from areas of the picture"
     SegmentKind.VISION -> "AI reading (may be wrong)"
     SegmentKind.PAGE -> "Pages"
 }
