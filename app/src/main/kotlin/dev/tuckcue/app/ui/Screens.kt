@@ -201,7 +201,8 @@ private fun Shell(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pi
 
     LaunchedEffect(message) {
         message?.let {
-            snackbar.showSnackbar(it)
+            // Long enough to read at large text or with a screen reader.
+            snackbar.showSnackbar(it, withDismissAction = true, duration = SnackbarDuration.Long)
             viewModel.message.value = null
         }
     }
