@@ -381,6 +381,12 @@ interface ItemDao {
     )
     fun observeTasks(limit: Int): Flow<List<ListEntry>>
 
+    @Query(
+        "SELECT $ENTRY FROM items WHERE captureStatus = 'SAVED' AND deletedAt IS NULL AND archivedAt IS NULL " +
+            "AND analysisStatus IN ('PENDING', 'RUNNING', 'QUEUED', 'AWAITING_CONSENT') ORDER BY createdAt DESC, id DESC LIMIT :limit",
+    )
+    fun observeAwaitingAnalysis(limit: Int): Flow<List<ListEntry>>
+
     @Query("SELECT $ENTRY FROM items WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
     fun observeTrash(): Flow<List<ListEntry>>
 

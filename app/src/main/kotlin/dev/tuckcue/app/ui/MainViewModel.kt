@@ -151,6 +151,7 @@ private const val DRAFT_REVISION = "draftRevision"
 private const val STACK = "stack"
 private const val LAST_BACKUP = "lastBackup"
 private const val WELCOMED = "welcomed"
+private const val GRID = "grid"
 /** The quick-capture box's draft, apart from editor drafts, which use item ids. */
 private const val COMPOSER = -1L
 
@@ -408,6 +409,8 @@ class MainViewModel @JvmOverloads constructor(
         app.repository.items.observePage(20).map { ListState(it, loading = false) }
     }
 
+    val pendingAnalysis: StateFlow<List<ListEntry>> = library(emptyList()) { app.repository.items.observeAwaitingAnalysis(100) }
+
     // shortcut: completed tasks past the newest few hundred are reached through search only.
     val tasks: StateFlow<List<ListEntry>> = library(emptyList()) { app.repository.items.observeTasks(500) }
     val trashed: StateFlow<List<ListEntry>> = library(emptyList()) { app.repository.items.observeTrash() }
@@ -643,6 +646,45 @@ class MainViewModel @JvmOverloads constructor(
         !prefs.getBoolean(WELCOMED, false) &&
             application.packageManager.getPackageInfo(application.packageName, 0).let { it.firstInstallTime == it.lastUpdateTime },
     )
+
+    /** Items as tiles side by side rather than rows, on Home and in the Library. */
+    val grid = MutableStateFlow(prefs.getBoolean(GRID, false))
+
+    fun toggleGrid() {
+        grid.value = !grid.value
+        prefs.edit().putBoolean(GRID, grid.value).apply()
+    }
+
+    private val reading = application.getSharedPreferences("reading", Context.MODE_PRIVATE)
+    private val places = MutableStateFlow(ReadingPlaces.all(reading.all))
+
+    fun place(itemId: Long, pdf: Boolean, attachmentId: Long = 0): ReadingPlace? =
+        places.value.find { it.itemId == itemId && it.pdf == pdf && it.attachmentId == attachmentId }
+
+    /** Remembers [place], or forgets it when [unfinished] says there is nothing to return to. */
+    fun keepPlace(place: ReadingPlace, unfinished: Boolean) {
+        val key = ReadingPlaces.key(place.itemId, place.pdf, place.attachmentId)
+        reading.edit().apply {
+            if (unfinished) putString(key, ReadingPlaces.value(place)) else remove(key)
+        }.apply()
+        val all = ReadingPlaces.all(reading.all)
+        all.drop(ReadingPlaces.KEPT).forEach { reading.edit().remove(ReadingPlaces.key(it.itemId, it.pdf, it.attachmentId)).apply() }
+        places.value = all.take(ReadingPlaces.KEPT)
+    }
+
+    /** The newest places whose item is still there, with its title. */
+    val continueReading: StateFlow<List<Pair<ReadingPlace, String>>> = library(emptyList()) {
+        // The one-row page only reports that an item changed, so one moved to the trash drops out.
+        combine(places, app.repository.items.observePage(1)) { all, _ -> all }.mapLatest { all ->
+            val found = ArrayList<Pair<ReadingPlace, String>>()
+            for (place in all) {
+                val item = app.repository.items.get(place.itemId)?.takeIf { it.deletedAt == null } ?: continue
+                found += place to item.title
+                if (found.size == 3) break
+            }
+            found
+        }
+    }
 
     fun welcomed() {
         welcome.value = false

@@ -44,8 +44,13 @@ fun HomeScreen(viewModel: MainViewModel) {
         reminders = alerts.count { it.at < tomorrow },
         suggestions = suggestions.size,
     ).line()
+    val grid by viewModel.grid.collectAsStateWithLifecycle()
+    val pending by viewModel.pendingAnalysis.collectAsStateWithLifecycle()
+    val reading by viewModel.continueReading.collectAsStateWithLifecycle()
+    val media = mediaViewModel()
 
     TopBar("TuckCue") {
+        GridToggle(viewModel)
         SearchAction(viewModel)
         SettingsAction(viewModel)
     }
@@ -99,18 +104,43 @@ fun HomeScreen(viewModel: MainViewModel) {
             item(key = "due") { SectionHeader("Due now") }
             items(due, key = { "due${it.id}" }) { task -> TaskRow(viewModel, task, Modifier.animateItem()) }
         }
+        if (reading.isNotEmpty()) {
+            item(key = "reading") { SectionHeader("Continue reading") }
+            items(reading, key = { "read${it.first.pdf}${it.first.itemId}.${it.first.attachmentId}" }) { (place, title) ->
+                Panel(onClick = {
+                    if (place.pdf) media.shown = place.attachmentId
+                    viewModel.open(if (place.pdf) Route.pdf(place.itemId) else Route.reader(place.itemId))
+                }) {
+                    Column(Modifier.padding(Space.m)) {
+                        Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 2)
+                        Text(
+                            if (place.pdf) "PDF · page ${place.index + 1} of ${place.total}"
+                            else "Saved page · about ${place.index * 100 / place.total.coerceAtLeast(1)}% read",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        }
+        if (pending.isNotEmpty()) {
+            item(key = "pending") { SectionHeader("Waiting for analysis (${pending.size}${if (pending.size == 100) "+" else ""})") }
+            items(pending.take(3), key = { "pending${it.id}" }) { item ->
+                ItemRow(item, onClick = { viewModel.open(Route.item(item.id)) }, modifier = Modifier.animateItem())
+            }
+        }
         item(key = "recent") { SectionHeader("Recently saved") }
         when {
             recent.loading -> item { Loading() }
             recent.items.isEmpty() -> item {
                 EmptyState(R.drawable.ic_add, "Nothing saved yet.", "Write a note above, or share something to TuckCue from another app.")
             }
-            else -> items(recent.items, key = { it.id }) { item ->
+            else -> rowsOrTiles(recent.items, grid) { item, modifier ->
                 ItemRow(
                     item,
                     onClick = { viewModel.open(Route.item(item.id)) },
-                    modifier = Modifier.animateItem(),
+                    modifier = modifier,
                     onTrash = { viewModel.trash(item.id) },
+                    tile = grid,
                 )
             }
         }

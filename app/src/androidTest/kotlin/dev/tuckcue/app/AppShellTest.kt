@@ -11,12 +11,19 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.tuckcue.app.storage.AnalysisStatus
+import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.ui.MainViewModel
+import dev.tuckcue.app.ui.ReadingPlace
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -24,9 +31,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.time.LocalDate
-import java.time.LocalDateTime
-import java.util.UUID
 
 /** The first-launch screen, the create menu and the ways to search and Settings. */
 @RunWith(AndroidJUnit4::class)
@@ -113,5 +117,39 @@ class AppShellTest {
         val saved = app.repository.items.all().single { path in it.body }
         assertEquals(Kind.URL, saved.kind)
         app.repository.delete(saved.id)
+    }
+
+    @Test
+    fun homeOffersTheGridAndWhatWasLeftHalfReadUntilItIsTrashed(): Unit = runBlocking {
+        app.ready.await()
+        val title = "Synthetic reading ${UUID.randomUUID()}"
+        val item = app.repository.insert(Item(kind = Kind.URL, title = title, titleEdited = true, createdAt = 1))
+        try {
+            compose.runOnUiThread { model.keepPlace(ReadingPlace(item.id, false, 0, 5, 0, 20, System.currentTimeMillis()), true) }
+            waitFor("Continue reading")
+            waitFor("about 25% read")
+            waitFor("Waiting for analysis")
+            compose.onNodeWithContentDescription("Show as grid").performClick()
+            compose.onNodeWithContentDescription("Show as list").performClick()
+            app.repository.trash(item.id, System.currentTimeMillis())
+            compose.waitUntil(30_000) { compose.onAllNodesWithText(title).fetchSemanticsNodes().isEmpty() }
+        } finally {
+            app.repository.delete(item.id)
+        }
+    }
+
+    @Test
+    fun onlyItemsStillWaitingAreListedForAnalysis(): Unit = runBlocking {
+        TestLibrary().use { library ->
+            val repository = library.repository
+            fun item(title: String, status: AnalysisStatus, deletedAt: Long? = null) =
+                Item(kind = Kind.NOTE, title = title, createdAt = 1, analysisStatus = status, deletedAt = deletedAt)
+            AnalysisStatus.entries.forEach { repository.insert(item(it.name, it)) }
+            repository.insert(item("trashed", AnalysisStatus.PENDING, deletedAt = 2))
+            assertEquals(
+                setOf("PENDING", "RUNNING", "QUEUED", "AWAITING_CONSENT"),
+                repository.items.observeAwaitingAnalysis(50).first().map { it.title }.toSet(),
+            )
+        }
     }
 }

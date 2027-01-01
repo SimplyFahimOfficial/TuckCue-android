@@ -60,6 +60,7 @@ fun LibraryScreen(viewModel: MainViewModel) {
     if (selection.isEmpty()) {
         TopBar("Library") {
             SearchAction(viewModel)
+            GridToggle(viewModel)
             ActionIcon(R.drawable.ic_delete, "Trash") { viewModel.open(Route.TRASH) }
             SettingsAction(viewModel)
         }

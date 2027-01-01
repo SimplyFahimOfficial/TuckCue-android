@@ -61,8 +61,11 @@ fun ReaderScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long) {
         val wanted = online.highlight?.let(ResponseValidator::normalize) ?: return@remember -1
         lines.indexOfFirst { wanted in ResponseValidator.normalize(it.text) }
     }
-    val list = rememberLazyListState()
+    val kept = remember(id) { viewModel.place(id, pdf = false) }
+    val list = rememberLazyListState(kept?.index ?: 0, kept?.offset ?: 0)
     LaunchedEffect(marked) { if (marked >= 0) list.scrollToItem(marked) }
+    // Looking up a quoted fact is not reading, so it leaves the place alone.
+    if (online.highlight == null) KeepPlace(viewModel, list, id, pdf = false)
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         SelectionContainer {
             LazyColumn(
