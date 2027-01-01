@@ -27,6 +27,8 @@ Answers list retrieved items with their own words and a link to each. Counts, ea
 3. Items with every word come first. Then items where a narrower word stands in ("pet" finds "dog", never the reverse). Words such as "supplies" or "schedule" only improve the order.
 4. Only if that finds nothing: spelling correction, then items with most of the words, weighted by rarity. A word found nowhere weighs the most, so "sushi recipe" does not return every recipe. The screen says these are the closest.
 
+The vocabulary is in `Lexicon.kt` and, by everyday domain, `LexiconData.kt`. One word searches at most 24 synonyms and 64 narrower words. `LexiconTest` covers examples and negatives and times query planning on the JVM. The measurements below were taken before the vocabulary was widened.
+
 Counting ("how many") and link suggestions use the literal words. Study cards and plan notes are indexed with their item; plan lines with no item are listed separately. The index version is 3, so existing items are indexed again once.
 
 **Library search** reads the same filters from ordinary words ("films I haven't watched") and shows each as a removable chip. It also has a site filter (`site:example.com`, or "Saved from site" in the filter dialog). Typed prices count for amount filters, and typed entry dates for date filters.
