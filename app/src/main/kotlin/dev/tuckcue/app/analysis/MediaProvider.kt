@@ -1,5 +1,6 @@
 package dev.tuckcue.app.analysis
 
+import dev.tuckcue.app.network.WithdrawnException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -333,6 +334,8 @@ class MediaClient(
             transport.post(url, apiKey, upload.body, upload.contentType)
         } catch (e: GateClosedException) {
             return MediaOutcome.Failed(AiOutcome.Closed(e.gate))
+        } catch (e: WithdrawnException) {
+            return MediaOutcome.Failed(AiOutcome.Withdrawn)
         } catch (e: IOException) {
             return MediaOutcome.Failed(AiOutcome.Retryable("Network error (${e.javaClass.simpleName})"))
         }

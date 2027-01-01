@@ -1,5 +1,7 @@
 package dev.tuckcue.app.network
 
+import dev.tuckcue.app.analysis.GateClosedException
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -71,6 +73,23 @@ class SourceClient(
                 return addresses
             }
         })
+        // Runs for every attempt and hop, once connected and before anything is written.
+        .addNetworkInterceptor { chain ->
+            val request = chain.request()
+            val purpose = request.tag(Purpose::class.java)!!
+            fun open() = gate(purpose).let { if (it != Gate.OPEN) throw GateClosedException(it) }
+            try {
+                runBlocking {
+                    request.tag(SendCheck::class.java)!!.send { begin ->
+                        open()
+                        if (begin()) chain.proceed(request) else null
+                    }
+                }
+            } catch (e: RuntimeException) {
+                // Anything but an IOException would crash OkHttp's thread.
+                throw IOException("The send check failed (${e.javaClass.simpleName})")
+            }
+        }
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .callTimeout(30, TimeUnit.SECONDS)
@@ -92,11 +111,17 @@ class SourceClient(
             if (open != Gate.OPEN) return Fetch.Closed(open)
             if (!allowed()) return Fetch.Refused("No longer allowed to fetch this item.")
             val request = Request.Builder().url(target)
+                .tag(Purpose::class.java, purpose)
+                .tag(SendCheck::class.java, SendCheck(allowed))
                 .header("User-Agent", USER_AGENT)
                 .header("Accept", accept.header)
                 .build()
             val step = try {
                 send(request, accept)
+            } catch (e: GateClosedException) {
+                return Fetch.Closed(e.gate)
+            } catch (e: WithdrawnException) {
+                return Fetch.Failed("Stopped before anything was sent.")
             } catch (e: PrivateAddressException) {
                 return Fetch.Refused("The address is on a private network, so it was not fetched.")
             } catch (e: IOException) {

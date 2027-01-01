@@ -134,8 +134,7 @@ class SourceClientTest {
 
         // Closing part way through a redirect chain stops the next hop.
         redirect("/hop", "/page")
-        var asked = 0
-        assertTrue(fetch("/hop", allowed = { ++asked < 2 }) is Fetch.Refused)
+        assertTrue(fetch("/hop", allowed = { hits["/hop"] == null }) is Fetch.Refused)
         assertEquals(1, hits["/hop"])
         assertEquals(null, hits["/page"])
     }

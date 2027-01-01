@@ -29,12 +29,19 @@ class Credentials(private val vault: Vault) {
         // Header values: anything else could break the request or smuggle in another header.
         if (secret.length !in 20..256 || !secret.all { it in '!'..'~' }) return "That does not look like an API key."
         vault.store(name(provider), "${if (provider == ProviderId.CLOUDFLARE) account else ""}\n$secret".toByteArray())
+        SendCheck.changed()
         return null
     }
 
-    fun remove(provider: ProviderId) = vault.delete(name(provider))
+    fun remove(provider: ProviderId) {
+        vault.delete(name(provider))
+        SendCheck.changed()
+    }
 
     fun has(provider: ProviderId) = get(provider) != null
+
+    /** Whether [used] is still the saved key, for the last check before it is sent. */
+    fun current(provider: ProviderId, used: Credential) = get(provider).let { it?.accountId == used.accountId && it.key == used.key }
 
     private fun name(provider: ProviderId) = "provider-${provider.name.lowercase()}"
 }

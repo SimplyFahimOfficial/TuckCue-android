@@ -17,6 +17,12 @@ class UsageMeter(private val repository: Repository, private val settings: Onlin
         settings.requestBudget(provider), settings.tokenBudget(provider), automatic,
     )
 
+    /** Whether a request already counted by [reserve] is still inside the budget, which may have been lowered. */
+    suspend fun stillFits(day: Long, provider: ProviderId, estimate: Long, automatic: Boolean): Boolean {
+        val used = used(day, provider)
+        return fits(used.copy(requests = used.requests - 1, inputTokens = used.inputTokens - estimate), provider, estimate, automatic)
+    }
+
     /** Counts a request, its estimated tokens and any audio before it is sent. */
     suspend fun reserve(day: Long, provider: ProviderId, estimate: Long, audioSeconds: Long = 0) = repository.db.withWriteTransaction {
         val used = used(day, provider)

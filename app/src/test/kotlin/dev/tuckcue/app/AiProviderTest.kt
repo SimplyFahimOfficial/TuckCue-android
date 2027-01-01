@@ -13,6 +13,8 @@ import dev.tuckcue.app.analysis.ProviderId
 import dev.tuckcue.app.analysis.ResponseValidator
 import dev.tuckcue.app.analysis.UrlConnectionTransport
 import dev.tuckcue.app.network.Gate
+import dev.tuckcue.app.network.SendCheck
+import dev.tuckcue.app.network.WithdrawnException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -289,6 +291,55 @@ class AiProviderTest {
             }
         }
         assertEquals(0, received)
+    }
+
+    /** Connected and waiting for its thread, then withdrawn: the request is never written. */
+    @Test
+    fun anApprovalWithdrawnBeforeTheWritingThreadRunsSendsNothing() {
+        var received = 0
+        withServer({ received++; it.sendResponseHeaders(200, -1); it.close() }) { url ->
+            val waiting = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+            var allowed = true
+            val check = SendCheck { allowed }
+            var failure: Throwable? = null
+            runBlocking {
+                val job = launch(Dispatchers.Unconfined + check) {
+                    failure = runCatching { UrlConnectionTransport { waiting += it }.post(url, "synthetic-key", "{}") }.exceptionOrNull()
+                }
+                waiting.take().run() // connects
+                allowed = false
+                SendCheck.changed()
+                // The write finds the change, checks again and gives up.
+                waiting.take().run()
+                job.join()
+            }
+            assertTrue(failure is WithdrawnException)
+            assertFalse(check.started)
+        }
+        assertEquals(0, received)
+    }
+
+    @Test
+    fun anUnrelatedChangeOnlyCausesAnotherCheck() {
+        var checks = 0
+        var sent = 0
+        val check = SendCheck { checks++; true }
+        runBlocking {
+            check.send { begin ->
+                if (checks == 1) SendCheck.changed()
+                if (begin()) ++sent else null
+            }
+        }
+        assertEquals(2 to 1, checks to sent)
+        assertTrue(check.started)
+    }
+
+    @Test
+    fun aGatedTransportRefusesARequestWithoutACheck() {
+        val inner = Script(HttpReply(200, completion(valid)))
+        val result = runCatching { runBlocking { GatedTransport(inner) { Gate.OPEN }.post("https://example.org", "k", "{}") } }
+        assertTrue(result.exceptionOrNull() is IllegalStateException)
+        assertEquals(0, inner.calls)
     }
 
     @Test

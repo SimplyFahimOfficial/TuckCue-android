@@ -1,8 +1,11 @@
 package dev.tuckcue.app.analysis
 
 import dev.tuckcue.app.network.Gate
+import dev.tuckcue.app.network.SendCheck
+import dev.tuckcue.app.network.WithdrawnException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -57,6 +60,9 @@ sealed interface AiOutcome {
 
     /** The network gate closed before the request left. Nothing was sent. */
     data class Closed(val gate: Gate) : AiOutcome
+
+    /** Approval was withdrawn before the request left. Nothing was sent. */
+    data object Withdrawn : AiOutcome
 }
 
 /** The only seam the queue needs; a second vendor is another instance, not another layer. */
@@ -76,7 +82,9 @@ fun interface HttpTransport {
 
 class GateClosedException(val gate: Gate) : IOException("Network is off")
 
-/** Asks the network policy immediately before every request, whoever the caller is. */
+/**
+ * Asks the network policy immediately before every request, and refuses one that brings no [SendCheck].
+ */
 class GatedTransport(private val inner: HttpTransport, private val gate: () -> Gate) : HttpTransport {
     override suspend fun post(url: String, apiKey: String, body: String): HttpReply {
         check()
@@ -88,9 +96,10 @@ class GatedTransport(private val inner: HttpTransport, private val gate: () -> G
         return inner.post(url, apiKey, body, contentType)
     }
 
-    private fun check() {
+    private suspend fun check() {
         val open = gate()
         if (open != Gate.OPEN) throw GateClosedException(open)
+        checkNotNull(currentCoroutineContext()[SendCheck]) { "A request without a send check" }
     }
 }
 
@@ -148,6 +157,8 @@ class ChatCompletionsProvider(
             transport.post(endpoint, apiKey, requestBody(content))
         } catch (e: GateClosedException) {
             return AiOutcome.Closed(e.gate)
+        } catch (e: WithdrawnException) {
+            return AiOutcome.Withdrawn
         } catch (e: IOException) {
             return AiOutcome.Retryable("Network error (${e.javaClass.simpleName})")
         }
@@ -279,53 +290,70 @@ class UrlConnectionTransport(
     override suspend fun post(url: String, apiKey: String, body: ByteArray, contentType: String): HttpReply =
         send(url, apiKey, body, contentType, MAX_MEDIA_RESPONSE, 180_000)
 
+    /**
+     * Connects, then runs the caller's [SendCheck] before writing anything. Without one (only tests call
+     * this class directly) the request is just sent.
+     */
     private suspend fun send(
         url: String, apiKey: String, body: ByteArray, contentType: String, limit: Int, timeout: Int,
-    ): HttpReply =
+    ): HttpReply {
+        val target = URL(url)
+        require(target.protocol == "https" || target.host == "127.0.0.1") { "HTTPS is required" }
+        val check = currentCoroutineContext()[SendCheck] ?: SendCheck { true }
+        val connection = target.openConnection() as HttpURLConnection
+        try {
+            onExecutor(connection) {
+                connection.requestMethod = "POST"
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = 15_000
+                connection.readTimeout = timeout
+                connection.useCaches = false
+                connection.doOutput = true
+                connection.setRequestProperty("Authorization", "Bearer $apiKey")
+                connection.setRequestProperty("Content-Type", contentType)
+                // Streamed, so a large upload is not held in memory a second time.
+                connection.setFixedLengthStreamingMode(body.size)
+                connection.connect()
+            }
+            return check.send { begin -> onExecutor(connection) { if (begin()) exchange(connection, body, limit) else null } }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /** Runs [block] on [executor], unless the caller was cancelled while it waited for a thread. */
+    private suspend fun <T> onExecutor(connection: HttpURLConnection, block: () -> T): T =
         suspendCancellableCoroutine { continuation ->
-            val target = URL(url)
-            require(target.protocol == "https" || target.host == "127.0.0.1") { "HTTPS is required" }
-            val connection = target.openConnection() as HttpURLConnection
             continuation.invokeOnCancellation { connection.disconnect() }
             executor.execute {
                 continuation.resumeWith(
                     runCatching {
-                        try {
-                            connection.requestMethod = "POST"
-                            connection.instanceFollowRedirects = false
-                            connection.connectTimeout = 15_000
-                            connection.readTimeout = timeout
-                            connection.useCaches = false
-                            connection.doOutput = true
-                            connection.setRequestProperty("Authorization", "Bearer $apiKey")
-                            connection.setRequestProperty("Content-Type", contentType)
-                            // Streamed, so a large upload is not held in memory a second time.
-                            connection.setFixedLengthStreamingMode(body.size)
-                            // disconnect() does nothing before a connection exists, so a request cancelled
-                            // while waiting for this thread must not be opened at all.
-                            if (!continuation.isActive) throw IOException("Cancelled before sending")
-                            connection.outputStream.use { it.write(body) }
-                            val status = connection.responseCode
-                            val stream = if (status < 400) connection.inputStream else connection.errorStream
-                            val reply = stream?.use { input ->
-                                val out = java.io.ByteArrayOutputStream()
-                                val buffer = ByteArray(1 shl 16)
-                                while (true) {
-                                    val read = input.read(buffer)
-                                    if (read < 0) break
-                                    out.write(buffer, 0, read)
-                                    if (out.size() > limit) throw IOException("Response too large")
-                                }
-                                out.toString("UTF-8")
-                            }.orEmpty()
-                            HttpReply(status, reply, connection.getHeaderField("Retry-After")?.toLongOrNull())
-                        } finally {
-                            connection.disconnect()
-                        }
+                        // disconnect() does nothing before a connection exists, so a request cancelled
+                        // while waiting for this thread must not be opened at all.
+                        if (!continuation.isActive) throw IOException("Cancelled before sending")
+                        block()
                     },
                 )
             }
         }
+
+    private fun exchange(connection: HttpURLConnection, body: ByteArray, limit: Int): HttpReply {
+        connection.outputStream.use { it.write(body) }
+        val status = connection.responseCode
+        val stream = if (status < 400) connection.inputStream else connection.errorStream
+        val reply = stream?.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(1 shl 16)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                out.write(buffer, 0, read)
+                if (out.size() > limit) throw IOException("Response too large")
+            }
+            out.toString("UTF-8")
+        }.orEmpty()
+        return HttpReply(status, reply, connection.getHeaderField("Retry-After")?.toLongOrNull())
+    }
 
     private companion object {
         const val MAX_RESPONSE = 1 shl 20

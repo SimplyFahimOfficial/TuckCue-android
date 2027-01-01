@@ -18,6 +18,7 @@ class OnlineSettings(private val prefs: SharedPreferences) {
     private fun edit(change: SharedPreferences.Editor.() -> Unit) {
         // commit, not apply: a withdrawn consent must survive the process ending right after.
         prefs.edit().apply(change).commit()
+        SendCheck.changed()
         version.value++
     }
 

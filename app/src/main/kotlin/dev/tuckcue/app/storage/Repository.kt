@@ -4,6 +4,7 @@ import androidx.room3.withWriteTransaction
 import dev.tuckcue.app.capture.SharedText
 import dev.tuckcue.app.extract.LocalAnalyzer
 import dev.tuckcue.app.extract.LocalFacts
+import dev.tuckcue.app.network.SendCheck
 import dev.tuckcue.app.search.Multilingual
 import dev.tuckcue.app.search.SearchQuery
 import dev.tuckcue.app.search.Search
@@ -36,7 +37,11 @@ class Repository(
     /** Call as the choice is made, so choices are recorded in order; then [writePrivacy] from anywhere. */
     fun choosePrivacy(id: Long, privacy: Privacy) {
         wantedPrivacy[id] = privacy
+        SendCheck.changed()
     }
+
+    /** [effectivePrivacy], counting a choice made but not yet written. For anything about to leave the phone. */
+    suspend fun privacyToSend(item: Item): Privacy = minOf(effectivePrivacy(item), wantedPrivacy[item.id] ?: Privacy.PUBLIC)
 
     /** Writes the latest choice, however late this runs. False if the item no longer exists. */
     suspend fun writePrivacy(id: Long): Boolean = privacyWrites.withLock {
@@ -50,6 +55,7 @@ class Repository(
 
     /** After folders or collections change, cancels requests whose item is no longer as private as when approved. */
     suspend fun dropChangedJobs() = db.withWriteTransaction {
+        SendCheck.changed()
         for (job in online.jobs()) {
             val item = items.get(job.itemId)
             if (item == null || effectivePrivacy(item) != job.privacy) online.dropJob(job.itemId)
@@ -222,6 +228,7 @@ class Repository(
 
     /** For content that changed without a new revision: a waiting text request and what it said about the item. */
     internal suspend fun dropStaleAnalysis(itemId: Long) {
+        SendCheck.changed()
         online.dropJob(itemId)
         if (online.result(itemId)?.auto != false) return
         online.dropResult(itemId)
@@ -229,6 +236,7 @@ class Repository(
     }
 
     private suspend fun dropRequests(itemId: Long) {
+        SendCheck.changed()
         online.dropJob(itemId)
         knowledge.dropMediaJob(itemId)
     }
@@ -449,6 +457,7 @@ class Repository(
         // Read inside the transaction so a file attached a moment ago is not left behind.
         val files = db.withWriteTransaction {
             val item = items.get(id)?.takeIf(eligible) ?: return@withWriteTransaction null
+            SendCheck.changed()
             val files = listOfNotNull(item.attachment, online.source(id)?.imageFile) + library.attachments(id).map { it.file }
             library.dropDraft(id)
             online.dropEntries(id)
