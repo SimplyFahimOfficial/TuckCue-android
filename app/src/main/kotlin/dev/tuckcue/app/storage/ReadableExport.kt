@@ -39,6 +39,10 @@ class ReadableExport(private val repository: Repository) {
                                 .filter { it.isNotEmpty() }.forEach { appendLine("$it\n") }
                         }
                         if (item.summary.isNotEmpty()) appendLine("\n## AI summary\n\n${item.summary}")
+                        EntryFields.read(item.custom).takeIf { it.isNotEmpty() }?.let { fields ->
+                            appendLine("\n## Custom fields\n")
+                            fields.forEach { (key, value) -> appendLine("$key: $value") }
+                        }
                         repository.knowledge.entry(item.id)?.let { entry ->
                             appendLine("\n## ${entry.type.label}${entry.status?.let { " (${it.name.lowercase()})" }.orEmpty()}\n")
                             EntryFields.read(entry.fields).forEach { (key, value) -> appendLine("$key: $value") }
@@ -63,17 +67,10 @@ class ReadableExport(private val repository: Repository) {
                     zip.write(text.toByteArray())
                     zip.closeEntry()
                     val files = listOfNotNull(item.attachment?.let { it to safeName(item.title) + extension(item.mime) }) +
-                        repository.library.attachments(item.id).map { it.file to safeName(it.name) }
+                        repository.library.attachments(item.id).map { it.file to safeName(it.name) } +
+                        listOfNotNull(item.cover?.let { it to "cover.jpg" })
                     files.forEachIndexed { number, (stored, name) ->
-                        // Opened and fully read first, so a damaged file leaves no half entry behind.
-                        val readable = runCatching { repository.attachments.read(stored).use { it.copyTo(Discard) } }
-                        if (readable.isFailure) {
-                            unreadable++
-                        } else {
-                            zip.putNextEntry(ZipEntry("$base-files/${number + 1}-$name"))
-                            repository.attachments.read(stored).use { it.copyTo(zip) }
-                            zip.closeEntry()
-                        }
+                        if (!zip.file("$base-files/${number + 1}-$name", stored)) unreadable++
                     }
                     addJsonObject {
                         put("id", item.id)
@@ -88,6 +85,7 @@ class ReadableExport(private val repository: Repository) {
                         put("favourite", item.favorite)
                         put("archived", item.archivedAt != null)
                         put("due", item.dueDay?.let { LocalDate.ofEpochDay(it).toString() })
+                        put("start", item.startDay?.let { LocalDate.ofEpochDay(it).toString() })
                         put("file", "$base.md")
                     }
                 }
@@ -104,13 +102,26 @@ class ReadableExport(private val repository: Repository) {
                 zip.closeEntry()
             }
             val titles = items.associate { it.id to "${it.title} (item ${it.id})" }
+            val memberships = repository.library.memberships().groupBy { it.collectionId }
+            val created = items.associate { it.id to it.createdAt }
+            val collections = mutableListOf<String>()
+            for (collection in repository.library.collections()) {
+                collections += "## ${collection.name}\n"
+                // The order the app lists them in: the owner's places, then newest first.
+                memberships[collection.id].orEmpty().filter { it.itemId in titles }
+                    .sortedWith(compareBy<Membership> { it.position }.thenByDescending { created[it.itemId] })
+                    .forEach { collections += "- ${titles[it.itemId]}" }
+                collection.cover?.let {
+                    if (!zip.file("collections/${collection.id}-${safeName(collection.name)}.jpg", it)) unreadable++
+                }
+            }
             val links = repository.knowledge.relations().mapNotNull { link ->
                 val from = titles[link.fromId] ?: return@mapNotNull null
                 val to = titles[link.toId] ?: return@mapNotNull null
                 "$from: ${link.kind.name.lowercase().replace('_', ' ')}: $to"
             }
             val searches = repository.knowledge.savedSearches().map { "${it.name}: ${it.query}" }
-            for ((name, lines) in listOf("links.md" to links, "searches.md" to searches)) {
+            for ((name, lines) in listOf("links.md" to links, "searches.md" to searches, "collections.md" to collections)) {
                 if (lines.isEmpty()) continue
                 zip.putNextEntry(ZipEntry(name))
                 zip.write(lines.joinToString("\n").toByteArray())
@@ -121,6 +132,16 @@ class ReadableExport(private val repository: Repository) {
             zip.closeEntry()
         }
         unreadable
+    }
+
+    /** False, with nothing written, if the stored file cannot be read. */
+    private fun ZipOutputStream.file(entry: String, stored: String): Boolean {
+        // Opened and fully read first, so a damaged file leaves no half entry behind.
+        if (runCatching { repository.attachments.read(stored).use { it.copyTo(Discard) } }.isFailure) return false
+        putNextEntry(ZipEntry(entry))
+        repository.attachments.read(stored).use { it.copyTo(this) }
+        closeEntry()
+        return true
     }
 
     companion object {
