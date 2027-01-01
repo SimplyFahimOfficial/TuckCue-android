@@ -16,6 +16,7 @@ import dev.tuckcue.app.analysis.ChatCompletionsProvider
 import dev.tuckcue.app.analysis.GatedTransport
 import dev.tuckcue.app.analysis.HttpTransport
 import dev.tuckcue.app.analysis.UrlConnectionTransport
+import dev.tuckcue.app.assistant.CloudAnswers
 import dev.tuckcue.app.network.Connection
 import dev.tuckcue.app.network.Credentials
 import dev.tuckcue.app.network.Fetcher
@@ -68,6 +69,11 @@ class Online(
     )
 
     val imports = BatchImport(repository, retriever, now)
+
+    /** Cloud answers for the assistant, through the same gate. */
+    val answers = CloudAnswers(
+        repository, settings, credentials, { gate(Purpose.AI) }, GatedTransport(transport) { gate(Purpose.AI) }, now,
+    )
 
     private val repository = repository
     private val clock = now

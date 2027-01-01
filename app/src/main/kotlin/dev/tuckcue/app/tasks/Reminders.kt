@@ -400,6 +400,7 @@ class ReminderReceiver : BroadcastReceiver() {
                     ReminderScheduler.ACTION_DONE -> app.reminders.done(id, at)
                     ReminderScheduler.ACTION_SNOOZE -> app.reminders.snooze(id, at)
                     Briefing.ACTION -> Briefing.deliver(context, app.repository.db)
+                    Briefing.ACTION_DISMISS -> Briefing.dismiss(context, app.repository.db, id)
                     Intent.ACTION_BOOT_COMPLETED,
                     Intent.ACTION_MY_PACKAGE_REPLACED,
                     Intent.ACTION_TIME_CHANGED,

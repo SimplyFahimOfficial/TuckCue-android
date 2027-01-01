@@ -169,7 +169,7 @@ fun SettingsScreen(viewModel: MainViewModel, pickers: Pickers, activity: Activit
     }
 }
 
-/** Off until asked for. It counts what is due; it never names an item. */
+/** Off until asked for. It counts what is due; with resurfacing on and app lock off it may also name one suggestion. */
 @Composable
 private fun BriefingSetting() {
     val context = LocalContext.current

@@ -179,6 +179,22 @@ data class ChatTurn(
 @Entity(tableName = "resurfaced", foreignKeys = [ForeignKey(Item::class, ["id"], ["itemId"], onDelete = ForeignKey.CASCADE)])
 data class Resurfaced(@PrimaryKey val itemId: Long, val shownAt: Long, val dismissed: Boolean = false)
 
+/** What resurfacing needs to know about an item, without loading its text. */
+data class ResurfaceRow(
+    val id: Long,
+    val title: String,
+    val kind: Kind,
+    val createdAt: Long,
+    val lastOpenedAt: Long?,
+    val dueDay: Long?,
+    val completedAt: Long?,
+    val userTags: String,
+    val linkState: LinkState?,
+    val status: EntryStatus?,
+)
+
+data class ItemDay(val itemId: Long, val day: Long)
+
 @Dao
 interface KnowledgeDao {
     @Query("SELECT * FROM entries WHERE itemId = :itemId")
@@ -322,6 +338,39 @@ interface KnowledgeDao {
 
     @Query("DELETE FROM chat_turns")
     suspend fun clearTurns()
+
+    @Query("DELETE FROM chat_turns WHERE id = :id")
+    suspend fun dropTurn(id: Long)
+
+    @Query("DELETE FROM chat_turns WHERE instr(sources, :uuid) > 0")
+    suspend fun dropTurnsCiting(uuid: String)
+
+    /** Long untouched items, oldest first, for resurfacing. Small columns only. */
+    @Query(
+        "SELECT items.id, title, kind, createdAt, lastOpenedAt, dueDay, completedAt, userTags, linkState, entries.status AS status " +
+            "FROM items LEFT JOIN entries ON entries.itemId = items.id WHERE deletedAt IS NULL AND archivedAt IS NULL " +
+            "AND captureStatus = 'SAVED' AND kind != 'TASK' AND COALESCE(lastOpenedAt, createdAt) < :before " +
+            "ORDER BY COALESCE(lastOpenedAt, createdAt) LIMIT 300",
+    )
+    suspend fun forgotten(before: Long): List<ResurfaceRow>
+
+    /** Items that may matter now: dated within [from] to [to], started, a page never opened, or saved since [since]. */
+    @Query(
+        "SELECT items.id, title, kind, createdAt, lastOpenedAt, dueDay, completedAt, userTags, linkState, entries.status AS status " +
+            "FROM items LEFT JOIN entries ON entries.itemId = items.id WHERE deletedAt IS NULL AND archivedAt IS NULL " +
+            "AND captureStatus = 'SAVED' AND completedAt IS NULL AND (dueDay BETWEEN :from AND :to OR entries.status = 'ACTIVE' " +
+            "OR (lastOpenedAt IS NULL AND linkState IN ('ARTICLE', 'PARTIAL')) OR createdAt >= :since " +
+            "OR items.id IN (SELECT itemId FROM facts WHERE type IN ('DATE', 'ACTION') AND state != 'DISMISSED' " +
+            "AND value BETWEEN :from AND :to)) ORDER BY createdAt DESC LIMIT 500",
+    )
+    suspend fun current(from: Long, to: Long, since: Long): List<ResurfaceRow>
+
+    /** The first dated detail of each item inside the window. */
+    @Query(
+        "SELECT itemId, MIN(value) AS day FROM facts WHERE type IN ('DATE', 'ACTION') AND state != 'DISMISSED' " +
+            "AND value BETWEEN :from AND :to GROUP BY itemId",
+    )
+    suspend fun datedBetween(from: Long, to: Long): List<ItemDay>
 
     @Upsert suspend fun put(resurfaced: Resurfaced)
 

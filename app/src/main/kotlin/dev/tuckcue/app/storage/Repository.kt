@@ -414,6 +414,8 @@ class Repository(
             val files = listOfNotNull(item.attachment, online.source(id)?.imageFile) + library.attachments(id).map { it.file }
             library.dropDraft(id)
             online.dropEntries(id)
+            // An assistant answer may name or quote what is being deleted.
+            knowledge.dropTurnsCiting(item.uuid)
             items.unindex(id)
             items.delete(id)
             files.filter { items.attachmentUses(it) == 0 }

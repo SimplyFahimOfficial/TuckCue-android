@@ -7,14 +7,23 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.room3.useReaderConnection
 import dev.tuckcue.app.MainActivity
 import dev.tuckcue.app.R
+import dev.tuckcue.app.assistant.Pick
+import dev.tuckcue.app.assistant.Resurfacing
+import dev.tuckcue.app.assistant.ResurfacingPrefs
+import dev.tuckcue.app.security.AppLock
+import dev.tuckcue.app.storage.Resurfaced
 import dev.tuckcue.app.storage.TuckCueDatabase
+import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.temporal.TemporalAdjusters
 
 /** What needs attention today, as counts only, so the notification never carries private text. */
 data class BriefingCounts(val overdue: Int, val today: Int, val reminders: Int, val suggestions: Int) {
@@ -27,17 +36,21 @@ data class BriefingCounts(val overdue: Int, val today: Int, val reminders: Int, 
 }
 
 /**
- * The optional daily briefing. An inexact alarm is enough, and one is pending at a time; boot, clock
- * and zone changes and app start schedule it again.
+ * The optional daily briefing and, with resurfacing on, a weekly summary. An inexact alarm is enough,
+ * and one is pending at a time for both; boot, clock and zone changes and app start schedule it again.
+ * Quiet hours apply while resurfacing is on. Reminders have their own alarms and are never held back.
  */
 object Briefing {
     const val ACTION = "dev.tuckcue.app.BRIEFING"
+    const val ACTION_DISMISS = "dev.tuckcue.app.DISMISS_SUGGESTION"
     private const val CHANNEL = "briefing"
     private const val NOTIFICATION = -1
 
     private fun prefs(context: Context) = context.getSharedPreferences("briefing", Context.MODE_PRIVATE)
 
     fun isOn(context: Context) = prefs(context).getBoolean("on", false)
+
+    private fun weeklyOn(context: Context) = ResurfacingPrefs(context).let { it.on && it.weekly }
 
     /** Minutes after midnight. */
     fun minute(context: Context) = prefs(context).getInt("minute", 8 * 60)
@@ -59,15 +72,25 @@ object Briefing {
             context, 0, Intent(context, ReminderReceiver::class.java).setAction(ACTION),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        if (!isOn(context)) return alarms.cancel(pending)
+        val daily = isOn(context)
+        if (!daily && !weeklyOn(context)) return alarms.cancel(pending)
         val zone = ZoneId.systemDefault()
         val now = System.currentTimeMillis()
         val today = LocalDate.now(zone)
-        // Today's is kept if its inexact alarm has not arrived yet, so opening the app does not skip it.
-        val waiting = prefs(context).getLong("next", 0).takeIf {
-            it in today.atStartOfDay(zone).toInstant().toEpochMilli()..now && prefs(context).getLong("last", Long.MIN_VALUE) != today.toEpochDay()
+        var upcoming = next(LocalDateTime.now(), minute(context))
+        // Alone, the weekly summary wakes the phone once a week, on Sunday.
+        if (!daily) upcoming = upcoming.with(TemporalAdjusters.nextOrSame(DayOfWeek.SUNDAY))
+        val computed = upcoming.atZone(zone).toInstant().toEpochMilli()
+        // Today's is kept if its inexact alarm has not arrived yet or quiet hours put it off.
+        var at = prefs(context).getLong("next", 0).takeIf {
+            it in today.atStartOfDay(zone).toInstant().toEpochMilli()..computed &&
+                prefs(context).getLong("last", Long.MIN_VALUE) != today.toEpochDay()
+        } ?: computed
+        val quiet = ResurfacingPrefs(context)
+        if (quiet.on) {
+            val wanted = Instant.ofEpochMilli(maxOf(at, now)).atZone(zone).toLocalDateTime()
+            at = Resurfacing.afterQuiet(wanted, quiet.quietFrom, quiet.quietTo).atZone(zone).toInstant().toEpochMilli()
         }
-        val at = waiting ?: next(LocalDateTime.now(), minute(context)).atZone(zone).toInstant().toEpochMilli()
         prefs(context).edit().putLong("next", at).apply()
         alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
     }
@@ -96,14 +119,62 @@ object Briefing {
         }
     }
 
-    /** Posts at most one briefing a day, none when there is nothing to say, and schedules the next. */
-    suspend fun deliver(context: Context, db: TuckCueDatabase) {
-        val today = LocalDate.now()
-        if (!isOn(context) || prefs(context).getLong("last", Long.MIN_VALUE) == today.toEpochDay()) return schedule(context)
-        val line = counts(db, today).line()
-        prefs(context).edit().putLong("last", today.toEpochDay()).apply()
+    /** "This week" for the weekly summary: counts only. */
+    private suspend fun weekLine(db: TuckCueDatabase, today: LocalDate, zone: ZoneId): String {
+        val since = today.minusDays(7).atStartOfDay(zone).toInstant().toEpochMilli()
+        val day = today.toEpochDay()
+        return db.useReaderConnection { connection ->
+            suspend fun count(sql: String) = connection.usePrepared(sql) { it.step(); it.getLong(0).toInt() }
+            val saved = count("SELECT count(*) FROM items WHERE captureStatus = 'SAVED' AND deletedAt IS NULL AND createdAt >= $since")
+            val due = count(
+                "SELECT count(*) FROM items WHERE deletedAt IS NULL AND archivedAt IS NULL AND completedAt IS NULL " +
+                    "AND dueDay BETWEEN $day AND ${day + 7}",
+            )
+            listOfNotNull("$saved saved in the last 7 days".takeIf { saved > 0 }, "$due due in the next 7".takeIf { due > 0 })
+                .joinToString(" · ")
+        }
+    }
+
+    /**
+     * Posts at most one notification a day, none when there is nothing to say or during quiet hours,
+     * and schedules the next. Item titles are named only while app lock is off.
+     */
+    suspend fun deliver(context: Context, db: TuckCueDatabase, now: LocalDateTime = LocalDateTime.now()) {
+        val today = now.toLocalDate()
+        val resurfacing = ResurfacingPrefs(context)
+        val daily = isOn(context)
+        val quiet = resurfacing.on && Resurfacing.quiet(now.hour * 60 + now.minute, resurfacing.quietFrom, resurfacing.quietTo)
+        if ((!daily && !weeklyOn(context)) || quiet || prefs(context).getLong("last", Long.MIN_VALUE) == today.toEpochDay()) {
+            return schedule(context)
+        }
+        val zone = ZoneId.systemDefault()
+        val millis = System.currentTimeMillis()
+        val weekly = weeklyOn(context) && Resurfacing.weeklyDue(today, prefs(context).getLong("lastWeekly", Long.MIN_VALUE))
+        if (!daily && !weekly) {
+            // Marked as handled, or the alarm that just fired would be set again for now.
+            prefs(context).edit().putLong("last", today.toEpochDay()).apply()
+            return schedule(context)
+        }
+        val picks = if (!resurfacing.on) emptyList() else {
+            Resurfacing.load(db, if (weekly) 3 else 1, millis, zone, unseenSince = millis - Resurfacing.REPEAT_DAYS * 86_400_000L)
+        }
+        val lines = listOfNotNull(
+            if (daily) counts(db, today, zone).line() else null,
+            if (weekly) weekLine(db, today, zone) else null,
+        ).filter { it.isNotEmpty() }.toMutableList()
+        prefs(context).edit().putLong("last", today.toEpochDay())
+            .apply { if (weekly) putLong("lastWeekly", today.toEpochDay()) }.apply()
         schedule(context)
-        if (line.isEmpty()) return
+        val named = !AppLock.isEnabled(context)
+        if (picks.isNotEmpty()) {
+            lines += if (named) picks.joinToString("\n") { "${it.reason.label}: ${it.title}" } else "${picks.size} to look at again"
+        }
+        if (lines.isEmpty()) return
+        picks.forEach { db.knowledge().put(Resurfaced(it.id, millis)) }
+        post(context, if (weekly) R.string.weekly_title else R.string.briefing_title, lines.joinToString("\n"), if (named) picks else emptyList())
+    }
+
+    private fun post(context: Context, title: Int, text: String, named: List<Pick>) {
         val notifications = context.getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(
             NotificationChannel(CHANNEL, context.getString(R.string.channel_briefing), NotificationManager.IMPORTANCE_DEFAULT),
@@ -112,11 +183,29 @@ object Briefing {
             context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        notifications.notify(
-            NOTIFICATION,
-            Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_notification)
-                .setContentTitle(context.getString(R.string.briefing_title)).setContentText(line)
-                .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(open).setAutoCancel(true).build(),
-        )
+        fun base() = Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(context.getString(title)).setContentIntent(open)
+        val notification = base().setContentText(text.replace("\n", " · ")).setStyle(Notification.BigTextStyle().bigText(text))
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(base().build()).setAutoCancel(true)
+        named.take(3).forEach { pick ->
+            val dismiss = PendingIntent.getBroadcast(
+                context, 0,
+                Intent(context, ReminderReceiver::class.java).setAction(ACTION_DISMISS)
+                    .setData(Uri.parse("tuckcue://suggestion/${pick.id}")).putExtra(ReminderScheduler.EXTRA_ID, pick.id),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val label = context.getString(R.string.action_not_again, pick.title.take(20))
+            notification.addAction(Notification.Action.Builder(null, label, dismiss).build())
+        }
+        notifications.notify(NOTIFICATION, notification.build())
     }
+
+    /** The owner asked not to see this item suggested again. */
+    suspend fun dismiss(context: Context, db: TuckCueDatabase, itemId: Long) {
+        db.knowledge().put(Resurfaced(itemId, System.currentTimeMillis(), dismissed = true))
+        redact(context)
+    }
+
+    /** Takes a posted summary down, for when app lock turns on and it may name items. */
+    fun redact(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION)
 }
