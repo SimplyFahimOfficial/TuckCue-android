@@ -60,6 +60,12 @@ object Ingredients {
 
     private fun measured(unit: String) = FAMILIES.any { unit in it }
 
+    /** Another weight or volume later in the line, as in "1 kg 500 g": neither one is the amount. */
+    private val SECOND = Regex(
+        "(?i)(?:\\d|$F) ?(?:${UNITS.filterValues { measured(it) || it == "oz" || it == "lb" }.keys.joinToString("|")})(?![\\p{L}\\d])",
+    )
+    private val BRACKETED = Regex("\\([^)]*\\)")
+
     /** Null for a blank line or a sub-heading such as "For the sauce:". */
     fun parse(line: String): Ingredient? {
         val text = line.replace(MARKER, "").replace('⁄', '/').replace(Regex("\\s+"), " ").trim().take(MAX_LINE)
@@ -68,7 +74,7 @@ object Ingredients {
         val number = NUMBER.find(text) ?: return asWritten
         val quantity = value(number.groupValues)?.takeIf { it > 0 } ?: return asWritten
         var rest = text.substring(number.range.last + 1)
-        if (MORE.containsMatchIn(rest)) return asWritten
+        if (MORE.containsMatchIn(rest) || SECOND.containsMatchIn(rest.replace(BRACKETED, " "))) return asWritten
         val word = Regex("^ ?([A-Za-z]+)\\.?(?=[ (,]|$)").find(rest)
         var unit = word?.let { UNITS[it.groupValues[1].lowercase()] }.orEmpty()
         // "2nd", "2%" or "1/2-inch" are not amounts of anything.

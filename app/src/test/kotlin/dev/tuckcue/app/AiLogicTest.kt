@@ -76,4 +76,24 @@ class AiLogicTest {
         assertEquals(2 * Budget.DAY, Budget.nextDay(Budget.DAY + 5))
         assertEquals(50, neurons("@cf/openai/gpt-oss-20b", 2_000, 500))
     }
+
+    @Test
+    fun aPrivateExcerptLosesLinksWrittenWithoutAScheme() {
+        val text = "See www.private-clinic.example and drive.example.com/d/secretfile, or clinic.co.in/p?x=1. Mail asha@example.org and/or wait."
+        val clean = Redactor.redact(text, dropLinks = true).text
+        listOf("private-clinic", "secretfile", "clinic.co.in").forEach { assertFalse(clean, it in clean) }
+        assertTrue(clean, "and/or wait." in clean)
+    }
+
+    @Test
+    fun aPrivateItemsRecipeGoesWithoutItsName() {
+        val source = Source(
+            1, LinkState.ARTICLE, url = "https://a.example/", fetchedAt = 1,
+            recipe = """{"name":"Secretpagetitle","ingredients":["flour"],"steps":["mix"]}""",
+        )
+        val item = Item(id = 1, kind = Kind.URL, title = "t", createdAt = 0)
+        val sent = Outgoing.item(item, source, emptyList(), includeNotes = false, identifiers = false)
+        assertTrue(sent, "flour" in sent && "Secretpagetitle" !in sent)
+        assertTrue("Secretpagetitle" in Outgoing.item(item, source, emptyList(), includeNotes = false, identifiers = true))
+    }
 }

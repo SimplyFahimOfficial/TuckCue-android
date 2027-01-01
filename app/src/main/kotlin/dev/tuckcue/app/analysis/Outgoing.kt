@@ -37,8 +37,8 @@ object Outgoing {
     }
 
     /** Only what the public page said: never the owner's notes. */
-    fun page(source: Source): String {
-        val recipe = SourceText.recipe(source.recipe)
+    fun page(source: Source, identifiers: Boolean = true): String {
+        val recipe = SourceText.recipe(source.recipe, identifiers)
         return listOf(
             source.title, source.siteName, source.author, source.published, source.description,
             recipe.joinToString("\n"), source.article,
@@ -51,7 +51,7 @@ object Outgoing {
      */
     fun item(item: Item, source: Source?, attachments: List<Attachment>, includeNotes: Boolean, identifiers: Boolean): String {
         val fromPage = source?.takeIf { it.hasContent }?.let {
-            if (identifiers) page(it) else page(it.copy(title = "", siteName = "", author = "", published = ""))
+            if (identifiers) page(it) else page(it.copy(title = "", siteName = "", author = "", published = ""), identifiers = false)
         }.orEmpty()
         // For a link the notes are the owner's words around it; for everything else they are the content.
         val notes = item.body.takeIf { item.kind != Kind.URL || includeNotes }?.takeIf { it != item.sourceUrl }.orEmpty()

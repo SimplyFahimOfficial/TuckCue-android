@@ -1,5 +1,6 @@
 package dev.tuckcue.app
 
+import java.time.LocalDate
 import com.sun.net.httpserver.HttpServer
 import dev.tuckcue.app.analysis.AiOutcome
 import dev.tuckcue.app.analysis.ChatCompletionsProvider
@@ -148,7 +149,8 @@ class AiProviderTest {
         assertEquals("2027-01-05", date("on Jan 5, 2027", "2027-01-05"))
         assertEquals("2027-01-05", date("on 2027-01-05", "2027-01-05"))
         assertEquals("2027-01-05", date("on 05/01/2027", "2027-01-05"))
-        assertEquals("2027-05-01", date("on 05/01/2027", "2027-05-01"))
+        // Month first is not offered for a date that reads day first.
+        assertEquals(null, date("on 05/01/2027", "2027-05-01"))
         assertEquals(null, date("on 05/01/2027", "2027-01-06"))
         // Common written forms are read; digits run together with others are not a date.
         listOf("on 05-Jan-2027", "on January 5,2027", "on 2027/01/05", "on 2027.01.05", "the 5th day of January 2027").forEach {
@@ -333,5 +335,30 @@ class AiProviderTest {
         } finally {
             server.stop(0)
         }
+    }
+
+    private fun only(content: String, text: String, quote: String, currency: String? = null) =
+        ResponseValidator.validate(aiReply(fact("amount", text, quote, currency = currency)), content).facts.single()
+
+    @Test
+    fun aFactsTextMayNotStateNumbersOrCurrencyTheQuoteDoesNot() {
+        assertEquals("Total: Rs 500", only("Total: Rs 500", "Total due $5,000", "Total: Rs 500").text)
+        assertEquals("Total: Rs 500", only("Total: Rs 500", "Total due $500", "Total: Rs 500").text)
+        assertEquals("Pay by Friday", only("Pay by Friday", "Pay by 12 March 2027", "Pay by Friday").text)
+        assertEquals(null, only("Total: Rs 500", "Total", "Total: Rs 500", currency = "USD").currency)
+        assertEquals(null, only("Pay 500", "Pay", "Pay 500", currency = "INR").currency)
+        assertEquals("INR", only("Total: Rs 500", "Total of ₹500", "Total: Rs 500", currency = "INR").currency)
+        assertEquals("INR", only("Total: INR500", "Total of ₹500", "Total: INR500", currency = "INR").currency)
+        // Grouping, Indic digits and a date written another way are the same facts.
+        val quote = "Fee Rs ১,৫০,০০০ due 05/01/2027"
+        assertEquals("Fee of ₹150000 due 5 January 2027", only(quote, "Fee of ₹150000 due 5 January 2027", quote).text)
+        assertEquals("Due 2027-01-05", only(quote, "Due 2027-01-05", quote).text)
+    }
+
+    @Test
+    fun anAmbiguousNumericDateIsReadDayFirstOnly() {
+        assertEquals(setOf(LocalDate.of(2027, 4, 3)), ResponseValidator.statedDates("due 03/04/2027"))
+        assertEquals(setOf(LocalDate.of(2027, 12, 25)), ResponseValidator.statedDates("due 12/25/2027"))
+        assertEquals(setOf(LocalDate.of(2027, 12, 25)), ResponseValidator.statedDates("due 25/12/2027"))
     }
 }
