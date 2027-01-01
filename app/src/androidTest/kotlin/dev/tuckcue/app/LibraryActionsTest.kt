@@ -8,6 +8,7 @@ import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.ItemCollection
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.PlanEntry
+import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.storage.ReadableExport
 import dev.tuckcue.app.storage.SavedSearch
 import dev.tuckcue.app.ui.MainViewModel
@@ -119,6 +120,19 @@ class LibraryActionsTest {
             assertEquals(listOf(true, false), parsed.candidates.map { it.duplicate })
             assertEquals(1, parsed.problems.size)
             assertEquals(1, repository.items.all().size)
+        }
+    }
+
+    @Test
+    fun linksInAPrivateNoteAreSavedOnceAndStayPrivate(): Unit = runBlocking {
+        TestLibrary().use { library ->
+            val repository = library.repository
+            val body = "See https://example.com/a and https://example.com/b, again https://example.com/a?utm_source=x"
+            val note = repository.insert(Item(kind = Kind.NOTE, title = "Synthetic", body = body, sourceUrl = "https://example.com/a", createdAt = 1))
+            val added = repository.saveLinks(note.id, 2)
+            assertEquals(listOf("https://example.com/a", "https://example.com/b"), added.map { it.sourceUrl })
+            assertTrue(added.all { it.kind == Kind.URL && it.privacy == Privacy.PRIVATE && it.sourceUuid == note.uuid })
+            assertTrue("a second time adds nothing", repository.saveLinks(note.id, 3).isEmpty())
         }
     }
 

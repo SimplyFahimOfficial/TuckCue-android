@@ -528,6 +528,20 @@ class MainViewModel @JvmOverloads constructor(
         withContext(Dispatchers.Main) { open(Route.item(task.id)) }
     }
 
+    fun saveLinks(noteId: Long) = run {
+        val added = app.repository.saveLinks(noteId, System.currentTimeMillis())
+        added.forEach {
+            AnalysisWorker.enqueue(app, it.id)
+            // Refuses private links and does nothing offline, like any link just saved.
+            if (app.online.retriever.captured(it.id)) app.online.kick()
+        }
+        message.value = when {
+            added.isEmpty() -> "Every link in this note is already saved."
+            added.first().privacy == Privacy.PRIVATE -> "Saved ${added.size} link(s), private like this note."
+            else -> "Saved ${added.size} link(s)."
+        }
+    }
+
     fun setTags(id: Long, text: String) = run {
         app.repository.modify(id) { it.copy(userTags = Tags.store(text.split(',', ' '))) }
     }

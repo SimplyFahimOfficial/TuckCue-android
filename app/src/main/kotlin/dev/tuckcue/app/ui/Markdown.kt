@@ -8,19 +8,64 @@ object Markdown {
         data class Bullet(val marker: String, val text: String) : Block
         data class Check(val line: Int, val done: Boolean, val text: String) : Block
         data class Paragraph(val text: String) : Block
+        /** [source] is the table as written, for reading actions out of it. */
+        data class Table(val header: List<String>, val rows: List<List<String>>, val source: String) : Block
     }
+
+    /** Wider tables stay as plain text. */
+    private const val MAX_COLUMNS = 8
+    private val divider = Regex("""^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$""")
+    private val separator = Regex("""(?<!\\)\|""")
+
+    private fun cells(line: String): List<String> = line.trim().removePrefix("|")
+        .let { if (it.endsWith("|") && !it.endsWith("""\|""")) it.dropLast(1) else it }
+        .split(separator)
+        .map { it.replace("""\|""", "|").trim() }
 
     private val heading = Regex("^(#{1,3}) +(.*)$")
     private val check = Regex("^\\s*[-*] \\[([ xX])] ?(.*)$")
     private val bullet = Regex("^\\s*[-*] +(.*)$")
     private val numbered = Regex("^\\s*(\\d{1,3}[.)]) +(.*)$")
 
-    fun parse(body: String): List<Block> = body.lines().mapIndexedNotNull { index, line ->
-        heading.find(line)?.let { return@mapIndexedNotNull Block.Heading(it.groupValues[1].length, it.groupValues[2]) }
-        check.find(line)?.let { return@mapIndexedNotNull Block.Check(index, it.groupValues[1] != " ", it.groupValues[2]) }
-        bullet.find(line)?.let { return@mapIndexedNotNull Block.Bullet("•", it.groupValues[1]) }
-        numbered.find(line)?.let { return@mapIndexedNotNull Block.Bullet(it.groupValues[1], it.groupValues[2]) }
-        line.takeIf { it.isNotBlank() }?.let { Block.Paragraph(it) }
+    fun parse(body: String): List<Block> {
+        val lines = body.lines()
+        val blocks = ArrayList<Block>()
+        var index = 0
+        while (index < lines.size) {
+            val table = table(lines, index)
+            if (table != null) {
+                blocks.add(table)
+                // The heading and the line under it, then the rows.
+                index += table.rows.size + 2
+            } else {
+                block(index, lines[index])?.let(blocks::add)
+                index++
+            }
+        }
+        return blocks
+    }
+
+    private fun block(index: Int, line: String): Block? {
+        heading.find(line)?.let { return Block.Heading(it.groupValues[1].length, it.groupValues[2]) }
+        check.find(line)?.let { return Block.Check(index, it.groupValues[1] != " ", it.groupValues[2]) }
+        bullet.find(line)?.let { return Block.Bullet("•", it.groupValues[1]) }
+        numbered.find(line)?.let { return Block.Bullet(it.groupValues[1], it.groupValues[2]) }
+        return line.takeIf { it.isNotBlank() }?.let { Block.Paragraph(it) }
+    }
+
+    /** The table starting at [at]: a row of cells, a line of dashes with as many, then rows. */
+    private fun table(lines: List<String>, at: Int): Block.Table? {
+        val under = lines.getOrNull(at + 1) ?: return null
+        if ('|' !in lines[at] || '|' !in under || !divider.matches(under)) return null
+        val header = cells(lines[at])
+        if (header.size > MAX_COLUMNS || cells(under).size != header.size) return null
+        // A list, checklist or heading ends the table even if it has a bar in it.
+        val rows = lines.subList(at + 2, lines.size).takeWhile { '|' in it && block(0, it) is Block.Paragraph }
+        return Block.Table(
+            header,
+            rows.map { row -> cells(row).let { found -> List(header.size) { found.getOrElse(it) { "" } } } },
+            lines.subList(at, at + 2 + rows.size).joinToString("\n"),
+        )
     }
 
     /** The body as sentences, for finding actions: markers removed and ticked boxes left out. */
@@ -30,6 +75,7 @@ object Markdown {
             is Block.Bullet -> it.text
             is Block.Check -> it.text.takeUnless { _ -> it.done }
             is Block.Paragraph -> it.text
+            is Block.Table -> it.source
         }
     }.joinToString("\n")
 
