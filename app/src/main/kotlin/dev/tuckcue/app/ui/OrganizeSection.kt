@@ -5,18 +5,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -66,13 +65,16 @@ fun OrganizeSection(viewModel: MainViewModel) {
         Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
             searches.forEach { search ->
                 Panel(onClick = { viewModel.search(search.query) }) {
-                    Column(Modifier.padding(Space.m)) {
-                        Text(search.name, style = MaterialTheme.typography.titleSmall)
-                        Text(search.query, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        FlowRow {
-                            TextButton(onClick = { renaming = search.id }) { Text("Rename") }
-                            TextButton(onClick = { deleting = search.id }) { Text("Delete") }
+                    Row(Modifier.padding(start = Space.m), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(vertical = Space.s + Space.xs)) {
+                            Text(search.name, style = MaterialTheme.typography.titleSmall)
+                            Text(search.query, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
+                        OverflowMenu(
+                            "Options for ${search.name}",
+                            "Rename" to { renaming = search.id },
+                            "Delete" to { deleting = search.id },
+                        )
                     }
                 }
             }

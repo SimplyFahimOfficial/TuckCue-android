@@ -94,7 +94,6 @@ private fun TypeDetails(viewModel: MainViewModel, knowledge: KnowledgeViewModel,
         }
     }
 
-    SectionHeader("What this is")
     val suggestion by produceState<EntryType?>(null, item.id, item.body, item.extractedText, item.linkState) {
         value = knowledge.read {
             val page = online.source(item.id)
@@ -104,59 +103,60 @@ private fun TypeDetails(viewModel: MainViewModel, knowledge: KnowledgeViewModel,
             )
         }
     }
-    if (entry == null) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-            suggestion?.let { AssistChip(onClick = { setType(it) }, label = { Text("Suggested: set as ${it.label.lowercase()}") }) }
-            TextButton(onClick = { choosing = true }) { Text("Set type") }
-        }
-    } else {
-        val fields = remember(entry.fields) { EntryFields.read(entry.fields) }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-            AssistChip(onClick = { choosing = true }, label = { Text("${entry.type.label} · change") })
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-            EntryStatus.entries.forEach { status ->
-                CheckChip(
-                    selected = entry.status == status,
-                    onClick = {
-                        knowledge.act {
-                            updateEntry(item.id, System.currentTimeMillis()) { it.copy(status = status.takeIf { s -> s != it.status }) }
-                            null
-                        }
-                    },
-                    label = EntryTypes.statusLabel(entry.type, status),
-                )
+    Section("What this is", summary = entry?.type?.label ?: "Not set", initiallyOpen = entry != null || suggestion != null) {
+        if (entry == null) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                suggestion?.let { AssistChip(onClick = { setType(it) }, label = { Text("Suggested: set as ${it.label.lowercase()}") }) }
+                TextButton(onClick = { choosing = true }) { Text("Set type") }
             }
-        }
-        SelectionContainer {
-            Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                EntryTypes.fields(entry.type).forEach { field ->
-                    fields[field.key]?.let { Text("${field.label.substringBefore(" (")}: $it", style = MaterialTheme.typography.bodyMedium) }
+        } else {
+            val fields = remember(entry.fields) { EntryFields.read(entry.fields) }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                AssistChip(onClick = { choosing = true }, label = { Text("${entry.type.label} · change") })
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                EntryStatus.entries.forEach { status ->
+                    CheckChip(
+                        selected = entry.status == status,
+                        onClick = {
+                            knowledge.act {
+                                updateEntry(item.id, System.currentTimeMillis()) { it.copy(status = status.takeIf { s -> s != it.status }) }
+                                null
+                            }
+                        },
+                        label = EntryTypes.statusLabel(entry.type, status),
+                    )
                 }
             }
-        }
-        if (entry.source.isNotEmpty()) {
-            Text("Some details from ${entry.source}", style = MaterialTheme.typography.bodySmall)
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-            OutlinedButton(onClick = { editing = true }) { Text("Edit details") }
-            if (Catalogs.of(entry.type) != null) TextButton(onClick = { looking = true }) { Text("Look up in a catalog") }
-            fields["url"]?.let { url -> TextButton(onClick = { openLink(context, url) }) { Text("Open link") } }
-            if (entry.type == EntryType.PLACE || entry.type == EntryType.EVENT) {
-                Places.geoUri(fields)?.let { geo -> TextButton(onClick = { openMap(context, geo) }) { Text("Open in maps") } }
-            }
-            if (entry.type == EntryType.EVENT) {
-                fields["date"]?.let(EntryTypes::day)?.let { day ->
-                    TextButton(onClick = { addToCalendar(context, item.title, day) }) { Text("Add to calendar") }
+            SelectionContainer {
+                Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                    EntryTypes.fields(entry.type).forEach { field ->
+                        fields[field.key]?.let { Text("${field.label.substringBefore(" (")}: $it", style = MaterialTheme.typography.bodyMedium) }
+                    }
                 }
             }
-            TextButton(onClick = { removing = true }) { Text("Remove type") }
+            if (entry.source.isNotEmpty()) {
+                Text("Some details from ${entry.source}", style = MaterialTheme.typography.bodySmall)
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                OutlinedButton(onClick = { editing = true }) { Text("Edit details") }
+                if (Catalogs.of(entry.type) != null) TextButton(onClick = { looking = true }) { Text("Look up in a catalog") }
+                fields["url"]?.let { url -> TextButton(onClick = { openLink(context, url) }) { Text("Open link") } }
+                if (entry.type == EntryType.PLACE || entry.type == EntryType.EVENT) {
+                    Places.geoUri(fields)?.let { geo -> TextButton(onClick = { openMap(context, geo) }) { Text("Open in maps") } }
+                }
+                if (entry.type == EntryType.EVENT) {
+                    fields["date"]?.let(EntryTypes::day)?.let { day ->
+                        TextButton(onClick = { addToCalendar(context, item.title, day) }) { Text("Add to calendar") }
+                    }
+                }
+                TextButton(onClick = { removing = true }) { Text("Remove type") }
+            }
+        }
+        if (entry?.type == EntryType.RECIPE || entry == null && suggestion == EntryType.RECIPE) {
+            OutlinedButton(onClick = { shopping = true }) { Text("Make grocery list") }
         }
     }
-    if (entry?.type == EntryType.RECIPE || entry == null && suggestion == EntryType.RECIPE) {
-        OutlinedButton(onClick = { shopping = true }) { Text("Make grocery list") }
-    }
-
     if (choosing) {
         ChoiceDialog("What is this?", onDismiss = { choosing = false }) {
             EntryType.entries.forEach { type -> TextButton(onClick = { setType(type); choosing = false }) { Text(type.label) } }
@@ -346,38 +346,43 @@ private fun Links(viewModel: MainViewModel, knowledge: KnowledgeViewModel, item:
     val projects by remember { knowledge.observe { observeShelf(EntryType.PROJECT) } }.collectAsStateWithLifecycle(emptyList())
     val isProject = entry?.type == EntryType.PROJECT
 
-    SectionHeader("Links and plans")
-    related.forEach { link ->
-        Panel(onClick = { viewModel.open(Route.item(link.itemId)) }) {
-            Column(Modifier.padding(Space.m)) {
-                Text(relationLabel(link), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                Text(link.title, style = MaterialTheme.typography.titleSmall)
-                TextButton(onClick = { removing = link.relationId }) { Text("Remove link") }
-            }
-        }
-    }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-        AssistChip(onClick = { adding = "related" }, label = { Text("Add related item") })
-        if (isProject) {
-            AssistChip(onClick = { adding = "member" }, label = { Text("Add to this project") })
-        } else if (projects.isNotEmpty()) {
-            AssistChip(onClick = { adding = "project" }, label = { Text("Add to a project") })
-        }
-        AssistChip(onClick = { planning = true }, label = { Text("Add to a plan") })
-        AssistChip(onClick = { saving = true }, label = { Text("Save part as its own item") })
-    }
     val suggestions by produceState(emptyList<Suggestion>(), item.id, item.userTags, item.body, entry?.fields, related) {
         value = knowledge.read { Organizer(this).suggestions(item.id) }
     }
-    if (suggestions.isNotEmpty()) SectionHeader("May be related")
-    suggestions.forEach { suggestion ->
-        Panel(onClick = { viewModel.open(Route.item(suggestion.itemId)) }) {
-            Column(Modifier.padding(Space.m)) {
-                Text(suggestion.title, style = MaterialTheme.typography.titleSmall)
-                Text(suggestion.reasons.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = {
-                    knowledge.act { relate(item.id, suggestion.itemId, RelationKind.RELATED, System.currentTimeMillis()); null }
-                }) { Text("Link as related") }
+    val summary = listOfNotNull(
+        related.size.takeIf { it > 0 }?.let { "$it linked" },
+        suggestions.size.takeIf { it > 0 }?.let { "$it may be related" },
+    ).joinToString(" · ").ifEmpty { "Nothing linked" }
+    Section("Links and plans", summary, initiallyOpen = related.isNotEmpty() || suggestions.isNotEmpty()) {
+        related.forEach { link ->
+            Panel(onClick = { viewModel.open(Route.item(link.itemId)) }) {
+                Column(Modifier.padding(Space.m)) {
+                    Text(relationLabel(link), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    Text(link.title, style = MaterialTheme.typography.titleSmall)
+                    TextButton(onClick = { removing = link.relationId }) { Text("Remove link") }
+                }
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            AssistChip(onClick = { adding = "related" }, label = { Text("Add related item") })
+            if (isProject) {
+                AssistChip(onClick = { adding = "member" }, label = { Text("Add to this project") })
+            } else if (projects.isNotEmpty()) {
+                AssistChip(onClick = { adding = "project" }, label = { Text("Add to a project") })
+            }
+            AssistChip(onClick = { planning = true }, label = { Text("Add to a plan") })
+            AssistChip(onClick = { saving = true }, label = { Text("Save part as its own item") })
+        }
+        if (suggestions.isNotEmpty()) SectionHeader("May be related")
+        suggestions.forEach { suggestion ->
+            Panel(onClick = { viewModel.open(Route.item(suggestion.itemId)) }) {
+                Column(Modifier.padding(Space.m)) {
+                    Text(suggestion.title, style = MaterialTheme.typography.titleSmall)
+                    Text(suggestion.reasons.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = {
+                        knowledge.act { relate(item.id, suggestion.itemId, RelationKind.RELATED, System.currentTimeMillis()); null }
+                    }) { Text("Link as related") }
+                }
             }
         }
     }
@@ -409,19 +414,22 @@ private fun Cards(knowledge: KnowledgeViewModel, item: Item) {
     var deleting by rememberSaveable { mutableStateOf<Long?>(null) }
     var fromText by rememberSaveable { mutableStateOf(false) }
 
-    SectionHeader("Study cards") {
-        TextButton(onClick = { fromText = true; editing = 0 }) { Text("From text") }
-        TextButton(onClick = { fromText = false; editing = 0 }) { Text("Add card") }
-    }
-    cards.forEach { card ->
-        Panel(onClick = null) {
-            Column(Modifier.padding(Space.m)) {
-                Text(card.front, style = MaterialTheme.typography.titleSmall)
-                Text(card.back, style = MaterialTheme.typography.bodyMedium)
-                Text("Box ${card.box + 1} · due ${formatDay(card.dueDay)}", style = MaterialTheme.typography.bodySmall)
-                FlowRow {
-                    TextButton(onClick = { editing = card.id }) { Text("Edit card") }
-                    TextButton(onClick = { deleting = card.id }) { Text("Delete card") }
+    val count = if (cards.size == 1) "1 card" else "${cards.size} cards"
+    Section("Study cards", if (cards.isEmpty()) "None" else count, initiallyOpen = cards.isNotEmpty()) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            TextButton(onClick = { fromText = true; editing = 0 }) { Text("From text") }
+            TextButton(onClick = { fromText = false; editing = 0 }) { Text("Add card") }
+        }
+        cards.forEach { card ->
+            Panel(onClick = null) {
+                Column(Modifier.padding(Space.m)) {
+                    Text(card.front, style = MaterialTheme.typography.titleSmall)
+                    Text(card.back, style = MaterialTheme.typography.bodyMedium)
+                    Text("Box ${card.box + 1} · due ${formatDay(card.dueDay)}", style = MaterialTheme.typography.bodySmall)
+                    FlowRow {
+                        TextButton(onClick = { editing = card.id }) { Text("Edit card") }
+                        TextButton(onClick = { deleting = card.id }) { Text("Delete card") }
+                    }
                 }
             }
         }

@@ -1,5 +1,6 @@
 package dev.tuckcue.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -10,6 +11,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -48,6 +57,9 @@ fun HomeScreen(viewModel: MainViewModel, online: OnlineViewModel) {
     val pending by viewModel.pendingAnalysis.collectAsStateWithLifecycle()
     val reading by viewModel.continueReading.collectAsStateWithLifecycle()
     val media = mediaViewModel()
+    val haptics = LocalHapticFeedback.current
+    val columns = gridColumns()
+    var showPending by rememberSaveable { mutableStateOf(false) }
 
     TopBar("TuckCue") {
         GridToggle(viewModel)
@@ -79,9 +91,16 @@ fun HomeScreen(viewModel: MainViewModel, online: OnlineViewModel) {
                         modifier = Modifier.fillMaxWidth(),
                         maxLines = 6,
                     )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                        Button(enabled = canSave, onClick = { viewModel.saveDraft(Kind.NOTE) }) { Text("Save note") }
-                        OutlinedButton(enabled = canSave, onClick = { viewModel.saveDraft(Kind.TASK) }) { Text("Save task") }
+                    // Only once there is something to save, so an empty box stays small.
+                    AnimatedVisibility(draft.text.isNotBlank()) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                            fun save(kind: Kind) {
+                                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                                viewModel.saveDraft(kind)
+                            }
+                            Button(enabled = canSave, onClick = { save(Kind.NOTE) }) { Text("Save note") }
+                            OutlinedButton(enabled = canSave, onClick = { save(Kind.TASK) }) { Text("Save task") }
+                        }
                     }
                 }
             }
@@ -124,9 +143,19 @@ fun HomeScreen(viewModel: MainViewModel, online: OnlineViewModel) {
             }
         }
         if (pending.isNotEmpty()) {
-            item(key = "pending") { SectionHeader("Waiting for analysis (${pending.size}${if (pending.size == 100) "+" else ""})") }
-            items(pending.take(3), key = { "pending${it.id}" }) { item ->
-                ItemRow(item, onClick = { viewModel.open(Route.item(item.id)) }, modifier = Modifier.animateItem())
+            // Folded away: what was just saved matters more than the queue.
+            item(key = "pending") {
+                SectionHeader("Waiting for analysis (${pending.size}${if (pending.size == 100) "+" else ""})") {
+                    TextButton(
+                        onClick = { showPending = !showPending },
+                        modifier = Modifier.semantics { contentDescription = if (showPending) "Hide waiting items" else "Show waiting items" },
+                    ) { Text(if (showPending) "Hide" else "Show") }
+                }
+            }
+            if (showPending) {
+                items(pending.take(3), key = { "pending${it.id}" }) { item ->
+                    ItemRow(item, onClick = { viewModel.open(Route.item(item.id)) }, modifier = Modifier.animateItem(), shared = false)
+                }
             }
         }
         item(key = "recent") { SectionHeader("Recently saved") }
@@ -135,7 +164,7 @@ fun HomeScreen(viewModel: MainViewModel, online: OnlineViewModel) {
             recent.items.isEmpty() -> item {
                 EmptyState(R.drawable.ic_add, "Nothing saved yet.", "Write a note above, or share something to TuckCue from another app.")
             }
-            else -> rowsOrTiles(recent.items, grid) { item, modifier ->
+            else -> rowsOrTiles(recent.items, grid, columns) { item, modifier ->
                 ItemRow(
                     item,
                     onClick = { viewModel.open(Route.item(item.id)) },

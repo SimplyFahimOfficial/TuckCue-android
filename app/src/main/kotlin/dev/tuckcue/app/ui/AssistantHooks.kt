@@ -23,7 +23,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
 import androidx.compose.material3.InputChip
+import androidx.compose.material3.InputChipDefaults
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -60,6 +64,7 @@ import dev.tuckcue.app.assistant.Pick
 import dev.tuckcue.app.assistant.ResurfacingPrefs
 import dev.tuckcue.app.assistant.TurnView
 import dev.tuckcue.app.tasks.Briefing
+import dev.tuckcue.app.R
 
 @Composable
 fun assistantViewModel(): AssistantViewModel {
@@ -170,7 +175,7 @@ private fun LazyListScope.answerItems(
                             selected = false,
                             onClick = { assistant.remove(chip) },
                             label = { Text(chip.label) },
-                            trailingIcon = { Text("✕") },
+                            trailingIcon = { Icon(painterResource(R.drawable.ic_close), null, Modifier.size(InputChipDefaults.IconSize)) },
                             modifier = Modifier.semantics { contentDescription = "Remove filter ${chip.label}" },
                         )
                     }

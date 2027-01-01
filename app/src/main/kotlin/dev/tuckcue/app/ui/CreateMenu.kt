@@ -5,10 +5,21 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -17,13 +28,22 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.KeyboardType
 import dev.tuckcue.app.R
+import kotlinx.coroutines.launch
 import java.time.LocalDateTime
 
 /** What limits a reminder; shown wherever reminders are set up. */
@@ -32,7 +52,10 @@ const val REMINDER_LIMITS =
         "moves later; a repeated one alerts the first time. After Force stop in system settings, no reminder alerts " +
         "until you open TuckCue again."
 
-/** The one place to make something new. */
+private data class Choice(val label: String, val icon: Int, val action: () -> Unit)
+
+/** The one place to make something new: a sheet within reach of the thumb. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateMenu(viewModel: MainViewModel, pickers: Pickers) {
     var open by rememberSaveable { mutableStateOf(false) }
@@ -46,28 +69,60 @@ fun CreateMenu(viewModel: MainViewModel, pickers: Pickers) {
         pending = null
     }
 
-    Box {
-        FloatingActionButton(onClick = { open = true }) { Icon(painterResource(R.drawable.ic_add), "Create") }
-        DropdownMenu(open, onDismissRequest = { open = false }) {
-            @Composable
-            fun choice(label: String, action: () -> Unit) = DropdownMenuItem(
-                { Text(label) },
-                onClick = {
-                    open = false
-                    action()
-                },
-            )
-            choice("Note") { viewModel.open(Route.edit(0)) }
-            choice("Task") { viewModel.newTask() }
-            choice("Reminder") { reminder = ""; dialog = "reminder" }
-            choice("Link") { dialog = "link" }
-            choice("Take photo") { pickers.photo() }
-            choice("Screenshot or photo") { pickers.images() }
-            choice("File") { pickers.files() }
-            choice("Record audio") { viewModel.open(Route.RECORD) }
-            choice("Collection") { dialog = "collection" }
-            choice("Folder") { dialog = "folder" }
-            choice("Plan entry") { dialog = "plan" }
+    val haptics = LocalHapticFeedback.current
+    FloatingActionButton(
+        onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+            open = true
+        },
+    ) { Icon(painterResource(R.drawable.ic_add), "Create") }
+    if (open) {
+        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val scope = rememberCoroutineScope()
+        val choices = listOf(
+            Choice("Note", R.drawable.ic_note) { viewModel.open(Route.edit(0)) },
+            Choice("Task", R.drawable.ic_task) { viewModel.newTask() },
+            Choice("Reminder", R.drawable.ic_reminder) { reminder = ""; dialog = "reminder" },
+            Choice("Link", R.drawable.ic_link) { dialog = "link" },
+            Choice("Take photo", R.drawable.ic_camera) { pickers.photo() },
+            Choice("Screenshot or photo", R.drawable.ic_image) { pickers.images() },
+            Choice("File", R.drawable.ic_file) { pickers.files() },
+            Choice("Record audio", R.drawable.ic_audio) { viewModel.open(Route.RECORD) },
+            Choice("Collection", R.drawable.ic_collection) { dialog = "collection" },
+            Choice("Folder", R.drawable.ic_folder) { dialog = "folder" },
+            Choice("Plan entry", R.drawable.ic_checklist) { dialog = "plan" },
+        )
+        ModalBottomSheet(onDismissRequest = { open = false }, sheetState = sheet) {
+            val columns = gridColumns() + 1
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = Space.m).padding(bottom = Space.m)) {
+                choices.chunked(columns).forEach { row ->
+                    Row(Modifier.fillMaxWidth()) {
+                        row.forEach { choice ->
+                            Column(
+                                Modifier.weight(1f).clip(MaterialTheme.shapes.medium)
+                                    .clickable(role = Role.Button) {
+                                        scope.launch { sheet.hide() }.invokeOnCompletion {
+                                            open = false
+                                            choice.action()
+                                        }
+                                    }
+                                    .padding(vertical = Space.s + Space.xs, horizontal = Space.xs),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(Space.s),
+                            ) {
+                                Box(
+                                    Modifier.size(56.dp).background(MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.shapes.large),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(painterResource(choice.icon), null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                                }
+                                Text(choice.label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
+                            }
+                        }
+                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
         }
     }
 

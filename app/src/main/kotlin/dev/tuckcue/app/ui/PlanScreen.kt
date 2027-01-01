@@ -24,8 +24,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -69,36 +69,26 @@ fun PlanScreen(viewModel: MainViewModel) {
         plans.forEach { plan ->
             val entries = byPlan.getValue(plan)
             item(key = "plan:$plan") {
-                SectionHeader(plan)
+                SectionHeader(plan) {
+                    TextButton(onClick = { adding = plan }) { Text("Add entry") }
+                    val movable = plans.size > 1
+                    val choices = listOfNotNull(
+                        "Make checklist note" to {
+                            knowledge.makeNote(viewModel::open, "This plan is empty.") { planChecklist(plan, System.currentTimeMillis()) }
+                        },
+                        "Rename plan" to { renamingPlan = plan },
+                        ("Uncheck all" to { knowledge.act { resetPlan(plan); null } }).takeIf { entries.any { it.entry.done } },
+                        ("Plan up" to { knowledge.act { movePlan(plan, up = true); null } }.takeIf { plan != plans.first() }).takeIf { movable },
+                        ("Plan down" to { knowledge.act { movePlan(plan, up = false); null } }.takeIf { plan != plans.last() }).takeIf { movable },
+                        "Delete plan" to { deletingPlan = plan },
+                    )
+                    OverflowMenu("Options for $plan", *choices.toTypedArray<Pair<String, (() -> Unit)?>>())
+                }
                 if (plan.equals(Organizer.PANTRY, ignoreCase = true)) {
                     Text(
                         "Write the amount first, such as “2 kg rice”. Tick what has run out. Grocery lists leave out what is here.",
                         style = MaterialTheme.typography.bodySmall,
                     )
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                    TextButton(onClick = { adding = plan }) { Text("Add entry") }
-                    TextButton(onClick = {
-                        knowledge.makeNote(viewModel::open, "This plan is empty.") { planChecklist(plan, System.currentTimeMillis()) }
-                    }) { Text("Make checklist note") }
-                    TextButton(onClick = { renamingPlan = plan }) { Text("Rename plan") }
-                    if (entries.any { it.entry.done }) {
-                        TextButton(onClick = { knowledge.act { resetPlan(plan); null } }) { Text("Uncheck all") }
-                    }
-                    if (plans.size > 1) {
-                        fun Modifier.named(action: String) = semantics { contentDescription = "$action: $plan" }
-                        TextButton(
-                            enabled = plan != plans.first(),
-                            onClick = { knowledge.act { movePlan(plan, up = true); null } },
-                            modifier = Modifier.named("Move plan up"),
-                        ) { Text("Plan up") }
-                        TextButton(
-                            enabled = plan != plans.last(),
-                            onClick = { knowledge.act { movePlan(plan, up = false); null } },
-                            modifier = Modifier.named("Move plan down"),
-                        ) { Text("Plan down") }
-                    }
-                    TextButton(onClick = { deletingPlan = plan }) { Text("Delete plan") }
                 }
             }
             items(entries, key = { it.entry.id }) { row ->
@@ -146,39 +136,45 @@ private fun PlanRow(
     delete: () -> Unit,
 ) {
     val entry = row.entry
+    val haptics = LocalHapticFeedback.current
     val name = entry.note.ifEmpty { row.title ?: "Entry" }
+    val linked = entry.itemId
     Panel(onClick = null) {
-        Column(Modifier.padding(Space.m)) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(entry.done, role = Role.Checkbox) { done ->
-                    knowledge.act { setPlanDone(entry.id, done); null }
-                },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Space.s),
-            ) {
-                Checkbox(entry.done, null)
-                Column {
-                    entry.day?.let { Text(formatDay(it), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary) }
-                    Text(name, style = MaterialTheme.typography.bodyLarge, textDecoration = if (entry.done) TextDecoration.LineThrough else null)
+        Row(Modifier.padding(start = Space.m, top = Space.xs, bottom = Space.xs), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(entry.done, role = Role.Checkbox) { done ->
+                        haptics.performHapticFeedback(if (done) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+                        knowledge.act { setPlanDone(entry.id, done); null }
+                    }.padding(vertical = Space.s),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space.s),
+                ) {
+                    Checkbox(entry.done, null)
+                    Column {
+                        entry.day?.let {
+                            Text(formatDay(it), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        }
+                        Text(
+                            name,
+                            style = MaterialTheme.typography.bodyLarge,
+                            textDecoration = if (entry.done) TextDecoration.LineThrough else null,
+                        )
+                    }
+                }
+                if (linked != null && row.title != null) {
+                    TextButton(onClick = { viewModel.open(Route.item(linked)) }) {
+                        Text("Open: ${row.title}" + if (row.trashed) " (in the trash)" else "")
+                    }
                 }
             }
-            val linked = entry.itemId
-            if (linked != null && row.title != null) {
-                TextButton(onClick = { viewModel.open(Route.item(linked)) }) {
-                    Text("Open: ${row.title}" + if (row.trashed) " (in the trash)" else "")
-                }
-            }
-            FlowRow {
-                fun Modifier.named(action: String) = semantics { contentDescription = "$action: $name" }
-                TextButton(enabled = !first, onClick = { knowledge.act { movePlanEntry(entry.id, up = true); null } }, modifier = Modifier.named("Move up")) {
-                    Text("Up")
-                }
-                TextButton(enabled = !last, onClick = { knowledge.act { movePlanEntry(entry.id, up = false); null } }, modifier = Modifier.named("Move down")) {
-                    Text("Down")
-                }
-                TextButton(onClick = edit, modifier = Modifier.named("Edit")) { Text("Edit") }
-                TextButton(onClick = delete, modifier = Modifier.named("Delete")) { Text("Delete") }
-            }
+            OverflowMenu(
+                "Options for $name",
+                "Up" to { knowledge.act { movePlanEntry(entry.id, up = true); null } }.takeIf { !first },
+                "Down" to { knowledge.act { movePlanEntry(entry.id, up = false); null } }.takeIf { !last },
+                "Edit" to edit,
+                "Delete" to delete,
+            )
         }
     }
 }

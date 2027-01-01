@@ -18,6 +18,10 @@ import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.HorizontalDivider
@@ -36,6 +40,10 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
@@ -204,25 +212,37 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
     val collections by viewModel.collections.collectAsStateWithLifecycle()
     val trashed = item.deletedAt != null
 
+    var tagging by rememberSaveable { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier.widthIn(max = Space.contentWidth).fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(start = Space.m, end = Space.m, bottom = Space.xl),
             verticalArrangement = Arrangement.spacedBy(Space.s),
         ) {
+            val header = item.cover ?: item.attachment?.takeIf { item.kind == Kind.IMAGE }
+            if (header != null) {
+                val own = item.cover == null
+                Preview(
+                    header, if (own) item.mime else "image/jpeg", Kind.IMAGE, if (own) item.sizeBytes else 0,
+                    if (own) item.title else "the cover", Modifier.sharedPicture(item.id),
+                )
+            }
             Text(item.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-            val privately = item.privacy == Privacy.PRIVATE || state.collections.any { it.isPrivate } ||
-                folderIsPrivate(state.folder?.id, folders)
+            val forced = item.privacy != Privacy.PRIVATE &&
+                (state.collections.any { it.isPrivate } || folderIsPrivate(state.folder?.id, folders))
+            val privately = item.privacy == Privacy.PRIVATE || forced
             Text(
                 statusLine(item) + if (privately) " · private" else "",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
             )
             val small = MaterialTheme.typography.bodySmall
+            val quiet = MaterialTheme.colorScheme.onSurfaceVariant
             // A failed save already gives its reason in the status line.
             if (item.analysisNote.isNotEmpty() && item.captureStatus != CaptureStatus.FAILED) Text(item.analysisNote, style = small)
-            if (item.meta.isNotEmpty()) Text(item.meta, style = small)
-            Text("Saved ${format(item.createdAt)} · changed ${format(item.updatedAt)}", style = small)
+            if (item.meta.isNotEmpty()) Text(item.meta, style = small, color = quiet)
+            Text("Saved ${format(item.createdAt)} · changed ${format(item.updatedAt)}", style = small, color = quiet)
 
             if (trashed) {
                 Text("This item is in the trash.", color = MaterialTheme.colorScheme.error)
@@ -234,8 +254,84 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
                 Text("The file was not saved. Pick it again to keep it, or share it again.", style = small)
                 OutlinedButton(onClick = { pickers.replace(item.id) }) { Text("Pick the file again") }
             }
-            if (!trashed) CoverEditor(viewModel, item.cover) { repository, picture -> repository.setCover(item.id, picture) }
-            item.attachment?.let { Preview(it, item.mime, item.kind, item.sizeBytes, item.title) }
+
+            // Filing and marking sit under the title, within reach before any scrolling.
+            if (!trashed) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    if (item.kind == Kind.TASK) {
+                        CheckChip(
+                            selected = item.completedAt != null,
+                            onClick = {
+                                haptics.performHapticFeedback(
+                                    if (item.completedAt == null) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff,
+                                )
+                                viewModel.setDone(item.id, item.completedAt == null)
+                            },
+                            label = if (item.completedAt == null) "Mark done" else "Completed",
+                        )
+                    }
+                    CheckChip(
+                        selected = item.favorite,
+                        onClick = { viewModel.setFavorite(listOf(item.id), !item.favorite) },
+                        label = "Favourite",
+                    )
+                    AssistChip(
+                        onClick = { moving = true },
+                        label = { Text(state.folder?.let { "Folder: ${it.name}" } ?: "Move to folder") },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_folder), null, Modifier.size(AssistChipDefaults.IconSize)) },
+                    )
+                    AssistChip(
+                        onClick = { collecting = true },
+                        label = {
+                            Text(if (state.collections.isEmpty()) "Collections" else state.collections.joinToString { it.name })
+                        },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_collection), null, Modifier.size(AssistChipDefaults.IconSize)) },
+                    )
+                    Tags.list(item.userTags).forEach { AssistChip(onClick = { tagging = true }, label = { Text("#$it") }) }
+                    AssistChip(onClick = { tagging = true }, label = { Text(if (item.userTags.isEmpty()) "Add tags" else "Edit tags") })
+                    AssistChip(
+                        onClick = { pickers.attach(item.id) },
+                        label = { Text("Add files") },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_attach), null, Modifier.size(AssistChipDefaults.IconSize)) },
+                    )
+                    CheckChip(
+                        selected = item.archivedAt != null,
+                        onClick = { viewModel.setArchived(listOf(item.id), item.archivedAt == null) },
+                        label = if (item.archivedAt == null) "Archive" else "Archived",
+                    )
+                    if (item.kind != Kind.TASK) AssistChip(onClick = { viewModel.makeTask(item.id) }, label = { Text("Make a task") })
+                }
+            }
+            if (!trashed && item.kind == Kind.TASK) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    AssistChip(
+                        onClick = {
+                            pickDate(context, item.dueDay?.let(LocalDate::ofEpochDay) ?: LocalDate.now()) { viewModel.setDue(item.id, it) }
+                        },
+                        label = { Text(item.dueDay?.let { "Due ${formatDay(it)}" } ?: "Set due date") },
+                    )
+                    if (item.dueDay != null) TextButton(onClick = { viewModel.setDue(item.id, null) }) { Text("Clear date") }
+                    item.dueDay?.let {
+                        AssistChip(onClick = { addToCalendar(context, item.title, it) }, label = { Text("Add to calendar") })
+                    }
+                    CheckChip(
+                        selected = item.priority > 0,
+                        onClick = { viewModel.setPriority(item.id, item.priority == 0) },
+                        label = "High priority",
+                    )
+                    if (item.completedAt == null) {
+                        ChoiceChip("Repeat this task", Recurrence.entries, item.recurrence, { it.name.lowercase() }) {
+                            viewModel.setRepeat(item.id, it)
+                        }
+                    }
+                }
+                TaskSchedule(viewModel, item)
+            }
+
+            // A cover takes the top, so the saved picture itself follows.
+            if (item.cover != null || item.kind != Kind.IMAGE) {
+                item.attachment?.let { Preview(it, item.mime, item.kind, item.sizeBytes, item.title) }
+            }
             if (item.body.isNotEmpty()) NoteBody(item.body, if (trashed) null else { line -> viewModel.toggleCheck(item.id, line) })
             val written = remember(item.body) { SharedText.urls(item.body).size }
             if (!trashed && written > 0 && (item.kind == Kind.NOTE || item.kind == Kind.TEXT)) {
@@ -252,35 +348,42 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
                     page?.hasContent == true || state.attachments.any { !it.extractedText.isNullOrBlank() } || segments.isNotEmpty()
                 if (readable) {
                     val assistant = assistantViewModel()
-                    OutlinedButton(onClick = { assistant.summarize(item.id); viewModel.tab(Route.ASSISTANT) }) {
-                        Text("Summarise on this phone")
-                    }
-                    OutlinedButton(onClick = { assistant.askAbout(listOf(item.id)); viewModel.tab(Route.ASSISTANT) }) {
-                        Text("Ask about this")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                        OutlinedButton(onClick = { assistant.summarize(item.id); viewModel.tab(Route.ASSISTANT) }) {
+                            Text("Summarise on this phone")
+                        }
+                        OutlinedButton(onClick = { assistant.askAbout(listOf(item.id)); viewModel.tab(Route.ASSISTANT) }) {
+                            Text("Ask about this")
+                        }
                     }
                 }
             }
 
-            if (state.attachments.isNotEmpty()) SectionHeader("Attachments (${state.attachments.size})")
-            state.attachments.forEach { file ->
-                Panel(onClick = null) {
-                    Column(Modifier.padding(Space.m)) {
-                        Text(file.name, style = MaterialTheme.typography.titleSmall)
-                        Text(Formatter.formatShortFileSize(context, file.sizeBytes), style = small)
-                        val reading = file.status == AnalysisStatus.PENDING || file.status == AnalysisStatus.RUNNING
-                        Text(
-                            (if (reading) "waiting to read" else readingLabel(file.status)) +
-                                if (file.note.isEmpty()) "" else " · ${file.note}",
-                            style = small,
-                            color = if (file.status == AnalysisStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (!trashed && !reading) TextButton(onClick = { viewModel.retryAnalysis(item.id) }) { Text("Read this item's files again") }
-                        Preview(file.file, file.mime, Kind.FILE, file.sizeBytes, file.name)
-                        if (!trashed) {
-                            TextButton(
-                                onClick = { removing = file.id },
-                                modifier = Modifier.semantics { contentDescription = "Remove ${file.name}" },
-                            ) { Text("Remove") }
+            if (state.attachments.isNotEmpty()) {
+                Section("Attachments (${state.attachments.size})", initiallyOpen = true) {
+                    state.attachments.forEach { file ->
+                        Panel(onClick = null) {
+                            Column(Modifier.padding(Space.m)) {
+                                Text(file.name, style = MaterialTheme.typography.titleSmall)
+                                Text(Formatter.formatShortFileSize(context, file.sizeBytes), style = small)
+                                val reading = file.status == AnalysisStatus.PENDING || file.status == AnalysisStatus.RUNNING
+                                Text(
+                                    (if (reading) "waiting to read" else readingLabel(file.status)) +
+                                        if (file.note.isEmpty()) "" else " · ${file.note}",
+                                    style = small,
+                                    color = if (file.status == AnalysisStatus.FAILED) MaterialTheme.colorScheme.error else quiet,
+                                )
+                                if (!trashed && !reading) {
+                                    TextButton(onClick = { viewModel.retryAnalysis(item.id) }) { Text("Read this item's files again") }
+                                }
+                                Preview(file.file, file.mime, Kind.FILE, file.sizeBytes, file.name)
+                                if (!trashed) {
+                                    TextButton(
+                                        onClick = { removing = file.id },
+                                        modifier = Modifier.semantics { contentDescription = "Remove ${file.name}" },
+                                    ) { Text("Remove") }
+                                }
+                            }
                         }
                     }
                 }
@@ -294,123 +397,48 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
                     Reminders(viewModel, state)
                     FoundSection(viewModel, state.facts, editable = true)
                 }
-
-                SectionHeader("Tags")
-                var tagging by rememberSaveable { mutableStateOf(false) }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                    Tags.list(item.userTags).forEach { AssistChip(onClick = { tagging = true }, label = { Text("#$it") }) }
-                    TextButton(onClick = { tagging = true }) { Text(if (item.userTags.isEmpty()) "Add tags" else "Edit tags") }
-                }
-                if (tagging) {
-                    TextDialog("Tags, separated by spaces", Tags.list(item.userTags).joinToString(" "), onDismiss = { tagging = false }) {
-                        viewModel.setTags(item.id, it)
-                    }
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                    CheckChip(
-                        selected = item.favorite,
-                        onClick = { viewModel.setFavorite(listOf(item.id), !item.favorite) },
-                        label = "Favourite",
-                    )
-                    CheckChip(
-                        selected = item.archivedAt != null,
-                        onClick = { viewModel.setArchived(listOf(item.id), item.archivedAt == null) },
-                        label = if (item.archivedAt == null) "Archive" else "Archived",
-                    )
-                    if (item.kind != Kind.TASK) AssistChip(onClick = { viewModel.makeTask(item.id) }, label = { Text("Make a task") })
-                }
                 item.sourceUuid?.let { SourceLink(viewModel, it) }
 
                 CustomFields(viewModel, item)
                 KnowledgeSection(viewModel, item)
 
-                SectionHeader("Organize")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                    AssistChip(
-                        onClick = { moving = true },
-                        label = { Text(state.folder?.let { "Folder: ${it.name}" } ?: "Move to folder") },
-                        leadingIcon = { Icon(painterResource(R.drawable.ic_folder), null) },
-                    )
-                    AssistChip(
-                        onClick = { collecting = true },
-                        label = {
-                            Text(if (state.collections.isEmpty()) "Collections" else state.collections.joinToString { it.name })
-                        },
-                        leadingIcon = { Icon(painterResource(R.drawable.ic_collection), null) },
-                    )
-                    AssistChip(
-                        onClick = { pickers.attach(item.id) },
-                        label = { Text("Add files") },
-                        leadingIcon = { Icon(painterResource(R.drawable.ic_attach), null) },
-                    )
-                }
-                if (item.kind == Kind.TASK) {
-                    TaskSchedule(viewModel, item)
+                Section(
+                    "Privacy",
+                    summary = if (forced) "private, from its folder or collection" else item.privacy.name.lowercase(),
+                ) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                        CheckChip(
-                            selected = item.completedAt != null,
-                            onClick = { viewModel.setDone(item.id, item.completedAt == null) },
-                            label = if (item.completedAt == null) "Mark done" else "Completed",
-                        )
-                        AssistChip(
-                            onClick = {
-                                pickDate(context, item.dueDay?.let(LocalDate::ofEpochDay) ?: LocalDate.now()) {
-                                    viewModel.setDue(item.id, it)
-                                }
-                            },
-                            label = { Text(item.dueDay?.let { "Due ${formatDay(it)}" } ?: "Set due date") },
-                        )
-                        if (item.dueDay != null) TextButton(onClick = { viewModel.setDue(item.id, null) }) { Text("Clear date") }
-                        item.dueDay?.let {
-                            AssistChip(onClick = { addToCalendar(context, item.title, it) }, label = { Text("Add to calendar") })
-                        }
-                        CheckChip(
-                            selected = item.priority > 0,
-                            onClick = { viewModel.setPriority(item.id, item.priority == 0) },
-                            label = "High priority",
-                        )
-                    }
-                    if (item.completedAt == null) {
-                        Text("Repeat this task", style = small)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                            Recurrence.entries.forEach {
-                                CheckChip(
-                                    selected = item.recurrence == it,
-                                    onClick = { viewModel.setRepeat(item.id, it) },
-                                    label = it.name.lowercase(),
-                                )
-                            }
+                        Privacy.entries.forEach { privacy ->
+                            CheckChip(
+                                selected = item.privacy == privacy,
+                                onClick = { viewModel.setPrivacy(item.id, privacy) },
+                                label = privacy.name.lowercase(),
+                            )
                         }
                     }
+                    Text(
+                        if (forced) "Treated as private because its folder or collection is private." else privacyMeaning(item.privacy),
+                        style = small,
+                    )
                 }
 
-                SectionHeader("Privacy")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                    Privacy.entries.forEach { privacy ->
-                        CheckChip(
-                            selected = item.privacy == privacy,
-                            onClick = { viewModel.setPrivacy(item.id, privacy) },
-                            label = privacy.name.lowercase(),
-                        )
-                    }
-                }
-                val forced = item.privacy != Privacy.PRIVATE &&
-                    (state.collections.any { it.isPrivate } || folderIsPrivate(state.folder?.id, folders))
-                Text(
-                    if (forced) "Treated as private because its folder or collection is private." else privacyMeaning(item.privacy),
-                    style = small,
-                )
-
+                CoverEditor(viewModel, item.cover, picture = false) { repository, picture -> repository.setCover(item.id, picture) }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                     if (item.captureStatus == CaptureStatus.SAVED) {
                         OutlinedButton(onClick = { viewModel.retryAnalysis(item.id) }) { Text("Read again") }
                     }
-                    TextButton(onClick = { viewModel.trash(item.id) }) { Text("Move to trash") }
+                    TextButton(onClick = { viewModel.trash(item.id) }) {
+                        Text("Move to trash", color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
         }
     }
 
+    if (tagging) {
+        TextDialog("Tags, separated by spaces", Tags.list(item.userTags).joinToString(" "), onDismiss = { tagging = false }) {
+            viewModel.setTags(item.id, it)
+        }
+    }
     if (confirmDelete) {
         ConfirmDialog(
             "Delete for good?",
@@ -463,21 +491,24 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
 private fun ExtractedText(text: String, terms: List<String>) {
     var start by rememberSaveable(text, terms) { mutableIntStateOf(TextWindow.initialStart(text, terms)) }
     val end = TextWindow.end(text, start)
-    SectionHeader("Text read from the file")
-    if (text.length > TextWindow.SIZE) {
-        Text(
-            "Showing characters ${start + 1}–$end of ${text.length}",
-            style = MaterialTheme.typography.bodySmall,
-        )
-    }
-    SelectionContainer { Text(text.substring(start, end)) }
-    if (text.length > TextWindow.SIZE) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(enabled = start > 0, onClick = { start = TextWindow.clamp(text, start - TextWindow.SIZE) }) {
-                Text("Earlier text")
-            }
-            TextButton(enabled = end < text.length, onClick = { start = TextWindow.clamp(text, end) }) {
-                Text("Later text")
+    // Opens by itself when it holds what was searched for.
+    val searched = terms.any { text.contains(it, ignoreCase = true) }
+    Section("Text read from the file", summary = text.lineSequence().first().take(60), initiallyOpen = searched) {
+        if (text.length > TextWindow.SIZE) {
+            Text(
+                "Showing characters ${start + 1}–$end of ${text.length}",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        SelectionContainer { Text(text.substring(start, end)) }
+        if (text.length > TextWindow.SIZE) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(enabled = start > 0, onClick = { start = TextWindow.clamp(text, start - TextWindow.SIZE) }) {
+                    Text("Earlier text")
+                }
+                TextButton(enabled = end < text.length, onClick = { start = TextWindow.clamp(text, end) }) {
+                    Text("Later text")
+                }
             }
         }
     }
@@ -520,87 +551,91 @@ private fun Reminders(viewModel: MainViewModel, state: DetailState) {
         }
     }
 
-    SectionHeader("Reminders")
-    if (state.reminders.isNotEmpty()) ReminderPermissions()
-    state.reminders.forEach { reminder ->
-        Panel(onClick = null) {
-            Column(Modifier.padding(12.dp)) {
-                Text(reminder.text)
-                Text(
-                    "${format(reminder.snoozedUntil ?: reminder.nextAt)} · " +
-                        (if (reminder.interval > 1) "every ${reminder.interval}, " else "") +
-                        "${reminder.recurrence.name.lowercase()} · ${reminder.state.name.lowercase()}",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                FlowRow {
-                    if (reminder.state == ReminderState.SCHEDULED) {
-                        TextButton(onClick = { viewModel.cancelReminder(reminder.id) }) { Text("Cancel reminder") }
-                    }
-                    if (reminder.state == ReminderState.SCHEDULED || reminder.state == ReminderState.FIRED) {
-                        TextButton(onClick = { pickDateTime(context, null, null) { viewModel.snooze(reminder.id, it) } }) {
-                            Text("Snooze until…")
+    val suggested = state.facts.filter { it.type == FactType.ACTION && it.state == FactState.FOUND }.take(10)
+    val set = state.reminders.size
+    val newest = state.reminders.maxOfOrNull { it.id }
+    Section(
+        "Reminders",
+        summary = if (set == 0) "None set" else "$set set",
+        initiallyOpen = set > 0 || suggested.isNotEmpty(),
+        action = { TextButton(onClick = { pickDateTime(context, null, null) { confirm(state.item.title, it) } }) { Text("Add reminder") } },
+    ) {
+        // A reminder just added can be below the fold, so it is brought into view as its confirmation.
+        val added = remember { BringIntoViewRequester() }
+        var seen by rememberSaveable { mutableIntStateOf(set) }
+        LaunchedEffect(set) {
+            if (set > seen) {
+                // After the section has finished opening.
+                delay(Motion.MEDIUM * 2L)
+                added.bringIntoView()
+            }
+            seen = set
+        }
+        if (set > 0) ReminderPermissions()
+        state.reminders.forEach { reminder ->
+            Panel(onClick = null, modifier = if (reminder.id == newest) Modifier.bringIntoViewRequester(added) else Modifier) {
+                Column(Modifier.padding(Space.m)) {
+                    Text(reminder.text)
+                    Text(
+                        "${format(reminder.snoozedUntil ?: reminder.nextAt)} · " +
+                            (if (reminder.interval > 1) "every ${reminder.interval}, " else "") +
+                            "${reminder.recurrence.name.lowercase()} · ${reminder.state.name.lowercase()}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    FlowRow {
+                        if (reminder.state == ReminderState.SCHEDULED) {
+                            TextButton(onClick = { viewModel.cancelReminder(reminder.id) }) { Text("Cancel reminder") }
+                        }
+                        if (reminder.state == ReminderState.SCHEDULED || reminder.state == ReminderState.FIRED) {
+                            TextButton(onClick = { pickDateTime(context, null, null) { viewModel.snooze(reminder.id, it) } }) {
+                                Text("Snooze until…")
+                            }
                         }
                     }
                 }
             }
         }
-    }
 
-    Text("Reminder repeats", style = MaterialTheme.typography.bodySmall)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Recurrence.entries.forEach {
-            CheckChip(selected = recurrence == it, onClick = { recurrence = it }, label = "repeat ${it.name.lowercase()}")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s), itemVerticalAlignment = Alignment.CenterVertically) {
+            ChoiceChip("Reminder repeats", Recurrence.entries, recurrence, { it.name.lowercase() }) { recurrence = it }
+            if (recurrence != Recurrence.NONE && recurrence != Recurrence.WEEKDAYS) {
+                TextButton(
+                    onClick = { if (interval > 1) interval-- },
+                    modifier = Modifier.semantics { contentDescription = "Less: shorten the reminder repeat interval" },
+                ) { Text("Less") }
+                Text("Every $interval")
+                TextButton(
+                    onClick = { interval++ },
+                    modifier = Modifier.semantics { contentDescription = "More: lengthen the reminder repeat interval" },
+                ) { Text("More") }
+            }
         }
-    }
-    if (recurrence != Recurrence.NONE && recurrence != Recurrence.WEEKDAYS) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(
-                onClick = { if (interval > 1) interval-- },
-                modifier = Modifier.semantics { contentDescription = "Less: shorten the reminder repeat interval" },
-            ) { Text("Less") }
-            Text("Every $interval")
-            TextButton(
-                onClick = { interval++ },
-                modifier = Modifier.semantics { contentDescription = "More: lengthen the reminder repeat interval" },
-            ) { Text("More") }
-        }
-    }
-    state.facts.filter { it.type == FactType.ACTION && it.state == FactState.FOUND }.take(10).forEach { suggestion ->
-        val due = suggestion.value.takeIf { it != NO_DAY }?.let(LocalDate::ofEpochDay)
-        val time = suggestion.minutes?.let { LocalTime.of(it / 60, it % 60) }
-        Panel(onClick = null) {
-            Column(Modifier.padding(12.dp)) {
-                Text("Suggested: ${suggestion.text}")
-                Text(
-                    (due?.let { formatDay(it.toEpochDay()) } ?: "No date found") +
-                        if (suggestion.low) " · uncertain, check it" else "",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { pickDateTime(context, due, time) { confirm(suggestion.text, it, suggestion.id) } }) {
-                        Text("Choose time and confirm")
+        suggested.forEach { suggestion ->
+            val due = suggestion.value.takeIf { it != NO_DAY }?.let(LocalDate::ofEpochDay)
+            val time = suggestion.minutes?.let { LocalTime.of(it / 60, it % 60) }
+            Panel(onClick = null) {
+                Column(Modifier.padding(Space.m)) {
+                    Text("Suggested: ${suggestion.text}")
+                    Text(
+                        (due?.let { formatDay(it.toEpochDay()) } ?: "No date found") +
+                            if (suggestion.low) " · uncertain, check it" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                        OutlinedButton(onClick = { pickDateTime(context, due, time) { confirm(suggestion.text, it, suggestion.id) } }) {
+                            Text("Choose time and confirm")
+                        }
+                        if (state.item.kind != Kind.TASK) {
+                            TextButton(onClick = { viewModel.accept(suggestion.id, suggestion.text, due) }) { Text("Add task") }
+                        }
+                        TextButton(onClick = { viewModel.dismiss(suggestion.id) }) { Text("Ignore") }
                     }
-                    if (state.item.kind != Kind.TASK) {
-                        TextButton(onClick = { viewModel.accept(suggestion.id, suggestion.text, due) }) { Text("Add task") }
-                    }
-                    TextButton(onClick = { viewModel.dismiss(suggestion.id) }) { Text("Ignore") }
                 }
             }
         }
-    }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(
-            onClick = {
-                pickDateTime(context, null, null) { confirm(state.item.title, it) }
-            },
-        ) { Text("Add reminder") }
         // Diagnostic shortcut for device testing; compiled out of release builds.
         if (BuildConfig.DEBUG) {
-            TextButton(
-                onClick = {
-                    confirm(state.item.title, LocalDateTime.now().plusMinutes(1))
-                },
-            ) { Text("Test: in 1 minute") }
+            TextButton(onClick = { confirm(state.item.title, LocalDateTime.now().plusMinutes(1)) }) { Text("Test: in 1 minute") }
         }
     }
 }

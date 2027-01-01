@@ -1,5 +1,6 @@
 package dev.tuckcue.app.ui
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.net.Uri
@@ -12,10 +13,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.SeekableTransitionState
+import androidx.compose.animation.core.rememberTransition
+import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,7 +49,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,7 +56,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -213,6 +219,7 @@ fun TuckCueScreen(viewModel: MainViewModel) {
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun Shell(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pickers, activity: Activity) {
     val stack by viewModel.stack.collectAsStateWithLifecycle()
@@ -237,17 +244,21 @@ private fun Shell(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pi
     }
 
     // The editor handles back itself so that leaving always applies or keeps the draft.
-    var backProgress by remember { mutableFloatStateOf(0f) }
     val editing = route.startsWith(Route.EDIT)
+    // Seekable, so a back gesture shows the screen it leads to under the finger.
+    val screen = remember { SeekableTransitionState(route) }
+    val transition = rememberTransition(screen, "screen")
+    LaunchedEffect(route) { screen.animateTo(route) }
+    val scope = rememberCoroutineScope()
     BackHandler(enabled = stack.size == 1 && route != Route.HOME) { viewModel.tab(Route.HOME) }
     PredictiveBackHandler(enabled = stack.size > 1 && !editing) { events ->
         try {
-            events.collect { backProgress = it.progress }
+            events.collect { if (ValueAnimator.areAnimatorsEnabled()) screen.seekTo(it.progress, stack[stack.size - 2]) }
             viewModel.back()
         } catch (e: CancellationException) {
+            // The gesture was let go: run back to the screen still open.
+            scope.launch { screen.animateTo(screen.currentState) }
             throw e
-        } finally {
-            backProgress = 0f
         }
     }
 
@@ -257,13 +268,16 @@ private fun Shell(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pi
         Row {
             if (wide) {
                 NavigationRail {
-                    tabs.forEach {
-                        NavigationRailItem(
-                            selected = stack.first() == it.route,
-                            onClick = { viewModel.tab(it.route) },
-                            icon = { Icon(painterResource(it.icon), null) },
-                            label = { Text(it.label) },
-                        )
+                    // Scrolls, so large text in landscape cannot cut a destination off.
+                    Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+                        tabs.forEach {
+                            NavigationRailItem(
+                                selected = stack.first() == it.route,
+                                onClick = { viewModel.tab(it.route) },
+                                icon = { Icon(painterResource(it.icon), null) },
+                                label = { Text(it.label) },
+                            )
+                        }
                     }
                 }
             }
@@ -293,20 +307,25 @@ private fun Shell(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pi
                 if (error != null) {
                     Text(error!!, modifier.padding(Space.m), color = MaterialTheme.colorScheme.error)
                 } else {
-                    // Compose scales these by the system's animator setting, so "remove animations" is honoured.
-                    AnimatedContent(
-                        route,
-                        modifier.graphicsLayer {
-                            val scale = 1f - 0.08f * backProgress
-                            scaleX = scale
-                            scaleY = scale
-                            alpha = 1f - 0.3f * backProgress
-                        },
-                        transitionSpec = { (fadeIn() + slideInVertically { it / 24 }) togetherWith fadeOut() },
-                        label = "screen",
-                    ) { current ->
-                        holder.SaveableStateProvider(current) {
-                            Column(Modifier.fillMaxSize()) { Destination(current, viewModel, online, pickers, activity) }
+                    SharedTransitionLayout(modifier) {
+                        transition.AnimatedContent(
+                            transitionSpec = {
+                                val tabSwitch = tabs.any { it.route == initialState } && tabs.any { it.route == targetState }
+                                // A screen being left is no longer on the stack, or is above the one returned to.
+                                val back = initialState !in stack || stack.indexOf(targetState) < stack.indexOf(initialState)
+                                screenTransition(tabSwitch, back)
+                            },
+                        ) { current ->
+                            holder.SaveableStateProvider(current) {
+                                CompositionLocalProvider(
+                                    LocalSharedScope provides this@SharedTransitionLayout,
+                                    LocalScreenScope provides this,
+                                ) {
+                                    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                                        Destination(current, viewModel, online, pickers, activity)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

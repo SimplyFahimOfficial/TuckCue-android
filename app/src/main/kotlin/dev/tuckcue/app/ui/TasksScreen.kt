@@ -6,6 +6,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -67,11 +69,13 @@ fun TaskRow(viewModel: MainViewModel, task: ListEntry, modifier: Modifier = Modi
     val haptics = LocalHapticFeedback.current
     val done = task.completedAt != null
     Panel(onClick = { viewModel.open(Route.item(task.id)) }, modifier = modifier) {
-        Row(Modifier.padding(Space.s), verticalAlignment = Alignment.CenterVertically) {
+        // Finished tasks step back, and fade there rather than jump.
+        val faded by animateFloatAsState(if (done) 0.6f else 1f, label = "done")
+        Row(Modifier.padding(Space.s).alpha(faded), verticalAlignment = Alignment.CenterVertically) {
             Checkbox(
                 done,
                 {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    haptics.performHapticFeedback(if (it) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
                     viewModel.setDone(task.id, it)
                 },
                 Modifier.semantics { contentDescription = "Done: ${task.title}" },
@@ -122,29 +126,34 @@ fun ReminderPermissions() {
     }
     fun open(intent: Intent) = context.startActivity(intent)
     var limits by rememberSaveable { mutableStateOf(false) }
+    val late = !exact && Build.VERSION.SDK_INT >= 31
     Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
+        if (!notifications || late) {
+            Panel(onClick = null) {
+                Column(Modifier.padding(start = Space.m, end = Space.s, top = Space.s, bottom = Space.xs)) {
+                    val small = MaterialTheme.typography.bodyMedium
+                    if (!notifications) Text("Notifications are off, so reminders cannot alert you. They stay listed here.", style = small)
+                    if (late) Text("Exact alarms are not allowed, so reminders may arrive late.", style = small)
+                    FlowRow {
+                        if (!notifications) {
+                            TextButton(onClick = {
+                                open(
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                                )
+                            }) { Text("Notification settings") }
+                        }
+                        if (late) {
+                            TextButton(onClick = {
+                                open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")))
+                            }) { Text("Exact alarm setting") }
+                        }
+                    }
+                }
+            }
+        }
         TextButton(onClick = { limits = !limits }) { Text(if (limits) "Hide reminder limits" else "Reminder limits") }
         if (limits) Text(REMINDER_LIMITS, style = MaterialTheme.typography.bodySmall)
-        if (!notifications) {
-            Panel(onClick = null) {
-                Column(Modifier.padding(Space.m)) {
-                    Text("Notifications are off, so reminders cannot alert you. They stay listed here.")
-                    TextButton(onClick = {
-                        open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-                    }) { Text("Notification settings") }
-                }
-            }
-        }
-        if (!exact && Build.VERSION.SDK_INT >= 31) {
-            Panel(onClick = null) {
-                Column(Modifier.padding(Space.m)) {
-                    Text("Exact alarms are not allowed, so reminders may arrive late.")
-                    TextButton(onClick = {
-                        open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")))
-                    }) { Text("Exact alarm setting") }
-                }
-            }
-        }
     }
 }
 

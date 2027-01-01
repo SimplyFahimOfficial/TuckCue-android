@@ -1,6 +1,18 @@
 package dev.tuckcue.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.InputChipDefaults
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -72,6 +84,8 @@ fun LibraryScreen(viewModel: MainViewModel, pickers: Pickers) {
         SelectionBar(viewModel, pickers, selection, query) { selection = emptyList() }
     }
     val focusSearch by viewModel.focusSearch.collectAsStateWithLifecycle()
+    val focusManager = LocalFocusManager.current
+    val columns = gridColumns()
     val field = remember { FocusRequester() }
     val scroll = rememberLazyListState()
     LaunchedEffect(focusSearch) { if (focusSearch) scroll.scrollToItem(0) }
@@ -84,14 +98,24 @@ fun LibraryScreen(viewModel: MainViewModel, pickers: Pickers) {
                     viewModel.focusSearch.value = false
                 }
             }
+            var focused by remember { mutableStateOf(false) }
+            // The example is only of use while the box is being typed in; applied filters always show.
+            val help = state.filters.ifEmpty { if (focused) "Try: type:url amount<1000 tag:home" else "" }
             OutlinedTextField(
                 query,
                 viewModel::search,
                 label = { Text("Search") },
                 leadingIcon = { Icon(painterResource(R.drawable.ic_search), null) },
-                supportingText = { Text(state.filters.ifEmpty { "Try: type:url amount<1000 tag:home" }) },
+                trailingIcon = if (query.isEmpty()) {
+                    null
+                } else {
+                    { ActionIcon(R.drawable.ic_close, "Clear search") { viewModel.search("") } }
+                },
+                supportingText = if (help.isEmpty()) null else ({ Text(help) }),
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth().focusRequester(field),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                modifier = Modifier.fillMaxWidth().focusRequester(field).onFocusChanged { focused = it.isFocused },
             )
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                 AssistChip(onClick = { filtering = true }, label = { Text("Filter and sort") })
@@ -120,12 +144,12 @@ fun LibraryScreen(viewModel: MainViewModel, pickers: Pickers) {
             item(key = "folders") {
                 SectionHeader("Folders") { TextButton(onClick = { creating = "folder" }) { Text("New folder") } }
             }
-            items(folders.filter { it.parentId == null }, key = { "f${it.id}" }) { folder -> FolderRow(viewModel, folder) }
+            items(folders.filter { it.parentId == null }, key = { "f${it.id}" }) { folder -> FolderRow(viewModel, folder, Modifier.animateItem()) }
             item(key = "collections") {
                 SectionHeader("Collections") { TextButton(onClick = { creating = "collection" }) { Text("New collection") } }
             }
             items(collections, key = { "c${it.id}" }) { collection ->
-                GroupRow(R.drawable.ic_collection, collection.name, collection.isPrivate) {
+                GroupRow(R.drawable.ic_collection, collection.name, collection.isPrivate, Modifier.animateItem(), collection.cover) {
                     viewModel.open(Route.collection(collection.id))
                 }
             }
@@ -140,7 +164,7 @@ fun LibraryScreen(viewModel: MainViewModel, pickers: Pickers) {
                     EmptyState(R.drawable.ic_folder, "Nothing saved yet.", "Saved notes, links and files appear here.")
                 }
             }
-            else -> itemRows(viewModel, state, grid, selection) { id ->
+            else -> itemRows(viewModel, state, grid, columns, selection) { id ->
                 selection = if (id in selection) selection - id else selection + id
             }
         }
@@ -166,9 +190,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemRows(
     viewModel: MainViewModel,
     state: ListState,
     grid: Boolean,
+    columns: Int,
     selection: List<Long>,
     onSelect: (Long) -> Unit,
-) = rowsOrTiles(state.items, grid) { item, modifier ->
+) = rowsOrTiles(state.items, grid, columns) { item, modifier ->
     val choosing = selection.isNotEmpty()
     ItemRow(
         item,
@@ -251,7 +276,7 @@ private fun InterpretedFilters(viewModel: MainViewModel, state: ListState) {
                     selected = false,
                     onClick = { viewModel.removeFilter(chip) },
                     label = { Text(chip.label) },
-                    trailingIcon = { Text("✕") },
+                    trailingIcon = { Icon(painterResource(R.drawable.ic_close), null, Modifier.size(InputChipDefaults.IconSize)) },
                     modifier = Modifier.semantics { contentDescription = "Remove filter ${chip.label}" },
                 )
             }
@@ -339,19 +364,36 @@ fun DuplicatesScreen(viewModel: MainViewModel) {
 }
 
 @Composable
-private fun GroupRow(icon: Int, name: String, private: Boolean, onClick: () -> Unit) {
-    Panel(onClick) {
-        Row(Modifier.padding(Space.m), horizontalArrangement = Arrangement.spacedBy(Space.m), verticalAlignment = Alignment.CenterVertically) {
-            Icon(painterResource(icon), null)
-            Text(name, Modifier.weight(1f))
+private fun GroupRow(
+    icon: Int,
+    name: String,
+    private: Boolean,
+    modifier: Modifier = Modifier,
+    cover: String? = null,
+    onClick: () -> Unit,
+) {
+    Panel(onClick, modifier) {
+        Row(
+            Modifier.padding(Space.s + Space.xs).heightIn(min = 40.dp),
+            horizontalArrangement = Arrangement.spacedBy(Space.s + Space.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val box = Modifier.size(40.dp).clip(MaterialTheme.shapes.small)
+            val kind: @Composable () -> Unit = {
+                Box(box.background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
+                    Icon(painterResource(icon), null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                }
+            }
+            if (cover == null) kind() else Thumbnail(cover, box, kind)
+            Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             if (private) Icon(painterResource(R.drawable.ic_lock), "Private")
         }
     }
 }
 
 @Composable
-private fun FolderRow(viewModel: MainViewModel, folder: Folder) =
-    GroupRow(R.drawable.ic_folder, folder.name, folder.isPrivate) { viewModel.open(Route.folder(folder.id)) }
+private fun FolderRow(viewModel: MainViewModel, folder: Folder, modifier: Modifier = Modifier) =
+    GroupRow(R.drawable.ic_folder, folder.name, folder.isPrivate, modifier) { viewModel.open(Route.folder(folder.id)) }
 
 @Composable
 fun FolderScreen(viewModel: MainViewModel, pickers: Pickers, id: Long) {
@@ -364,6 +406,7 @@ fun FolderScreen(viewModel: MainViewModel, pickers: Pickers, id: Long) {
     // As in the Library: a new search hides rows, and an action must never reach items that are not on screen.
     var selection by rememberSaveable(id, query) { mutableStateOf(listOf<Long>()) }
     val grid by viewModel.grid.collectAsStateWithLifecycle()
+    val columns = gridColumns()
 
     BackHandler(enabled = selection.isNotEmpty()) { selection = emptyList() }
     if (selection.isNotEmpty()) {
@@ -381,7 +424,7 @@ fun FolderScreen(viewModel: MainViewModel, pickers: Pickers, id: Long) {
             InterpretedFilters(viewModel, state)
         }
         val children = folders.filter { it.parentId == id }
-        if (query.isBlank()) items(children, key = { "f${it.id}" }) { FolderRow(viewModel, it) }
+        if (query.isBlank()) items(children, key = { "f${it.id}" }) { FolderRow(viewModel, it, Modifier.animateItem()) }
         if (!state.loading && state.items.isEmpty()) {
             if (query.isNotBlank()) {
                 item { EmptyState(R.drawable.ic_search, "No matches.", "Try fewer words, or remove a filter.") }
@@ -392,7 +435,7 @@ fun FolderScreen(viewModel: MainViewModel, pickers: Pickers, id: Long) {
         if (state.loading) {
             item { Loading() }
         } else {
-            itemRows(viewModel, state, grid, selection) { selection = if (it in selection) selection - it else selection + it }
+            itemRows(viewModel, state, grid, columns, selection) { selection = if (it in selection) selection - it else selection + it }
         }
         if (state.more) item(key = "more${state.items.size}") { LaunchedEffect(Unit) { limit *= 2 } }
     }
@@ -422,6 +465,7 @@ fun CollectionScreen(viewModel: MainViewModel, pickers: Pickers, id: Long) {
     var dialog by rememberSaveable { mutableStateOf<String?>(null) }
     var selection by rememberSaveable(id, query) { mutableStateOf(listOf<Long>()) }
     val grid by viewModel.grid.collectAsStateWithLifecycle()
+    val columns = gridColumns()
 
     BackHandler(enabled = selection.isNotEmpty()) { selection = emptyList() }
     if (selection.isNotEmpty()) {
@@ -450,7 +494,7 @@ fun CollectionScreen(viewModel: MainViewModel, pickers: Pickers, id: Long) {
         if (state.loading) {
             item { Loading() }
         } else {
-            itemRows(viewModel, state, grid, selection) { selection = if (it in selection) selection - it else selection + it }
+            itemRows(viewModel, state, grid, columns, selection) { selection = if (it in selection) selection - it else selection + it }
         }
         if (state.more) item(key = "more${state.items.size}") { LaunchedEffect(Unit) { limit *= 2 } }
     }

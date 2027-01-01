@@ -95,7 +95,9 @@ data class Item(
     @ColumnInfo(defaultValue = "") val custom: String = "",
     /** File name of the cover picture inside the encrypted attachment store. */
     val cover: String? = null,
-) : Listed
+) : Listed {
+    override val thumbnail: String? get() = cover ?: attachment.takeIf { kind == Kind.IMAGE }
+}
 
 object Tags {
     fun list(stored: String) = stored.split(' ').filter { it.isNotEmpty() }
@@ -197,6 +199,8 @@ interface Listed {
     val dueDay: Long?
     val startDay: Long?
     val linkState: LinkState?
+    /** A stored picture that stands for the item in a list, if it has one. */
+    val thumbnail: String?
 }
 
 data class ListEntry(
@@ -218,12 +222,15 @@ data class ListEntry(
     override val startDay: Long?,
     /** A task waiting on another that is still open. */
     val blocked: Boolean,
+    override val thumbnail: String?,
 ) : Listed
 
 private const val ENTRY = "items.id, items.kind, items.title, captureStatus, analysisStatus, analysisNote, createdAt, completedAt, " +
     "dueDay, favorite, priority, recurrence, linkState, CASE WHEN items.kind = 'TASK' THEN substr(body, 1, 4000) ELSE '' END AS preview, " +
     "startDay, EXISTS(SELECT 1 FROM relations JOIN items AS blocker ON blocker.id = relations.toId WHERE relations.fromId = items.id " +
-    "AND relations.kind = 'BLOCKED_BY' AND blocker.completedAt IS NULL AND blocker.deletedAt IS NULL) AS blocked"
+    "AND relations.kind = 'BLOCKED_BY' AND blocker.completedAt IS NULL AND blocker.deletedAt IS NULL) AS blocked, " +
+    "COALESCE(cover, CASE WHEN items.kind = 'IMAGE' THEN attachment END, " +
+    "(SELECT imageFile FROM sources WHERE sources.itemId = items.id)) AS thumbnail"
 
 fun defaultPrivacy(kind: Kind) =
     if (kind == Kind.NOTE || kind == Kind.TASK || kind == Kind.TEXT) Privacy.PRIVATE else Privacy.PREVIEW

@@ -109,8 +109,9 @@ fun SettingsScreen(viewModel: MainViewModel, pickers: Pickers, activity: Activit
         }
         item {
             SectionHeader("Intelligence")
-            Text("Network access, AI provider, keys, consent and usage. Offline until you choose otherwise.")
-            OutlinedButton(onClick = { viewModel.open(Route.INTELLIGENCE) }) { Text("Intelligence settings") }
+            ActionRow("Intelligence settings", "Network access, AI provider, keys, consent and usage. Offline until you choose otherwise.") {
+                viewModel.open(Route.INTELLIGENCE)
+            }
         }
         item {
             SectionHeader("Security")
@@ -148,28 +149,28 @@ fun SettingsScreen(viewModel: MainViewModel, pickers: Pickers, activity: Activit
                 if (lastBackup == 0L) "No backup has been exported from this install. Uninstalling erases the library."
                 else "Last encrypted backup: ${format(lastBackup)}",
             )
-            OutlinedButton(onClick = pickers.exportBackup) { Text("Export encrypted backup") }
-            OutlinedButton(onClick = pickers.restoreBackup) { Text("Restore backup") }
-            TextButton(onClick = { warning = true }) { Text("Export readable copy (not encrypted)") }
+            ActionRow("Export encrypted backup", onClick = pickers.exportBackup)
+            ActionRow("Restore backup", onClick = pickers.restoreBackup)
+            ActionRow("Export readable copy (not encrypted)") { warning = true }
         }
         item {
             SectionHeader("Reminders")
             ReminderPermissions()
             Text("Alerts need notification access. Some phones also restrict background apps.")
             Text("Reminders, the daily briefing, and the weekly summary and suggestions can each be silenced on their own.")
-            TextButton(onClick = {
+            ActionRow("Notification settings") {
                 activity.startActivity(
                     Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName),
                 )
-            }) { Text("Notification settings") }
+            }
             BriefingSetting()
         }
         item { ResurfacingSettings() }
         item {
             SectionHeader("Library care")
-            TextButton(onClick = { viewModel.open(Route.IMPORT) }) { Text("Import links or bookmarks") }
-            TextButton(onClick = { viewModel.open(Route.DUPLICATES) }) { Text("Find duplicates") }
-            TextButton(onClick = viewModel::rebuildIndex) { Text("Rebuild search index") }
+            ActionRow("Import links or bookmarks") { viewModel.open(Route.IMPORT) }
+            ActionRow("Find duplicates") { viewModel.open(Route.DUPLICATES) }
+            ActionRow("Rebuild search index", onClick = viewModel::rebuildIndex)
         }
         item {
             SectionHeader("Privacy")
@@ -181,8 +182,8 @@ fun SettingsScreen(viewModel: MainViewModel, pickers: Pickers, activity: Activit
         }
         item {
             SectionHeader("About")
-            TextButton(onClick = { viewModel.open(Route.TRASH) }) { Text("Trash") }
-            TextButton(onClick = { viewModel.open(Route.ABOUT) }) { Text("Open-source licences") }
+            ActionRow("Trash") { viewModel.open(Route.TRASH) }
+            ActionRow("Open-source licences") { viewModel.open(Route.ABOUT) }
             Text("TuckCue ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall)
         }
     }

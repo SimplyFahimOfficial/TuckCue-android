@@ -48,9 +48,17 @@ fun coverPicture(resolver: ContentResolver, uri: Uri): ByteArray {
     return ByteArrayOutputStream().also { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 80, it)) }.toByteArray()
 }
 
-/** Shows the cover of an item or collection and lets the owner change it. [save] returns false if that is gone. */
+/**
+ * Shows the cover of an item or collection and lets the owner change it. [save] returns false if that is gone.
+ * [picture] is false where the screen already shows it.
+ */
 @Composable
-fun CoverEditor(viewModel: MainViewModel, cover: String?, save: suspend (Repository, ByteArray?) -> Boolean) {
+fun CoverEditor(
+    viewModel: MainViewModel,
+    cover: String?,
+    picture: Boolean = true,
+    save: suspend (Repository, ByteArray?) -> Boolean,
+) {
     val resolver = LocalContext.current.applicationContext.contentResolver
     fun gone(saved: Boolean) = if (saved) null else "This no longer exists, so the cover was not saved."
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -61,7 +69,7 @@ fun CoverEditor(viewModel: MainViewModel, cover: String?, save: suspend (Reposit
             }
         }
     }
-    cover?.let { Preview(it, "image/jpeg", Kind.IMAGE, 0, "the cover") }
+    if (picture) cover?.let { Preview(it, "image/jpeg", Kind.IMAGE, 0, "the cover") }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
         TextButton(onClick = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
             Text(if (cover == null) "Add a cover" else "Change cover")
@@ -76,21 +84,27 @@ fun CustomFields(viewModel: MainViewModel, item: Item) {
     /** The field being edited, or an empty name for a new one. */
     var editing by rememberSaveable(item.id) { mutableStateOf<String?>(null) }
     val fields = EntryFields.read(item.custom)
-    SectionHeader("Custom fields") { TextButton(onClick = { editing = "" }) { Text("Add field") } }
-    fields.forEach { (name, value) ->
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(name, style = MaterialTheme.typography.labelMedium)
-                Text(value, style = MaterialTheme.typography.bodyLarge)
+    Section(
+        "Custom fields",
+        summary = if (fields.isEmpty()) "None" else fields.keys.joinToString(", "),
+        initiallyOpen = fields.isNotEmpty(),
+        action = { TextButton(onClick = { editing = "" }) { Text("Add field") } },
+    ) {
+        fields.forEach { (name, value) ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(name, style = MaterialTheme.typography.labelMedium)
+                    Text(value, style = MaterialTheme.typography.bodyLarge)
+                }
+                TextButton(
+                    onClick = { editing = name },
+                    modifier = Modifier.semantics { contentDescription = "Edit $name" },
+                ) { Text("Edit") }
+                TextButton(
+                    onClick = { viewModel.change { it.setCustom(item.id, name, "") } },
+                    modifier = Modifier.semantics { contentDescription = "Remove $name" },
+                ) { Text("Remove") }
             }
-            TextButton(
-                onClick = { editing = name },
-                modifier = Modifier.semantics { contentDescription = "Edit $name" },
-            ) { Text("Edit") }
-            TextButton(
-                onClick = { viewModel.change { it.setCustom(item.id, name, "") } },
-                modifier = Modifier.semantics { contentDescription = "Remove $name" },
-            ) { Text("Remove") }
         }
     }
     editing?.let { original ->
