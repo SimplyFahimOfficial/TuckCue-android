@@ -1,11 +1,13 @@
 package dev.tuckcue.app.analysis
 
 import android.util.Log
+import androidx.room3.withWriteTransaction
 import dev.tuckcue.app.extract.ContentExtractor
 import dev.tuckcue.app.extract.Extraction
 import dev.tuckcue.app.extract.LocalFacts
 import dev.tuckcue.app.capture.Importer
 import dev.tuckcue.app.storage.AnalysisStatus
+import dev.tuckcue.app.storage.Attachment
 import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
@@ -25,6 +27,8 @@ import kotlinx.coroutines.withContext
 class AnalysisPipeline(
     private val repository: Repository,
     private val extractor: ContentExtractor,
+    /** Replaceable so a test can act while an added file is being read. */
+    private val readFile: suspend (Item) -> Extraction = extractor::extract,
 ) {
     private val mutex = Mutex()
 
@@ -53,18 +57,22 @@ class AnalysisPipeline(
                 repository.setAttachmentText(file.id, previous, AnalysisStatus.FAILED, "Reading stopped unexpectedly twice.")
                 continue
             }
-            repository.library.update(file.copy(status = AnalysisStatus.RUNNING, attempts = file.attempts + 1))
+            // A merge may have moved the file, or the owner removed it, since the list was read.
+            val current = updateAttachment(file.id) { it.copy(status = AnalysisStatus.RUNNING, attempts = it.attempts + 1) }
+                ?: continue
             val asItem = item.copy(
                 kind = Importer.kindFor(file.mime, file.name), attachment = file.file, mime = file.mime, sizeBytes = file.sizeBytes,
             )
             try {
                 // A transcript is what is known about a recording; reading the file again cannot replace it.
-                val spoken = repository.transcript(itemId, file.id)
-                val result = if (spoken.isEmpty()) extractor.extract(asItem) else Extraction(spoken)
+                val spoken = repository.transcript(current.itemId, file.id)
+                val result = if (spoken.isEmpty()) readFile(asItem) else Extraction(spoken)
                 repository.setAttachmentText(file.id, result.text, result.status, result.note)
             } catch (e: CancellationException) {
                 // Stopped by the system, not by the file, so it does not count as an attempt.
-                withContext(NonCancellable) { repository.library.update(file.copy(status = AnalysisStatus.PENDING)) }
+                withContext(NonCancellable) {
+                    updateAttachment(file.id) { it.copy(status = AnalysisStatus.PENDING, attempts = maxOf(0, it.attempts - 1)) }
+                }
                 throw e
             } catch (e: Throwable) {
                 Log.e("TuckCue", "Attachment reading failed: ${e.javaClass.simpleName}")
@@ -72,6 +80,12 @@ class AnalysisPipeline(
             }
         }
     }
+
+    /** Changes the row as it is now. Null if it is gone. */
+    private suspend fun updateAttachment(id: Long, change: (Attachment) -> Attachment): Attachment? =
+        repository.db.withWriteTransaction {
+            repository.library.attachment(id)?.let(change)?.also { repository.library.update(it) }
+        }
 
     private suspend fun local(item: Item) {
         // Still RUNNING means an earlier attempt died with the process. Allow one retry, then stop:

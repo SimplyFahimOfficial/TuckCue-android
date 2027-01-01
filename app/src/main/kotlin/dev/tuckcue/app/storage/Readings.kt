@@ -42,6 +42,10 @@ suspend fun Repository.syncTranscript(itemId: Long, attachmentId: Long, note: St
 /** Adds [segment], replacing an uncorrected reading of the same place. False if the item is gone. */
 suspend fun Repository.putReading(segment: ContentSegment): Boolean = db.withWriteTransaction {
     if (items.get(segment.itemId) == null) return@withWriteTransaction false
+    // The file may have been removed while it was being read.
+    if (segment.attachmentId != 0L && library.attachment(segment.attachmentId)?.itemId != segment.itemId) {
+        return@withWriteTransaction false
+    }
     knowledge.segments(segment.itemId).filter {
         !it.edited && it.kind == segment.kind && it.attachmentId == segment.attachmentId &&
             it.page == segment.page && it.startMs == segment.startMs && it.region == segment.region
