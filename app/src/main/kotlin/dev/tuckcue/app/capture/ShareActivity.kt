@@ -70,6 +70,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class ShareState(
     val total: Int = 0,
@@ -93,6 +95,8 @@ class ShareViewModel @JvmOverloads constructor(
     private var importing: Job? = null
     val state = MutableStateFlow(ShareState())
     private var started = false
+    @Volatile private var shown = false
+    private val holding = Mutex()
 
     fun start(payload: SharePayload) {
         if (started) return
@@ -133,7 +137,29 @@ class ShareViewModel @JvmOverloads constructor(
         importing?.cancel()
     }
 
-    private fun add(saved: Saved) = state.update { it.copy(results = it.results + saved) }
+    private fun add(saved: Saved) {
+        state.update { it.copy(results = it.results + saved) }
+        if (shown) holdLinks()
+    }
+
+    /** Nothing is requested for a saved link while its Private switch is on screen. */
+    fun shown(shown: Boolean) {
+        this.shown = shown
+        if (state.value.results.isNotEmpty()) holdLinks()
+    }
+
+    /** Applies whatever [shown] says when it runs, so a late run cannot undo a later one. */
+    private fun holdLinks() = change {
+        holding.withLock {
+            val ids = state.value.results.map { it.item.id }
+            if (shown) {
+                app.online.retriever.hold(ids)
+            } else {
+                app.online.retriever.release(ids)
+                app.online.kick()
+            }
+        }
+    }
 
     /** Applies to duplicates too; switching off restores what each item had when this sheet saved it. */
     fun setPrivate(private: Boolean) {
@@ -331,12 +357,18 @@ class ShareActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.shown(true)
+    }
+
     // The sheet never touches the lock's timer: using it must not extend the app's grace period.
     override fun onStop() {
         super.onStop()
         // However the sheet is left, a typed note is not lost.
         if (!isChangingConfigurations) {
             viewModel.keepNote()
+            viewModel.shown(false)
         }
     }
 }

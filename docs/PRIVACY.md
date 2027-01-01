@@ -53,20 +53,22 @@ TuckCue now declares `INTERNET`. Offline is the default, and nothing is requeste
 - No cookies, credentials or referrer are sent. At most 5 redirects, 30 seconds per request, 3 MB of HTML after decompression.
 - Private items, including those in private folders or collections, are never fetched.
 - Signed, secret-bearing or private-looking links (tokens, reset and confirmation pages, shared documents, meetings, chats) are not fetched unless the owner asks for that one link. This is a heuristic and can miss some.
-- A link just shared waits 30 seconds, so marking it private in the share sheet comes first. A share sheet left open longer than that can be overtaken.
+- A link just shared waits 30 seconds. While the share sheet is on screen its links are held (up to 10 minutes, in case the process dies), so its Private switch and folder come before any request.
 
 **AI requests.** A request exists only in three ways:
 1. The owner reads the exact outgoing text on the review screen and sends it. For a private item this is a separate excerpt: redacted, without title, recipe name, links or file names, and sent only after ticking that every line was read. The item stays private.
 2. Automatic analysis, off by default. It needs consent naming the provider and applies only to links saved afterwards, marked public, with a retrieved page in an approved category. It sends the public page's text, never the owner's notes. Pages with detected card, account, ID, one-time-code, key or coordinate patterns are skipped; emails and phone numbers are removed. It waits 60 seconds after saving. Imports and restored items are never sent this way.
 3. A cloud answer in Ask. The owner opens the preview, reads the redacted question and excerpts with the provider and model, and presses Send. Private items are unticked; ticking one sends a redacted excerpt without its title, recipe name, links (with a scheme, starting `www.`, or a host followed by a path; a bare host name in the text stays) or file names. AI readings of pictures are not included unless the owner corrected them. History is never sent. Mode, key, provider, model, privacy and item content are checked again before sending and before the reply is shown. The reply is shown as plain text and may cite only the ids that were sent.
 
-Privacy, content revision, consent, provider, model, budget and network are checked immediately before sending and again before a reply is kept. A change cancels the request or discards the reply. Text already sent cannot be recalled.
+Every request (text, picture, recording, video frame, page, preview picture, catalog search, redirect, connection test and retry) is checked again once the connection is open and before anything is written: the item still exists and is not in the trash, its revision and inherited privacy, the exact content, the approval or consent, provider, model, key, mode, network and budget. The check reads the database inside a write transaction, so a change saved before it is seen; a setting, key or queue change made after it and before the first byte makes it run again. A request withdrawn or cancelled before then sends nothing and gives its reserved budget back. Replies are checked again before they are kept. Anything already sent cannot be recalled, and the host name of a page or provider is looked up and connected to before this last check.
 
 **Redaction** finds common patterns. It misses names, addresses written in prose, unusual formats and anything identifying by context.
 
 **Keys** are encrypted with their own Android Keystore key in a directory excluded from backup. They are not in the database, preferences, logs, backups or exports. A compromised or rooted phone, or TuckCue's running process, can still use them.
 
 **Cloud processing is not end-to-end encryption.** The connection is encrypted; the provider reads what is sent in order to answer it. See [AI providers](AI_PROVIDERS.md) for retention.
+
+An encrypted backup being written when the app is killed stays in the cache until the next start, which deletes it.
 
 **Backups** include retrieved text and AI results, never keys, queued requests or import records. Restoring queues nothing. Editor text not yet saved to an item is left out, and the export message says how many drafts that was.
 
