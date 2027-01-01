@@ -1,5 +1,8 @@
 package dev.tuckcue.app
 
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -8,6 +11,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -17,6 +22,8 @@ import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.ui.MainViewModel
 import dev.tuckcue.app.ui.ReadingPlace
+import dev.tuckcue.app.ui.Route
+import dev.tuckcue.app.ui.TasksTab
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.util.UUID
@@ -27,6 +34,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -150,6 +158,38 @@ class AppShellTest {
                 setOf("PENDING", "RUNNING", "QUEUED", "AWAITING_CONSENT"),
                 repository.items.observeAwaitingAnalysis(50).first().map { it.title }.toSet(),
             )
+        }
+    }
+
+    @Test
+    fun theReviewInboxShowsTheQuoteAndTakesAChangedDateBeforeAccepting(): Unit = runBlocking {
+        app.ready.await()
+        val marker = "review${UUID.randomUUID().toString().take(6)}"
+        val item = app.repository.insert(Item(kind = Kind.NOTE, title = marker, body = "Pay $marker fee tomorrow", createdAt = 1))
+        try {
+            app.repository.refreshFacts(item.id)
+            compose.runOnUiThread {
+                model.tasksTab.value = TasksTab.REVIEW
+                model.tab(Route.TASKS)
+            }
+            // Other tests' suggestions may be listed above, so each node is scrolled to by this item's words.
+            fun reach(matcher: SemanticsMatcher) = compose.waitUntil(30_000) {
+                runCatching { compose.onNode(hasScrollToIndexAction()).performScrollToNode(matcher) }.isSuccess
+            }
+            fun button(label: String) = hasContentDescription("$label: ", substring = true) and hasContentDescription(marker, substring = true)
+            reach(hasText("“Pay $marker fee tomorrow", substring = true))
+            reach(button("No date"))
+            compose.onNode(button("No date")).performClick()
+            waitFor("changed by you")
+            reach(button("Select"))
+            compose.onNode(button("Select")).performClick()
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+            compose.onNodeWithText("Add selected as tasks").performClick()
+            eventually { app.repository.items.all().any { it.sourceUuid == item.uuid } }
+            assertNull("the removed date is not brought back", app.repository.items.all().single { it.sourceUuid == item.uuid }.dueDay)
+        } finally {
+            app.repository.items.all().filter { it.sourceUuid == item.uuid }.forEach { app.repository.delete(it.id) }
+            app.repository.delete(item.id)
         }
     }
 }
