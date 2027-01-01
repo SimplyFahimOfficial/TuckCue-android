@@ -38,6 +38,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tuckcue.app.App
+import dev.tuckcue.app.analysis.MediaModels
 import dev.tuckcue.app.analysis.ProviderId
 import dev.tuckcue.app.analysis.neurons
 import dev.tuckcue.app.network.Category
@@ -46,7 +47,8 @@ import dev.tuckcue.app.network.NetworkMode
 private fun modeText(mode: NetworkMode) = when (mode) {
     NetworkMode.OFFLINE -> "Offline" to "TuckCue makes no network requests."
     NetworkMode.LOCAL -> "Local analysis" to "Fetches the public pages of links you save. Nothing goes to AI."
-    NetworkMode.CLOUD -> "Protected cloud" to "Also sends text you approve, after filtering, to the one AI provider you choose."
+    NetworkMode.CLOUD -> "Protected cloud" to
+        "Also sends what you approve on a review screen (filtered text, a picture or a recording) to the one AI provider you choose."
 }
 
 /** What each provider does with what it receives, from its documentation as checked on 2026-12-31. */
@@ -75,6 +77,8 @@ fun IntelligenceScreen(viewModel: MainViewModel, online: OnlineViewModel) {
     val saved = remember(version, provider) { online.online.credentials.has(provider) }
     val usage by remember(provider) { online.usage(provider) }.collectAsStateWithLifecycle(null)
     val pending by online.pending.collectAsStateWithLifecycle(emptyList())
+    val mediaViewModel = mediaViewModel()
+    val mediaJobs by remember { mediaViewModel.jobs }.collectAsStateWithLifecycle(emptyList())
     var consenting by rememberSaveable { mutableStateOf(false) }
     var budgeting by rememberSaveable { mutableStateOf(false) }
 
@@ -180,9 +184,10 @@ fun IntelligenceScreen(viewModel: MainViewModel, online: OnlineViewModel) {
             val tokens = usage?.let { it.inputTokens + it.outputTokens } ?: 0
             Text("Requests: $requests of ${settings.requestBudget(provider)}")
             Text("Tokens: $tokens of ${settings.tokenBudget(provider)}")
+            Text("Audio sent: ${((usage?.audioSeconds ?: 0) + 59) / 60} of ${settings.audioMinutes} minutes")
             if (provider == ProviderId.CLOUDFLARE) {
                 val used = neurons(settings.model(provider), usage?.inputTokens ?: 0, usage?.outputTokens ?: 0)
-                Text("About $used of the 10,000 free neurons")
+                Text("About ${used + MediaModels.audioNeurons(usage?.audioSeconds ?: 0)} of the 10,000 free neurons")
             }
             Text(
                 "These are TuckCue's own counts and limits, reset at 00:00 UTC. The provider's remaining quota is not known: " +
@@ -192,7 +197,11 @@ fun IntelligenceScreen(viewModel: MainViewModel, online: OnlineViewModel) {
             TextButton(onClick = { budgeting = true }) { Text("Change daily budget") }
         }
         item { SectionHeader("Waiting requests") }
-        if (pending.isEmpty()) {
+        items(mediaJobs.size, key = { "media${mediaJobs[it].itemId}" }) { index ->
+            MediaJobPanel(mediaJobs[index])
+            TextButton(onClick = { viewModel.open(Route.item(mediaJobs[index].itemId)) }) { Text("Open the item") }
+        }
+        if (pending.isEmpty() && mediaJobs.isEmpty()) {
             item { Text("Nothing is waiting.", style = MaterialTheme.typography.bodySmall) }
         } else {
             items(pending.size, key = { "pending${pending[it].itemId}" }) { index ->
@@ -208,7 +217,7 @@ fun IntelligenceScreen(viewModel: MainViewModel, online: OnlineViewModel) {
                     }
                 }
             }
-            item { TextButton(onClick = { online.act { ai.clear(); "Waiting requests cleared." } }) { Text("Clear pending requests") } }
+            item { TextButton(onClick = { online.act { clearPending(); "Waiting requests cleared." } }) { Text("Clear pending requests") } }
         }
         item {
             SectionHeader("Links")
@@ -295,6 +304,7 @@ private fun BudgetDialog(online: OnlineViewModel, provider: ProviderId, onDismis
     val settings = online.online.settings
     var requests by rememberSaveable { mutableStateOf(settings.requestBudget(provider).toString()) }
     var tokens by rememberSaveable { mutableStateOf(settings.tokenBudget(provider).toString()) }
+    var minutes by rememberSaveable { mutableStateOf(settings.audioMinutes.toString()) }
     val numbers = KeyboardOptions(keyboardType = KeyboardType.Number)
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -304,14 +314,19 @@ private fun BudgetDialog(online: OnlineViewModel, provider: ProviderId, onDismis
                 Text("Automatic analysis uses at most 80% of each.", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(requests, { requests = it.filter(Char::isDigit).take(5) }, label = { Text("Requests") }, keyboardOptions = numbers)
                 OutlinedTextField(tokens, { tokens = it.filter(Char::isDigit).take(8) }, label = { Text("Tokens") }, keyboardOptions = numbers)
+                OutlinedTextField(
+                    minutes, { minutes = it.filter(Char::isDigit).take(3) },
+                    label = { Text("Minutes of audio (all providers, up to 480)") }, keyboardOptions = numbers,
+                )
             }
         },
         confirmButton = {
             TextButton(
-                enabled = requests.isNotEmpty() && tokens.isNotEmpty(),
+                enabled = requests.isNotEmpty() && tokens.isNotEmpty() && minutes.isNotEmpty(),
                 onClick = {
                     settings.setBudget(provider, requests.toInt(), tokens.toInt())
-                    online.act { ai.budgetChanged(); kick(); null }
+                    settings.audioMinutes = minutes.toInt()
+                    online.act { ai.budgetChanged(); media.budgetChanged(); kick(); null }
                     onDismiss()
                 },
             ) { Text("Save") }

@@ -1,6 +1,7 @@
 package dev.tuckcue.app.ui
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.net.Uri
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -72,6 +73,7 @@ class Pickers(
     val restoreBackup: () -> Unit,
     val exportReadable: () -> Unit,
     val importFile: () -> Unit,
+    val photo: () -> Unit,
 )
 
 private data class Tab(val route: String, val label: String, val icon: Int)
@@ -114,6 +116,12 @@ fun TuckCueScreen(viewModel: MainViewModel) {
     val pickImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         if (it != null) online.previewFile(it)
     }
+    val media = mediaViewModel()
+    var capture by rememberSaveable { mutableStateOf("") }
+    val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
+        media.photoTaken(capture, taken)
+        capture = ""
+    }
     val pickReplacement = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         if (it != null) viewModel.replaceFailed(replacing, it)
     }
@@ -126,6 +134,15 @@ fun TuckCueScreen(viewModel: MainViewModel) {
         restoreBackup = { openBackup.launch(arrayOf("*/*")) },
         exportReadable = { createReadable.launch("tuckcue-readable-${LocalDate.now()}.zip") },
         importFile = { pickImport.launch(arrayOf("text/html", "text/plain", "application/xhtml+xml", "application/octet-stream")) },
+        photo = {
+            val (name, uri) = media.newCapture()
+            capture = name
+            try {
+                takePicture.launch(uri)
+            } catch (e: ActivityNotFoundException) {
+                viewModel.message.value = "No camera app is available."
+            }
+        },
     )
 
     // With the lock on, screenshots and the recent-apps preview are blocked too.

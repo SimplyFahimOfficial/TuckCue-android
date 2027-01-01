@@ -1,0 +1,280 @@
+package dev.tuckcue.app.ui
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.tuckcue.app.App
+import dev.tuckcue.app.analysis.Part
+import dev.tuckcue.app.analysis.Region
+import dev.tuckcue.app.analysis.Selection
+import dev.tuckcue.app.extract.MediaFile
+import dev.tuckcue.app.extract.Pictures
+import dev.tuckcue.app.extract.mediaFiles
+import dev.tuckcue.app.storage.ContentSegment
+import dev.tuckcue.app.storage.Kind
+import dev.tuckcue.app.storage.SegmentKind
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/** Pictures, recordings and videos of one item, with what has been read from them. */
+@Composable
+fun MediaScreen(viewModel: MainViewModel, id: Long) {
+    TopBar("Media", onBack = viewModel::back)
+    val media = mediaViewModel()
+    val ready by media.ready.collectAsStateWithLifecycle()
+    if (!ready) return Loading()
+    val item by remember(id) { media.item(id) }.collectAsStateWithLifecycle(null)
+    val attachments by remember(id) { media.attachments(id) }.collectAsStateWithLifecycle(emptyList())
+    val segments by remember(id) { media.segments(id) }.collectAsStateWithLifecycle(emptyList())
+    val job by remember(id) { media.job(id) }.collectAsStateWithLifecycle(null)
+    val current = item ?: return Loading()
+    val files = mediaFiles(current, attachments).filter { it.kind != Kind.PDF }
+    var shown by rememberSaveable(id) { mutableLongStateOf(media.shown) }
+    val file = files.find { it.attachmentId == shown } ?: files.firstOrNull()
+    if (file == null || current.deletedAt != null) {
+        EmptyState(dev.tuckcue.app.R.drawable.ic_file, "Nothing to show", "This item has no picture, recording or video.")
+        return
+    }
+
+    var editing by rememberSaveable { mutableStateOf<Long?>(null) }
+    var deleting by rememberSaveable { mutableStateOf(false) }
+    val own = segments.filter { it.attachmentId == file.attachmentId && it.kind != SegmentKind.PAGE }
+    val playback = if (file.kind == Kind.AUDIO || file.kind == Kind.VIDEO) rememberPlayback(file) else null
+
+    fun send(selection: Selection) {
+        media.sending = selection
+        playback?.pause()
+        viewModel.open(Route.sendMedia(id))
+    }
+
+    Page {
+        item(key = "file") {
+            Column {
+                if (files.size > 1) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                        files.forEach {
+                            FilterChip(
+                                selected = it.attachmentId == file.attachmentId,
+                                onClick = { shown = it.attachmentId; media.shown = it.attachmentId },
+                                label = { Text(it.name.take(30)) },
+                            )
+                        }
+                    }
+                }
+                Text(file.name, style = MaterialTheme.typography.titleMedium)
+            }
+        }
+        if (playback != null) {
+            item(key = "player-${file.file}") { PlayerControls(playback, file.name, video = file.kind == Kind.VIDEO) }
+        }
+        item(key = "actions-${file.file}") {
+            when (file.kind) {
+                Kind.IMAGE -> PictureActions(media, file, ::send)
+                Kind.VIDEO -> Column {
+                    val reading by media.reading.collectAsStateWithLifecycle()
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                        OutlinedButton(
+                            enabled = !reading && playback!!.prepared,
+                            onClick = { playback!!.pause(); media.readFrame(file, playback.position) },
+                        ) { Text("Read text in this frame") }
+                        OutlinedButton(
+                            enabled = playback!!.prepared,
+                            onClick = { send(Selection(file.attachmentId, Part.FRAME, atMs = playback.position)) },
+                        ) { Text("Send this frame…") }
+                        OutlinedButton(onClick = { send(Selection(file.attachmentId, Part.TRACK)) }) { Text("Transcribe the sound…") }
+                    }
+                    if (reading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("The video itself is never uploaded.", style = MaterialTheme.typography.bodySmall)
+                }
+                else -> OutlinedButton(onClick = { send(Selection(file.attachmentId, Part.AUDIO)) }) { Text("Transcribe…") }
+            }
+        }
+        job?.let { waiting -> item(key = "job") { MediaJobPanel(waiting) } }
+        segmentList(own, playback, onEdit = { editing = it })
+        if (file.kind == Kind.AUDIO || file.kind == Kind.VIDEO) {
+            item(key = "delete") {
+                TextButton(onClick = { deleting = true }) {
+                    Text(if (file.kind == Kind.AUDIO) "Delete recording" else "Delete video")
+                }
+            }
+        }
+    }
+
+    editing?.let { target ->
+        val segment = own.find { it.id == target }
+        if (segment != null) {
+            TextDialog("Correct the text", segment.text, onDismiss = { editing = null }) { media.edit(segment.id, it) }
+        }
+    }
+    if (deleting) {
+        ConfirmDialog(
+            "Delete this file?",
+            if (file.attachmentId == 0L) "The item moves to the trash, where it can be restored for 30 days."
+            else "The added file and what was read from it are removed from this item.",
+            "Delete",
+            onDismiss = { deleting = false },
+        ) {
+            playback?.pause()
+            if (file.attachmentId == 0L) viewModel.trash(id) else viewModel.detach(file.attachmentId)
+            viewModel.back()
+        }
+    }
+}
+
+private fun heading(kind: SegmentKind) = when (kind) {
+    SegmentKind.TRANSCRIPT -> "Transcript"
+    SegmentKind.FRAME -> "Read from video frames"
+    SegmentKind.REGION -> "Read from selected areas"
+    SegmentKind.VISION -> "AI reading (may be wrong)"
+    SegmentKind.PAGE -> "Pages"
+}
+
+/** What was read, each piece correctable. A line with a time plays from there. */
+private fun LazyListScope.segmentList(segments: List<ContentSegment>, playback: Playback?, onEdit: (Long) -> Unit) {
+    segments.groupBy { it.kind }.forEach { (kind, group) ->
+        item(key = "head-$kind") { SectionHeader(heading(kind)) }
+        items(group, key = { "segment${it.id}" }) { SegmentRow(it, playback, onEdit) }
+    }
+}
+
+@Composable
+private fun SegmentRow(segment: ContentSegment, playback: Playback?, onEdit: (Long) -> Unit) {
+    val media = mediaViewModel()
+    Column(Modifier.fillMaxWidth()) {
+        val at = segment.startMs
+        val marks = listOfNotNull(
+            at?.let(::clock),
+            segment.region?.let(Region::parse)?.let {
+                "area ${(it.left * 100).toInt()}–${(it.right * 100).toInt()}% across, ${(it.top * 100).toInt()}–${(it.bottom * 100).toInt()}% down"
+            },
+            "uncertain".takeIf { segment.uncertain },
+            "corrected by you".takeIf { segment.edited },
+            segment.source,
+        )
+        val seek = if (at != null && playback != null) {
+            Modifier.clickable(onClickLabel = "Play from ${clock(at)}", role = Role.Button) { playback.seekTo(at) }
+        } else {
+            Modifier
+        }
+        Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(seek).padding(vertical = Space.xs)) {
+            Text(segment.text, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                marks.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (segment.uncertain) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        FlowRow {
+            TextButton(onClick = { onEdit(segment.id) }) { Text("Correct") }
+            TextButton(onClick = { media.delete(segment.id) }) { Text("Remove") }
+        }
+    }
+}
+
+/** The picture, with an area chosen by dragging or from the fixed choices. */
+@Composable
+private fun PictureActions(media: MediaViewModel, file: MediaFile, send: (Selection) -> Unit) {
+    val store = (LocalContext.current.applicationContext as App).repository.attachments
+    val picture by produceState<Result<Bitmap>?>(null, file.file) {
+        value = withContext(Dispatchers.IO) { runCatching { Pictures.decode(store, file.file, file.size, 1600) } }
+    }
+    var chosen by rememberSaveable(file.file) { mutableStateOf<String?>(null) }
+    var dragging by rememberSaveable(file.file) { mutableStateOf(false) }
+    val region = chosen?.let(Region::parse)
+    val reading by media.reading.collectAsStateWithLifecycle()
+    val bitmap = picture?.getOrNull()
+    Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
+        when {
+            picture == null -> Loading()
+            bitmap == null -> Text("No preview. The original is saved.")
+            else -> {
+                val color = MaterialTheme.colorScheme.primary
+                var start by remember { mutableStateOf(Offset.Zero) }
+                Box(Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height)) {
+                    Image(bitmap.asImageBitmap(), "Picture ${file.name}", Modifier.fillMaxWidth())
+                    // Only while selecting, so dragging over the picture otherwise scrolls the screen.
+                    val drag = if (!dragging) Modifier else Modifier.pointerInput(file.file) {
+                        detectDragGestures(onDragStart = { start = it; chosen = null }) { change, _ ->
+                            change.consume()
+                            Region.between(
+                                start.x / size.width, start.y / size.height,
+                                change.position.x / size.width, change.position.y / size.height,
+                            )?.let { chosen = it.toString() }
+                        }
+                    }
+                    Canvas(
+                        Modifier.matchParentSize().then(drag).semantics {
+                            contentDescription = if (region == null) "No area selected" else "An area is selected"
+                        },
+                    ) {
+                        region?.let {
+                            drawRect(
+                                color, Offset(it.left * size.width, it.top * size.height),
+                                Size((it.right - it.left) * size.width, (it.bottom - it.top) * size.height),
+                                style = Stroke(3.dp.toPx()),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            FilterChip(selected = dragging, onClick = { dragging = !dragging }, label = { Text("Drag to select an area") })
+            listOf(
+                "Top half" to Region(0f, 0f, 1f, 0.5f), "Bottom half" to Region(0f, 0.5f, 1f, 1f),
+                "Left half" to Region(0f, 0f, 0.5f, 1f), "Right half" to Region(0.5f, 0f, 1f, 1f),
+            ).forEach { (label, preset) ->
+                FilterChip(selected = region == preset, onClick = { chosen = preset.toString() }, label = { Text(label) })
+            }
+            if (region != null) TextButton(onClick = { chosen = null }) { Text("Clear area") }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            Button(enabled = region != null && !reading && bitmap != null, onClick = { media.readRegion(file, region!!) }) {
+                Text("Read this area on the phone")
+            }
+            OutlinedButton(enabled = bitmap != null, onClick = { send(Selection(file.attachmentId, Part.IMAGE, region)) }) {
+                Text(if (region == null) "Send picture for reading…" else "Send this area…")
+            }
+        }
+        if (reading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    }
+}

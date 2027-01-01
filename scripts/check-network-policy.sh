@@ -16,6 +16,7 @@ android.permission.ACCESS_NETWORK_STATE
 android.permission.FOREGROUND_SERVICE
 android.permission.INTERNET
 android.permission.POST_NOTIFICATIONS
+android.permission.RECORD_AUDIO
 android.permission.RECEIVE_BOOT_COMPLETED
 android.permission.SCHEDULE_EXACT_ALARM
 android.permission.USE_BIOMETRIC

@@ -81,7 +81,7 @@ fun HomeScreen(viewModel: MainViewModel, pickers: Pickers) {
                 }
             }
         }
-        item(key = "media-actions") { MediaQuickActions(viewModel) }
+        item(key = "media-actions") { MediaQuickActions(viewModel, pickers) }
         item(key = "assistant-entry") { AssistantEntry(viewModel) }
         if (drafts.isNotEmpty()) {
             item(key = "drafts") { SectionHeader("Unsaved edits") }
