@@ -4,6 +4,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -84,6 +85,35 @@ class DetailScreenTest {
             assertFalse(shows("Stays on this phone"))
             compose.onNodeWithText("Privacy").performScrollTo().performClick()
             waitFor("Stays on this phone")
+        } finally {
+            runBlocking { app.repository.delete(item.id) }
+        }
+    }
+
+    @Test
+    fun aPictureOpensLargeAndClosesAgain() {
+        val item = runBlocking {
+            app.ready.await()
+            val png = java.io.ByteArrayOutputStream().also {
+                android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+                    .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }.toByteArray()
+            val stored = app.repository.attachments.write(png.inputStream())
+            app.repository.insert(
+                Item(
+                    kind = Kind.IMAGE, title = "Synthetic picture", createdAt = 1, attachment = stored.name,
+                    sizeBytes = stored.size, mime = "image/png", sha256 = stored.sha256,
+                ),
+            )
+        }
+        fun count(description: String) = compose.onAllNodesWithContentDescription(description).fetchSemanticsNodes().size
+        try {
+            open(item.id)
+            compose.waitUntil(30_000) { count("Preview of Synthetic picture") == 1 }
+            compose.onNodeWithContentDescription("Preview of Synthetic picture").performClick()
+            compose.waitUntil(30_000) { count("Close picture") == 1 }
+            compose.onNodeWithContentDescription("Close picture").performClick()
+            compose.waitUntil(30_000) { count("Close picture") == 0 }
         } finally {
             runBlocking { app.repository.delete(item.id) }
         }
