@@ -97,11 +97,9 @@ fun MediaJobPanel(job: MediaJob) {
     }
 }
 
-/** On Home: the two ways of capturing something that is not yet a file. */
+/** On Home, beside the imports: the two ways of capturing something that is not yet a file. */
 @Composable
 fun MediaQuickActions(viewModel: MainViewModel, pickers: Pickers) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-        OutlinedButton(onClick = pickers.photo) { Text("Take photo") }
-        OutlinedButton(onClick = { viewModel.open(Route.RECORD) }) { Text("Record audio") }
-    }
+    TextButton(onClick = pickers.photo) { Text("Take photo") }
+    TextButton(onClick = { viewModel.open(Route.RECORD) }) { Text("Record audio") }
 }

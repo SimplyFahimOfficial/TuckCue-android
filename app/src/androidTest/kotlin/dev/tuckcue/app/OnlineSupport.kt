@@ -61,11 +61,20 @@ class FakeTransport : HttpTransport {
     val bodies = mutableListOf<String>()
     val replies = ArrayDeque<HttpReply>()
     var during: suspend () -> Unit = {}
+    /** Media requests, which are sent as bytes: where each went and what it carried. */
+    val uploads = mutableListOf<Pair<String, ByteArray>>()
+    val mediaReplies = ArrayDeque<HttpReply>()
 
     override suspend fun post(url: String, apiKey: String, body: String): HttpReply {
         bodies += body
         during()
         return replies.removeFirstOrNull() ?: reply()
+    }
+
+    override suspend fun post(url: String, apiKey: String, body: ByteArray, contentType: String): HttpReply {
+        uploads += url to body
+        during()
+        return mediaReplies.removeFirstOrNull() ?: HttpReply(500, "")
     }
 
     /** The text that was actually sent in request [index]. */

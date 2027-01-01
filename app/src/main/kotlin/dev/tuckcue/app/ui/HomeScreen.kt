@@ -77,11 +77,11 @@ fun HomeScreen(viewModel: MainViewModel, pickers: Pickers) {
                         OutlinedButton(enabled = canSave, onClick = { viewModel.saveDraft(Kind.TASK) }) { Text("Save task") }
                         TextButton(onClick = pickers.images) { Text("Import screenshot") }
                         TextButton(onClick = pickers.files) { Text("Import file") }
+                        MediaQuickActions(viewModel, pickers)
                     }
                 }
             }
         }
-        item(key = "media-actions") { MediaQuickActions(viewModel, pickers) }
         item(key = "assistant-entry") { AssistantEntry(viewModel) }
         if (drafts.isNotEmpty()) {
             item(key = "drafts") { SectionHeader("Unsaved edits") }

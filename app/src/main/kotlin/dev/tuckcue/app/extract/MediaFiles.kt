@@ -234,8 +234,8 @@ fun audioTrack(store: AttachmentStore, file: MediaFile, dir: File, maxBytes: Int
             if (written == 0L) throw MediaProblem("This video has no sound.")
             muxer.stop()
         } finally {
-            // release() without stop() is allowed and discards the partial file.
-            muxer.release()
+            // After a failure release() may itself fail; that must not replace the reason.
+            runCatching { muxer.release() }
         }
         val duration = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else last - first
         if (out.length() > maxBytes) throw MediaProblem("The sound of this video is too large to send.")
