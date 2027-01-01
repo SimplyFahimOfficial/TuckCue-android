@@ -56,7 +56,7 @@ private data class KnowledgeRecord(
 )
 
 /** What an export could not include, so it is never reported as complete when it is not. */
-data class ExportReport(val unreadableFiles: Int, val addedSinceStart: Int, val unsavedDrafts: Int)
+data class ExportReport(val unreadableFiles: Int, val addedSinceStart: Int, val unsavedDrafts: Int, val unsavedCaptures: Int = 0)
 
 /**
  * Portable archive: header, then a Tink streaming-AEAD ciphertext of a ZIP holding the version, one
@@ -66,7 +66,12 @@ data class ExportReport(val unreadableFiles: Int, val addedSinceStart: Int, val 
  * requests, imports and preview pictures are never included. The key comes from the passphrase (PBKDF2-HMAC-SHA256),
  * never from the phone's Keystore. The header is authenticated.
  */
-class Backup(private val repository: Repository, private val iterations: Int = 600_000) {
+class Backup(
+    private val repository: Repository,
+    private val iterations: Int = 600_000,
+    /** Where recordings and photos that could not be saved wait; they are not in the archive. */
+    private val pending: File? = null,
+) {
 
     /**
      * Writes the library as it was when the export started. Items and reminders are copied out in one
@@ -84,6 +89,7 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
             }
             // Editor text not yet applied to an item is not in the archive.
             val drafts = repository.library.draftCount()
+            val captures = pending?.list()?.size ?: 0
             val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
             val header = header(salt, iterations)
             val aead = streamingAead(key(passphrase, salt, iterations))
@@ -150,7 +156,7 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
                     )
                 }
             }
-            ExportReport(unreadable, repository.items.countAfter(lastId), drafts)
+            ExportReport(unreadable, repository.items.countAfter(lastId), drafts, captures)
         } finally {
             spool.delete()
         }

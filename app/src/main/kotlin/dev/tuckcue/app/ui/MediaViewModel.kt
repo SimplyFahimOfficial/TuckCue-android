@@ -211,6 +211,8 @@ class MediaViewModel(application: Application, private val saved: SavedStateHand
     fun startRecording(): Boolean {
         if (recorder != null) return true
         val dir = MediaTemp.recordings(app).apply { mkdirs() }
+        // Made now, so keeping the finished capture cannot fail for lack of space for a directory.
+        MediaTemp.pending(app).mkdirs()
         val file = File(dir, "${UUID.randomUUID()}.m4a")
         @Suppress("DEPRECATION")
         val next = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(app) else MediaRecorder()
@@ -266,6 +268,7 @@ class MediaViewModel(application: Application, private val saved: SavedStateHand
 
     /** A new file for the camera app to write, and the address it may write it through. */
     fun newCapture(): Pair<String, Uri> {
+        MediaTemp.pending(app).mkdirs()
         val file = File(MediaTemp.captures(app).apply { mkdirs() }, "${UUID.randomUUID()}.jpg")
         return file.name to FileProvider.getUriForFile(app, "${app.packageName}.capture", file)
     }

@@ -579,6 +579,26 @@ class MainViewModel @JvmOverloads constructor(
         return app.repository.items.byUuid(uuid)?.takeIf { it.deletedAt == null }?.id
     }
 
+    /** Recordings and photos that could not be saved. Filled by [findWaitingCaptures]. */
+    val waitingCaptures = MutableStateFlow<List<File>>(emptyList())
+
+    private suspend fun listWaitingCaptures() = withContext(Dispatchers.IO) {
+        waitingCaptures.value = MediaTemp.pending(app).listFiles().orEmpty().toList()
+    }
+
+    fun findWaitingCaptures() = run { listWaitingCaptures() }
+
+    fun retryWaitingCaptures() = run {
+        app.importer.saveWaitingCaptures(MediaTemp.pending(app))?.let { message.value = it }
+        listWaitingCaptures()
+    }
+
+    /** Only [files], which is what the owner was asked about. */
+    fun discardWaitingCaptures(files: List<File>) = run {
+        app.importer.discardCaptures(files)
+        listWaitingCaptures()
+    }
+
     /** Held in memory only, so it survives rotation but is never written to saved instance state. */
     private var exportPassphrase: CharArray? = null
 
@@ -1084,6 +1104,8 @@ class MainViewModel @JvmOverloads constructor(
                 "${report.addedSinceStart} item(s) added since it started are not in it."
                     .takeIf { report.addedSinceStart > 0 },
                 "${report.unsavedDrafts} unsaved draft(s) are not in it.".takeIf { report.unsavedDrafts > 0 },
+                "${report.unsavedCaptures} unsaved recording(s) or photo(s) are not in it."
+                    .takeIf { report.unsavedCaptures > 0 },
             ).joinToString(" ")
         } catch (e: Exception) {
             // Once the destination was overwritten, a partial file must not stay behind as a "backup".

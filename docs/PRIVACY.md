@@ -80,7 +80,7 @@ The request keeps a hash of what was approved. Mode, network, provider, model, k
 
 **Plaintext.** Stored files stay encrypted and are decrypted in memory as they are played or parsed. Three things need a plaintext file: a recording in progress, sound rewritten for sending or separated from a video, and the camera app's photo. Sound files are deleted after use or failure; unfinished recordings and sound files left by a killed process are deleted at the next start. A camera file that was never handed back is kept for up to an hour, so that a result arriving after a restart is not lost, then deleted at a later start.
 
-**A finished recording or photo that cannot be saved stays as plaintext** in app-private storage, excluded from Android backup and not part of TuckCue's backups or exports. It is tried again each time TuckCue starts and deleted once saved. Until then app lock and encryption at rest by TuckCue do not cover it; uninstalling or clearing the app's data removes it.
+**A finished recording or photo that cannot be saved stays as plaintext** in app-private storage, excluded from Android backup and not part of TuckCue's backups or exports. It is tried again each time TuckCue starts and deleted once saved. Settings shows how many are waiting, with Try again and Discard (which asks first, then deletes them), and the message after a backup export says how many it left out. Until then app lock and encryption at rest by TuckCue do not cover it; uninstalling or clearing the app's data removes it.
 
 **Permissions.** `RECORD_AUDIO` is asked when recording first starts. Photos are taken by the camera app, so there is no camera permission.
 

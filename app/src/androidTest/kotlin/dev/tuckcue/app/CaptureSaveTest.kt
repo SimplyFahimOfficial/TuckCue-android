@@ -16,6 +16,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
+import dev.tuckcue.app.storage.Backup
+import java.io.ByteArrayOutputStream
 
 /** A finished recording or photo is the only copy until it is saved. */
 @RunWith(AndroidJUnit4::class)
@@ -72,6 +74,21 @@ class CaptureSaveTest {
             assertArrayEquals(bytes, file.readBytes())
             assertTrue(library.repository.items.all().isEmpty())
             assertTrue(library.attachmentDir.listFiles().orEmpty().isEmpty())
+        }
+    }
+
+    @Test
+    fun anExportCountsWaitingCapturesAndDiscardingRemovesOnlyThoseChosen(): Unit = runBlocking {
+        TestLibrary().use { library ->
+            val first = recording("a.m4a")
+            val second = recording("b.m4a")
+            suspend fun waiting() = Backup(library.repository, iterations = 10_000, pending = dir)
+                .export(ByteArrayOutputStream(), "synthetic passphrase".toCharArray()).unsavedCaptures
+            assertEquals(2, waiting())
+            library.importer().discardCaptures(listOf(first))
+            assertFalse(first.exists())
+            assertTrue(second.exists())
+            assertEquals(1, waiting())
         }
     }
 

@@ -84,9 +84,27 @@ fun SettingsScreen(viewModel: MainViewModel, pickers: Pickers, activity: Activit
     val authenticate = rememberAuthentication(lock, activity)
     val lastBackup by viewModel.lastBackup.collectAsStateWithLifecycle()
     var warning by rememberSaveable { mutableStateOf(false) }
+    val waiting by viewModel.waitingCaptures.collectAsStateWithLifecycle()
+    var discarding by rememberSaveable { mutableStateOf(false) }
+    val unsaved = "${waiting.size} unsaved ${if (waiting.size == 1) "recording or photo" else "recordings or photos"}"
+    LifecycleResumeEffect(Unit) {
+        viewModel.findWaitingCaptures()
+        onPauseOrDispose {}
+    }
 
     TopBar("Settings", onBack = viewModel::back)
     Page {
+        if (waiting.isNotEmpty()) {
+            // First: until saved, these are neither encrypted nor in any backup.
+            item(key = "waiting") {
+                SectionHeader(unsaved)
+                Text("Kept on this phone but not yet in your library or its backups.")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    OutlinedButton(onClick = viewModel::retryWaitingCaptures) { Text("Try again") }
+                    TextButton(onClick = { discarding = true }) { Text("Discard") }
+                }
+            }
+        }
         item {
             SectionHeader("Intelligence")
             Text("Network access, AI provider, keys, consent and usage. Offline until you choose otherwise.")
@@ -159,6 +177,12 @@ fun SettingsScreen(viewModel: MainViewModel, pickers: Pickers, activity: Activit
             TextButton(onClick = { viewModel.open(Route.ABOUT) }) { Text("Open-source licences") }
             Text("TuckCue ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall)
         }
+    }
+    if (discarding) {
+        ConfirmDialog(
+            "Discard $unsaved?", "They are deleted and cannot be recovered.", "Discard",
+            onDismiss = { discarding = false },
+        ) { viewModel.discardWaitingCaptures(waiting) }
     }
     if (warning) {
         ConfirmDialog(

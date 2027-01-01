@@ -242,6 +242,11 @@ class Importer(
         }
     }
 
+    /** Throws away waiting captures the owner chose to. Waits for a save already reading one. */
+    suspend fun discardCaptures(files: List<File>): Unit = savingCapture.withLock {
+        withContext(Dispatchers.IO) { files.forEach { it.delete() } }
+    }
+
     /** Tries again for every capture still waiting in [dir]. Returns what to tell the owner, if anything. */
     suspend fun saveWaitingCaptures(dir: File): String? {
         var saved = 0

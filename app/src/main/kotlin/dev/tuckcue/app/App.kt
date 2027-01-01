@@ -93,7 +93,7 @@ class App : Application() {
                 )
                 reminders = ReminderScheduler(this@App, repository.reminders, quiet = repository.items::isQuiet)
                 pipeline = AnalysisPipeline(repository, ContentExtractor(repository.attachments, ocr))
-                backup = Backup(repository)
+                backup = Backup(repository, pending = MediaTemp.pending(this@App))
                 ready.complete(Unit)
             } catch (e: Throwable) {
                 // Type only: messages may contain paths or content.
