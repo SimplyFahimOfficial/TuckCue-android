@@ -74,6 +74,8 @@ data class SearchQuery(
         folderId: Long? = null,
         collectionId: Long? = null,
         zone: ZoneId = ZoneId.systemDefault(),
+        /** Further conditions written by TuckCue itself, never from typed text, with their bound values. */
+        extra: List<Pair<String, List<Any>>> = emptyList(),
     ): RoomRawQuery {
         val where = mutableListOf("items.deletedAt IS NULL", "items.archivedAt IS ${if (archived) "NOT " else ""}NULL")
         val args = mutableListOf<Any>()
@@ -114,6 +116,10 @@ data class SearchQuery(
         }
         range("AMOUNT", minAmount, maxAmount, currency)
         range("DATE", fromDay, toDay, null)
+        extra.forEach { (condition, values) ->
+            where += condition
+            args.addAll(values)
+        }
 
         val from = if (termGroups.isEmpty()) "items" else "search_doc JOIN items ON items.id = search_doc.rowid"
         val order = when {
@@ -131,9 +137,16 @@ data class SearchQuery(
     }
 
     companion object {
-        /** Quoting every term keeps user input from being read as FTS5 query syntax. */
+        /**
+         * Quoting every term keeps user input from being read as FTS5 query syntax. Terms match as
+         * prefixes, except whole-word synonyms and sound keys too short to be told apart.
+         */
         fun matchExpression(termGroups: List<List<String>>): String = termGroups.joinToString(" AND ") { group ->
-            group.joinToString(" OR ", "(", ")") { "\"${it.replace("\"", "\"\"")}\"*" }
+            group.joinToString(" OR ", "(", ")") {
+                val word = it.removeSuffix(Multilingual.EXACT.toString())
+                val prefix = word == it && !(word.startsWith(Multilingual.MARK) && word.length <= 3)
+                "\"${word.replace("\"", "\"\"")}\"" + if (prefix) "*" else ""
+            }
         }
 
         fun parse(input: String): SearchQuery {
@@ -208,21 +221,34 @@ class Search(private val db: TuckCueDatabase) {
      * Exact-prefix search first; only when it finds nothing, retry with close terms from the index for
      * the words that match nothing on their own.
      */
-    suspend fun run(input: String, limit: Int, folderId: Long? = null, collectionId: Long? = null): Pair<SearchQuery, List<Item>> {
-        val query = SearchQuery.parse(input)
-        fun sql(groups: List<List<String>>) = query.toSql(limit, groups, folderId, collectionId)
-        val exact = db.items().search(sql(query.terms.map { listOf(it) }))
-        if (exact.isNotEmpty() || query.terms.isEmpty()) return query to exact
-        val corrected = query.terms.map { if (known(it)) listOf(it) else corrections(it) }
-        if (corrected.all { it.size == 1 }) return query to exact
+    suspend fun run(input: String, limit: Int, folderId: Long? = null, collectionId: Long? = null): Pair<SearchQuery, List<Item>> =
+        run(SearchQuery.parse(input), limit, folderId, collectionId)
+
+    suspend fun run(
+        query: SearchQuery,
+        limit: Int,
+        folderId: Long? = null,
+        collectionId: Long? = null,
+        extra: List<Pair<String, List<Any>>> = emptyList(),
+    ): Pair<SearchQuery, List<Item>> {
+        fun sql(groups: List<List<String>>) = query.toSql(limit, groups, folderId, collectionId, extra = extra)
+        val groups = query.terms.map(Multilingual::expand)
+        val expanded = query.copy(matched = groups.flatten())
+        val exact = db.items().search(sql(groups))
+        if (exact.isNotEmpty() || query.terms.isEmpty()) return expanded to exact
+        val corrected = query.terms.mapIndexed { i, term ->
+            if (groups[i].any { known(it) }) groups[i] else (groups[i] + corrections(term)).distinct()
+        }
+        if (corrected == groups) return expanded to exact
         return query.copy(matched = corrected.flatten()) to db.items().search(sql(corrected))
     }
 
     /** True if some indexed term starts with [typed]. */
     private suspend fun known(typed: String): Boolean = db.useReaderConnection { connection ->
+        val word = typed.removeSuffix(Multilingual.EXACT.toString()).lowercase()
         connection.usePrepared("SELECT 1 FROM search_vocab WHERE term >= ? AND term < ? LIMIT 1") {
-            it.bindText(1, typed.lowercase())
-            it.bindText(2, typed.lowercase() + "\uFFFF")
+            it.bindText(1, word)
+            it.bindText(2, word + "\uFFFF")
             it.step()
         }
     }
@@ -235,7 +261,9 @@ class Search(private val db: TuckCueDatabase) {
         val max = if (length > 5) 2 else 1
         val candidates = db.useReaderConnection { connection ->
             // Terms containing digits are codes and amounts, not spellings worth correcting towards.
-            val sql = "SELECT term FROM search_vocab WHERE length(term) BETWEEN ? AND ? AND term NOT GLOB '*[0-9]*'"
+            // Sound keys are not words anyone typed.
+            val sql = "SELECT term FROM search_vocab WHERE length(term) BETWEEN ? AND ? AND term NOT GLOB '*[0-9]*' " +
+                "AND term NOT GLOB '${Multilingual.MARK}*'"
             connection.usePrepared(sql) { statement ->
                 statement.bindLong(1, (length - max).toLong())
                 statement.bindLong(2, (length + max).toLong())

@@ -1,0 +1,251 @@
+package dev.tuckcue.app.assistant
+
+import dev.tuckcue.app.search.Multilingual
+import dev.tuckcue.app.search.Search
+import dev.tuckcue.app.search.SearchQuery
+import dev.tuckcue.app.storage.EntryType
+import dev.tuckcue.app.storage.FactState
+import dev.tuckcue.app.storage.FactType
+import dev.tuckcue.app.storage.Item
+import dev.tuckcue.app.storage.Kind
+import dev.tuckcue.app.storage.Repository
+import dev.tuckcue.app.storage.SourceText
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.random.Random
+
+/** One item an answer rests on, why it is there, and its own words. */
+data class Hit(val item: Item, val why: String, val quote: String?)
+
+data class SummaryPart(val item: Item, val sentences: List<String>)
+
+/** Built only from retrieved items. Counts, dates and random picks are computed here. */
+data class Answer(
+    val request: Request,
+    val headline: String,
+    val hits: List<Hit> = emptyList(),
+    val total: Int = 0,
+    val summary: List<SummaryPart> = emptyList(),
+    val note: String? = null,
+    /** "this collection" was said and none is chosen. */
+    val chooseCollection: Boolean = false,
+)
+
+class Assistant(
+    private val repository: Repository,
+    private val zone: () -> ZoneId = ZoneId::systemDefault,
+    private val random: Random = Random.Default,
+) {
+    private val date = DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.ENGLISH)
+
+    private fun show(day: Long) = LocalDate.ofEpochDay(day).format(date)
+
+    suspend fun answer(request: Request, chosenCollection: Long? = null): Answer {
+        if (!request.hasFilters && request.intent == Intent.FIND) {
+            return Answer(request, "I did not find anything to search for in that. Name a word, a type or a date.")
+        }
+        var collection: Long? = null
+        if (request.thisCollection) {
+            collection = chosenCollection ?: return Answer(request, "Which collection?", chooseCollection = true)
+        }
+        request.collectionName?.let { name ->
+            collection = repository.library.collections().find { it.name.equals(name, ignoreCase = true) }?.id
+                ?: return Answer(request, "There is no collection named “$name”.")
+        }
+
+        var (query, found) = retrieve(request, collection)
+        var widened: String? = null
+        // A thing nobody marked with a type is still worth showing, and said to be unmarked.
+        if (found.isEmpty() && request.entryType != null && request.progress == null && request.terms.isNotEmpty()) {
+            val (looser, all) = retrieve(request.copy(entryType = null), collection)
+            if (all.isNotEmpty()) {
+                query = looser
+                found = all
+                widened = "Nothing with these words is marked or described as ${request.entryType.label.lowercase()}. These match the words only."
+            }
+        }
+
+        val dated = request.due != null || request.deadline
+        val evidence = if (dated) found.mapNotNull { item -> dated(item, request.due)?.let { item to it } } else emptyList()
+        val matched = if (dated) evidence.sortedBy { it.second.day }.map { it.first } else found
+        val note = listOfNotNull(
+            widened,
+            "Completed tasks are left out.".takeIf { request.kinds == setOf(Kind.TASK) && request.progress == null },
+            "Only items marked with a type and a status are counted.".takeIf { request.progress != null && Kind.TASK !in request.kinds },
+        ).joinToString(" ").ifEmpty { null }
+
+        if (matched.isEmpty()) {
+            return Answer(
+                request,
+                "I do not have enough saved to answer that. Nothing matched all of the filters below; remove one to widen the search.",
+                note = note,
+            )
+        }
+
+        val shown = if (request.intent == Intent.RANDOM) listOf(matched.random(random)) else matched.take(SHOWN)
+        val snippets = repository.snippets(query, shown)
+        val whys = evidence.associate { it.first.id to it.second }
+        val hits = shown.map { item ->
+            val found1 = whys[item.id]
+            Hit(
+                item,
+                found1?.why ?: "${item.kind.name.lowercase().replaceFirstChar(Char::uppercase)} · saved " +
+                    show(Instant.ofEpochMilli(item.createdAt).atZone(zone()).toLocalDate().toEpochDay()),
+                found1?.quote?.takeIf { it.isNotBlank() } ?: snippets[item.id]?.text,
+            )
+        }
+        val count = if (found.size >= LIMIT) "at least $LIMIT" else "${matched.size}"
+        val items = if (matched.size == 1) "item" else "items"
+        val summary = if (request.intent == Intent.SUMMARIZE) {
+            hits.take(SUMMARISED).map { SummaryPart(it.item, Summarizer.summarize(textOf(it.item), if (hits.size == 1) 6 else 2)) }
+        } else {
+            emptyList()
+        }
+        val headline = when {
+            request.intent == Intent.SUMMARIZE && summary.all { it.sentences.isEmpty() } ->
+                "I found $count $items but none has readable text to summarise."
+            request.intent == Intent.SUMMARIZE ->
+                "Summary of ${summary.size} of $count $items, in their own words."
+            request.intent == Intent.COUNT -> "$count saved $items match."
+            request.intent == Intent.RANDOM -> "Picked at random from $count."
+            dated && evidence.any { it.second.day != UNDATED } ->
+                "$count $items with a date. The earliest is ${show(evidence.minOf { it.second.day })}."
+            else -> "Found $count $items."
+        }
+        return Answer(request, headline, hits, matched.size, summary, note)
+    }
+
+    /** One chosen item, summarised from its own sentences. */
+    suspend fun summarize(itemId: Long): Answer {
+        val item = repository.items.get(itemId)?.takeIf { it.deletedAt == null }
+            ?: return Answer(Request(intent = Intent.SUMMARIZE), "That item is no longer in the library.")
+        val sentences = Summarizer.summarize(textOf(item), 6)
+        return Answer(
+            Request(intent = Intent.SUMMARIZE),
+            if (sentences.isEmpty()) "This item has no readable text to summarise." else "Summary in the item's own words.",
+            listOf(Hit(item, item.kind.name.lowercase().replaceFirstChar(Char::uppercase), null)),
+            1,
+            listOf(SummaryPart(item, sentences)),
+        )
+    }
+
+    /** Everything readable in an item. The title is left to the caller. */
+    suspend fun textOf(item: Item, identifiers: Boolean = true): String {
+        val page = repository.online.source(item.id)?.takeIf { it.hasContent }?.let {
+            listOf(if (identifiers) it.description else "", SourceText.recipe(it.recipe).joinToString("\n"), it.article)
+        }.orEmpty()
+        val parts = listOf(item.body.takeIf { it != item.sourceUrl }.orEmpty(), item.extractedText) + page +
+            repository.library.attachments(item.id).map { it.extractedText.orEmpty() } +
+            repository.knowledge.segments(item.id).map { it.text }
+        return parts.filter { it.isNotBlank() }.distinct().joinToString("\n")
+    }
+
+    private suspend fun retrieve(request: Request, collection: Long?): Pair<SearchQuery, List<Item>> {
+        val query = SearchQuery(
+            terms = request.terms, tags = request.tags, currency = request.currency,
+            minAmount = request.minAmount, maxAmount = request.maxAmount,
+            savedFromDay = request.saved?.from, savedToDay = request.saved?.to,
+        )
+        return Search(repository.db).run(query, LIMIT, collectionId = collection, extra = conditions(request))
+    }
+
+    /** Filters the search box has no syntax for. Only names of TuckCue's own enums are written into the SQL. */
+    private fun conditions(request: Request): List<Pair<String, List<Any>>> = buildList {
+        if (request.kinds.isNotEmpty()) add("items.kind IN (${request.kinds.joinToString { "'${it.name}'" }})" to emptyList())
+        val taskOnly = request.kinds == setOf(Kind.TASK)
+        request.due?.let { due ->
+            val from = due.from ?: (Long.MIN_VALUE + 1)
+            val to = due.to ?: Long.MAX_VALUE
+            fun millis(day: Long) = LocalDate.ofEpochDay(day).atStartOfDay(zone()).toInstant().toEpochMilli()
+            val any = mutableListOf("items.dueDay BETWEEN ? AND ?")
+            val args = mutableListOf<Any>(from, to)
+            // "Overdue" means the owner's own due dates, not every past date written anywhere.
+            if (due.from != null) {
+                any += "EXISTS(SELECT 1 FROM reminders WHERE reminders.itemId = items.id AND state = 'SCHEDULED' " +
+                    "AND COALESCE(snoozedUntil, nextAt) >= ? AND COALESCE(snoozedUntil, nextAt) < ?)"
+                args += millis(from)
+                args += millis(to + 1)
+                if (!taskOnly) {
+                    any += "EXISTS(SELECT 1 FROM facts WHERE facts.itemId = items.id AND type IN ('DATE', 'ACTION') " +
+                        "AND state != 'DISMISSED' AND value BETWEEN ? AND ?)"
+                    args += from
+                    args += to
+                }
+            }
+            add(any.joinToString(" OR ", "(", ")") to args)
+        }
+        if (request.deadline) {
+            add(
+                "(items.dueDay IS NOT NULL OR EXISTS(SELECT 1 FROM facts WHERE facts.itemId = items.id AND type IN ('DATE', 'ACTION') " +
+                    "AND state != 'DISMISSED') OR EXISTS(SELECT 1 FROM reminders WHERE reminders.itemId = items.id AND state = 'SCHEDULED'))" to
+                    emptyList(),
+            )
+        }
+        val dated = request.due != null || request.deadline
+        val progress = request.progress
+        when {
+            taskOnly && progress == Progress.DONE -> add("items.completedAt IS NOT NULL" to emptyList())
+            taskOnly || dated -> add("items.completedAt IS NULL" to emptyList())
+        }
+        val types = request.entryType?.let { setOf(it) } ?: request.media
+        if (progress != null && !taskOnly) {
+            val status = when (progress) {
+                Progress.NOT_DONE -> if (types.isEmpty()) "status IN ('WANT', 'ACTIVE')" else "(status IS NULL OR status != 'DONE')"
+                else -> "status = '${progress.name}'"
+            }
+            val of = if (types.isEmpty()) "" else " AND type IN (${types.joinToString { "'${it.name}'" }})"
+            add("items.id IN (SELECT itemId FROM entries WHERE $status$of)" to emptyList())
+        } else if (progress == null) {
+            // Marked with the type, or not marked at all and saying so itself.
+            request.entryType?.let { type ->
+                add(
+                    "(items.id IN (SELECT itemId FROM entries WHERE type = '${type.name}') OR (items.id NOT IN (SELECT itemId FROM entries) " +
+                        "AND items.id IN (SELECT rowid FROM search_doc WHERE search_doc MATCH ?)))" to
+                        listOf(SearchQuery.matchExpression(listOf(describing(type)))),
+                )
+            }
+        }
+    }
+
+    private fun describing(type: EntryType): List<String> = when (type) {
+        EntryType.RECIPE -> listOf("recipe", "recipes", "ingredients", "रेसिपी", "রেসিপি")
+        EntryType.MOVIE -> listOf("film", "films", "movie", "movies", "फिल्म", "সিনেমা")
+        EntryType.BOOK -> listOf("book", "books", "किताब", "বই")
+        EntryType.ARTICLE -> listOf("article", "articles")
+        else -> listOf(type.label.lowercase(), type.label.lowercase() + "s")
+    }.map { java.text.Normalizer.normalize(it, java.text.Normalizer.Form.NFKC) + Multilingual.EXACT }
+
+    private data class Dated(val day: Long, val why: String, val quote: String)
+
+    /** The date that makes [item] due in [range] (any date if null), with the words it came from. */
+    private suspend fun dated(item: Item, range: Days?): Dated? {
+        fun inside(day: Long) = range == null || (day >= (range.from ?: Long.MIN_VALUE + 1) && day <= (range.to ?: Long.MAX_VALUE))
+        item.dueDay?.takeIf(::inside)?.let { return Dated(it, "Due ${show(it)}", "") }
+        repository.reminders.forItem(item.id)
+            .filter { it.state == dev.tuckcue.app.storage.ReminderState.SCHEDULED }
+            .map { Instant.ofEpochMilli(it.snoozedUntil ?: it.nextAt).atZone(zone()).toLocalDate().toEpochDay() to it.text }
+            .filter { inside(it.first) }.minByOrNull { it.first }?.let { return Dated(it.first, "Reminder ${show(it.first)}", it.second) }
+        if (range != null && (range.from == null || item.kind == Kind.TASK)) return null
+        val facts = repository.items.facts(item.id).filter { it.state != FactState.DISMISSED }
+        val dates = facts.filter {
+            (it.type == FactType.DATE || it.type == FactType.ACTION) && it.value != dev.tuckcue.app.storage.NO_DAY && inside(it.value) &&
+                // A date on something already paid or cancelled is not a deadline.
+                !SETTLED.containsMatchIn(it.quote)
+        }
+        dates.minByOrNull { it.value }?.let { return Dated(it.value, "Dated ${show(it.value)}", it.quote) }
+        // "Has a deadline" also covers an action with no day.
+        val action = facts.find { range == null && it.type == FactType.ACTION && !SETTLED.containsMatchIn(it.quote) }
+        return action?.let { Dated(UNDATED, "Action with no clear date", it.quote) }
+    }
+
+    companion object {
+        const val LIMIT = 500
+        const val SHOWN = 20
+        const val SUMMARISED = 10
+        private const val UNDATED = Long.MAX_VALUE
+        private val SETTLED = Regex("(?i)already paid|paid in full|paid on|payment (received|successful|completed?)|cancelled")
+    }
+}

@@ -10,4 +10,11 @@
     <string name="action_later">Pick time</string>
     <string name="channel_briefing">Daily briefing</string>
     <string name="briefing_title">Today in TuckCue</string>
+    <string name="weekly_title">Your week in TuckCue</string>
+    <string name="action_not_again">Not again: %1$s</string>
+    <string name="shortcut_note">New note</string>
+    <string name="shortcut_task">New task</string>
+    <string name="shortcut_record">Record voice</string>
+    <string name="shortcut_ask">Ask</string>
+    <string name="widget_label">Quick capture</string>
 </resources>

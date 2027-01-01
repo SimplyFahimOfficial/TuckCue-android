@@ -152,7 +152,8 @@ class StorageTest {
 
         assertEquals(listOf("Dinner"), titles("potat"))
         assertEquals(listOf("Dinner"), titles("recpie potatoe"))
-        assertEquals(listOf("Hindi"), titles("किताब"))
+        // The synonym table also finds the Bengali word for book.
+        assertEquals(setOf("Hindi", "Bengali"), titles("किताब").toSet())
         assertEquals(listOf("Bengali"), titles("কিনতে"))
         assertEquals(emptyList<String>(), titles("zzzzzz"))
         assertEquals(listOf("Cheap"), titles("amount<1000"))

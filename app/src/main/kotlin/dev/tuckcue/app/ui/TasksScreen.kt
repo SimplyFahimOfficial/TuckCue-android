@@ -21,6 +21,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -153,6 +156,8 @@ fun TasksScreen(viewModel: MainViewModel) {
         due = null
     }
 
+    val focusNewTask by viewModel.focusNewTask.collectAsStateWithLifecycle()
+    val field = remember { FocusRequester() }
     val tab by viewModel.tasksTab.collectAsStateWithLifecycle()
     val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
     val alerts by viewModel.alerts.collectAsStateWithLifecycle()
@@ -179,8 +184,15 @@ fun TasksScreen(viewModel: MainViewModel) {
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { add() }),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().focusRequester(field),
             )
+            // Inside the item, so the field exists by the time it is asked to take focus.
+            LaunchedEffect(focusNewTask) {
+                if (focusNewTask) {
+                    field.requestFocus()
+                    viewModel.focusNewTask.value = false
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
                 AssistChip(
                     onClick = { pickDate(context, due ?: today) { due = it } },
