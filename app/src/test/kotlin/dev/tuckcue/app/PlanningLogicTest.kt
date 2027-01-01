@@ -215,7 +215,7 @@ class PlanningLogicTest {
     fun aSecondQuantityIsKeptAsWrittenAndNeverScaled() {
         for (line in listOf(
             "1 kg 500 g potatoes", "1 lb 4 oz flour", "1 cup flour plus 2 tbsp", "1 cup (240 ml) plus 2 tbsp milk",
-            "2 cups milk and 100ml cream",
+            "2 cups milk and 100ml cream", "2 eggs and 100 g flour", "1 can tomatoes plus 200 g cheese",
         )) {
             assertEquals(Ingredient(null, "", line), Ingredients.parse(line))
             assertEquals(listOf("$line (not scaled)"), Ingredients.combine(listOf(RecipeLines(listOf(line), 2.0))))

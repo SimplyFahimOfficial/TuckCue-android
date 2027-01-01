@@ -67,6 +67,8 @@ object Ingredients {
         "(?i)(?:\\d|$F) ?(?:${UNITS.filterValues(::weighed).keys.joinToString("|")})(?![\\p{L}\\d])",
     )
     private val BRACKETED = Regex("\\([^)]*\\)")
+    private val PACKAGES = setOf("can", "tin", "packet", "bunch")
+    private val JOINED = Regex("(?i)\\b(?:and|plus|with)\\b|[+&]")
 
     /** Null for a blank line or a sub-heading such as "For the sauce:". */
     fun parse(line: String): Ingredient? {
@@ -81,8 +83,9 @@ object Ingredients {
         var unit = word?.let { UNITS[it.groupValues[1].lowercase()] }.orEmpty()
         // "2nd", "2%" or "1/2-inch" are not amounts of anything.
         if (unit.isEmpty() && rest.isNotEmpty() && rest[0] != ' ' && rest[0] != '(') return asWritten
-        // "2 cans 400 g" counts cans, so a weight there is only their size.
-        if (weighed(unit) && SECOND.containsMatchIn(rest.replace(BRACKETED, " "))) return asWritten
+        // "2 cans 400 g" counts cans, so a weight there is only their size, unless it is joined on as something else.
+        val later = rest.replace(BRACKETED, " ")
+        if (SECOND.containsMatchIn(later) && (unit !in PACKAGES || JOINED.containsMatchIn(later))) return asWritten
         if (unit.isNotEmpty()) {
             var after = rest.substring(word!!.range.last + 1).trim()
             if (MORE.containsMatchIn(after) || after.startsWith("/")) return asWritten
