@@ -90,6 +90,10 @@ class AiLogicTest {
         val text = "See Mr.Smith/Mrs.Smith and install node.js/express."
         assertEquals(text, Redactor.redact(text, dropLinks = true).text)
         assertEquals("[link] and [link]", Redactor.redact("youtu.be/abc and forms.gle/xyz", dropLinks = true).text)
+        // Removing too much is the safe mistake, so any ending counts as a host.
+        for (link in listOf("mybank.de/reset?token=x", "amzn.to/x", "Docs.Example.COM/share?key=x", "files.example.cloud/s/x")) {
+            assertEquals(link, "[link]", Redactor.redact(link, dropLinks = true).text)
+        }
     }
 
     @Test

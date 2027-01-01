@@ -229,9 +229,12 @@ object Interpreter {
                 at += phrase.split(' ').size
                 at = words.skip(at, EXCLUSION_FILLERS)
                 while (true) {
-                    // "green chilli" or "baking powder" is one thing, and none of its words may be required.
+                    // "green chilli" or "baking powder" is one thing, and none of its words may be required. Only a
+                    // known first half takes the next word, or "without egg yesterday" would stop leaving out egg.
                     val parts = mutableListOf(words.claim(at) ?: break)
-                    while (parts.size < 3 && words.tokens.getOrNull(at + 1)?.folded !in HEAD_NOUNS) parts += words.claim(at + 1)?.also { at++ } ?: break
+                    while (parts.size < 3 && fold(parts.last()) in MODIFIERS && words.tokens.getOrNull(at + 1)?.folded !in NEVER_JOINED) {
+                        parts += words.claim(at + 1)?.also { at++ } ?: break
+                    }
                     without += parts.joinToString(" ")
                     if (words.tokens.getOrNull(at + 1)?.folded !in setOf("or", "and", "nor")) break
                     at = words.skip(at + 2, EXCLUSION_FILLERS)
@@ -396,8 +399,8 @@ object Interpreter {
         // "in 3 days" is that day; "within 3 days" is any day until then, or back from today for something saved.
         // Only where a date is being asked about: "learn Spanish in 30 days" is a title.
         val savedOnly = anySaved && !anyDue
-        val scheduled = anyDue || toDo || words.has(
-            "task", "tasks", "bill", "bills", "payment", "payments", "reminder", "reminders", "event", "events", "appointment", "appointments",
+        val scheduled = anyDue || toDo || isTask() || words.has(
+            "coming up", "bill", "bills", "payment", "payments", "reminder", "reminders", "event", "events", "appointment", "appointments",
         )
         Regex("(?i)\\b(in|within) (\\d{1,3}|a|an|one) (day|week|month)s?\\b").find(text)?.let { match ->
             val (way, number, unit) = match.destructured
@@ -520,8 +523,17 @@ object Interpreter {
 
     private val EXCLUSION_FILLERS = setOf("a", "an", "any", "the", "added", "extra", "using")
 
-    /** Words that name what is being looked for, so they are not part of what is left out. */
-    private val HEAD_NOUNS = setOf("recipe", "recipes", "dish", "dishes", "note", "notes", "link", "links", "film", "films", "movie", "movies", "book", "books")
+    /** First halves of two-word ingredients and the like. */
+    private val MODIFIERS = (
+        "green red black white yellow olive baking soy soya fish oyster garam bay heavy sour spring sweet brown caster icing " +
+            "whole ground dried fresh vegetable sunflower sesame coconut peanut condensed evaporated हरी लाल काली কাঁচা শুকনো"
+        ).split(' ').map(::fold).toSet()
+
+    /** What is being looked for, or when: never part of what is left out. */
+    private val NEVER_JOINED = (
+        "recipe recipes dish dishes note notes link links film films movie movies book books " +
+            "today yesterday tomorrow tonight last this next week weekend month year"
+        ).split(' ').toSet()
 
     private val STOPWORDS = (
         "a an the i im me my mine you your we our it its this that these those them they their of in on at to for from with without by " +

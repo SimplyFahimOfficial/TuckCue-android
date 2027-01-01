@@ -225,6 +225,20 @@ class AssistantInterpreterTest {
     }
 
     @Test
+    fun anExclusionNeverSwallowsTheWordsAfterIt() {
+        for ((question, word) in listOf(
+            "recipes without eggs yesterday" to "eggs", "recipes without egg vegetarian" to "egg",
+            "recipes without onion last week" to "onion", "बिना प्याज रेसिपी" to "प्याज",
+        )) {
+            assertEquals(question, listOf(LocalAnalyzer.normalize(word)), ask(question).without)
+        }
+        assertEquals(EntryType.RECIPE, ask("बिना प्याज रेसिपी").entryType)
+        for (question in listOf("todos in 3 days", "anything coming up in 3 days")) {
+            assertEquals(question, day(3, 13), ask(question).due?.from)
+        }
+    }
+
+    @Test
     fun aDurationInATitleIsNotADate() {
         for (question in listOf("learn Spanish in 30 days", "Rome in a day", "article about sleeping in one day")) {
             assertEquals(question, null, ask(question).due)
