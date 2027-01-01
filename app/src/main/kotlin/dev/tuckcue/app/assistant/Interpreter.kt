@@ -35,12 +35,14 @@ data class Days(val from: Long?, val to: Long?, val words: String) {
 
 /** One filter the owner can see and take away. [index] tells apart several words or tags. */
 data class Chip(val type: Type, val label: String, val index: Int = 0) {
-    enum class Type { TERM, KIND, ENTRY, PROGRESS, SAVED, DUE, DEADLINE, MIN, MAX, TAG, COLLECTION }
+    enum class Type { TERM, WITHOUT, KIND, ENTRY, PROGRESS, SAVED, DUE, COMPLETED, DEADLINE, MIN, MAX, TAG, COLLECTION, NEWEST }
 }
 
 /** What a question was understood to ask for. */
 data class Request(
     val terms: List<String> = emptyList(),
+    /** Items saying any of these are left out. */
+    val without: List<String> = emptyList(),
     val kinds: Set<Kind> = emptySet(),
     val entryType: EntryType? = null,
     val progress: Progress? = null,
@@ -48,6 +50,8 @@ data class Request(
     val media: Set<EntryType> = emptySet(),
     val saved: Days? = null,
     val due: Days? = null,
+    /** When a finished task was finished. */
+    val completed: Days? = null,
     val deadline: Boolean = false,
     val minAmount: Long? = null,
     val maxAmount: Long? = null,
@@ -59,36 +63,44 @@ data class Request(
     val intent: Intent = Intent.FIND,
     /** Narrows the previous question. */
     val followUp: Boolean = false,
+    /** "latest": newest first instead of best match first. */
+    val newest: Boolean = false,
 ) {
     val hasFilters get() = chips().isNotEmpty()
 
     fun chips(): List<Chip> = buildList {
         terms.forEachIndexed { i, term -> add(Chip(Chip.Type.TERM, "words: $term", i)) }
+        without.forEachIndexed { i, word -> add(Chip(Chip.Type.WITHOUT, "without: $word", i)) }
         if (kinds.isNotEmpty()) add(Chip(Chip.Type.KIND, "type: " + kinds.joinToString(" or ") { it.name.lowercase() }))
         entryType?.let { add(Chip(Chip.Type.ENTRY, it.label.lowercase())) }
         progress?.let { add(Chip(Chip.Type.PROGRESS, it.label)) }
         saved?.let { add(Chip(Chip.Type.SAVED, "saved " + it.describe())) }
         due?.let { add(Chip(Chip.Type.DUE, "due " + it.describe())) }
+        completed?.let { add(Chip(Chip.Type.COMPLETED, "finished " + it.describe())) }
         if (deadline) add(Chip(Chip.Type.DEADLINE, "has a date or deadline"))
         minAmount?.let { add(Chip(Chip.Type.MIN, "at least ${major(it)} $currency")) }
         maxAmount?.let { add(Chip(Chip.Type.MAX, "at most ${major(it)} $currency")) }
         tags.forEachIndexed { i, tag -> add(Chip(Chip.Type.TAG, "#$tag", i)) }
         if (thisCollection) add(Chip(Chip.Type.COLLECTION, "in the chosen collection"))
         collectionName?.let { add(Chip(Chip.Type.COLLECTION, "in collection $it")) }
+        if (newest) add(Chip(Chip.Type.NEWEST, "newest first"))
     }
 
     fun without(chip: Chip): Request = when (chip.type) {
         Chip.Type.TERM -> copy(terms = terms.filterIndexed { i, _ -> i != chip.index })
+        Chip.Type.WITHOUT -> copy(without = without.filterIndexed { i, _ -> i != chip.index })
         Chip.Type.KIND -> copy(kinds = emptySet())
         Chip.Type.ENTRY -> copy(entryType = null)
         Chip.Type.PROGRESS -> copy(progress = null, media = emptySet())
         Chip.Type.SAVED -> copy(saved = null)
         Chip.Type.DUE -> copy(due = null)
+        Chip.Type.COMPLETED -> copy(completed = null)
         Chip.Type.DEADLINE -> copy(deadline = false)
         Chip.Type.MIN -> copy(minAmount = null)
         Chip.Type.MAX -> copy(maxAmount = null)
         Chip.Type.TAG -> copy(tags = tags.filterIndexed { i, _ -> i != chip.index })
         Chip.Type.COLLECTION -> copy(thisCollection = false, collectionName = null)
+        Chip.Type.NEWEST -> copy(newest = false)
     }
 
     private fun major(minor: Long) = if (minor == 0L) "0" else BigDecimal.valueOf(minor, 2).stripTrailingZeros().toPlainString()
@@ -96,12 +108,15 @@ data class Request(
     /** This follow-up applied on top of [previous]: what it names replaces, the rest stays. */
     fun narrowing(previous: Request) = copy(
         terms = (previous.terms + terms).distinct(),
+        without = (previous.without + without).distinct(),
         kinds = kinds.ifEmpty { previous.kinds },
         entryType = entryType ?: previous.entryType,
         progress = progress ?: previous.progress,
         media = media.ifEmpty { previous.media },
         saved = saved ?: previous.saved,
         due = due ?: previous.due,
+        completed = completed ?: previous.completed,
+        newest = newest || previous.newest,
         deadline = deadline || previous.deadline,
         minAmount = minAmount ?: previous.minAmount,
         maxAmount = maxAmount ?: previous.maxAmount,
@@ -140,6 +155,10 @@ object Interpreter {
             return -1
         }
 
+        /** Takes the word at [index] out of the question, unless there is none worth taking. */
+        fun claim(index: Int): String? =
+            tokens.getOrNull(index)?.takeIf { !it.used && it.folded !in STOPWORDS }?.also { it.used = true }?.typed
+
         fun has(vararg phrases: String) = phrases.any { phrase ->
             val parts = phrase.split(' ').map(::fold)
             (0..tokens.size - parts.size).any { start -> parts.indices.all { same(tokens[start + it].folded, parts[it]) } }
@@ -155,18 +174,23 @@ object Interpreter {
     private val SPLIT = Regex("[^\\p{L}\\p{M}\\p{N}#_-]+|(?<!\\p{L}|\\p{N})-|-(?!\\p{L}|\\p{N})")
 
     /** Case and plural endings that may follow an Indic word. */
-    private val ENDINGS = setOf("ে", "ের", "র", "টা", "টি", "গুলো", "গুলি", "গুলোর", "তে", "কে", "য়", "ें", "ों", "े", "ो", "एं", "याँ", "यों")
+    private val ENDINGS = setOf("ে", "ের", "র", "টা", "টি", "গুলো", "গুলি", "গুলোর", "তে", "কে", "য়", "ें", "ों", "े", "ो", "एं", "याँ", "यों", "ं")
         .map { LocalAnalyzer.normalize(it).replace("\u093C", "") }.toSet()
 
     fun interpret(question: String, today: LocalDate, previous: Request? = null): Request {
         // "today's" is "today"; "haven't" is "havent".
         var text = LocalAnalyzer.normalize(question).replace(Regex("(?i)['’]s\\b"), "").replace("'", "").replace("’", "")
         var request = Request()
+        // "needs to be done" is an open task; "haven't yet finished" and "never watched" are plain negatives.
+        val toDo = TO_BE_DONE.containsMatchIn(text)
+        text = text.replace(TO_BE_DONE, "not done").replace(NEGATION, "not ")
 
         // Amounts first: their digits must not become search words.
         fun amount(pattern: Regex, max: Boolean) {
             val match = pattern.find(text) ?: return
-            val minor = match.groups["n"]!!.value.toBigDecimalOrNull()?.movePointRight(2)?.toLong() ?: return
+            val number = match.groups["n"]!!.value.toBigDecimalOrNull() ?: return
+            val times = LocalAnalyzer.multiplier(match.groups["s"]?.value, number)
+            val minor = number.multiply(BigDecimal.valueOf(times)).movePointRight(2).toLong()
             val unit = match.value.lowercase()
             val currency = when {
                 "$" in unit || "usd" in unit || "dollar" in unit -> "USD"
@@ -184,6 +208,26 @@ object Interpreter {
 
         val words = Words(text)
         fun take(vararg phrases: String) = words.take(*phrases) >= 0
+
+        // ---- Left out: "without X", "with no X", "बिना X", and "X के बिना" or "X ছাড়া". Never searched for.
+        val without = mutableListOf<String>()
+        while (true) {
+            val at = words.take("ছাড়া", "ছাড়াই", "के बिना", "के बगैर")
+            if (at < 0) break
+            words.claim(at - 1)?.let(without::add)
+        }
+        for (phrase in listOf("without", "with no", "बिना", "बगैर")) {
+            while (true) {
+                var at = words.take(phrase).takeIf { it >= 0 } ?: break
+                at += phrase.split(' ').size
+                while (words.tokens.getOrNull(at)?.folded in setOf("a", "an", "any", "the")) at++
+                while (true) {
+                    without += words.claim(at) ?: break
+                    if (words.tokens.getOrNull(at + 1)?.folded !in setOf("or", "and", "nor")) break
+                    at += 2
+                }
+            }
+        }
 
         val follow = previous != null && words.has(
             "those", "these", "them", "of these", "only", "just the", "उनमें", "इनमें", "उनमे", "इनमे", "सिर्फ", "केवल", "শুধু", "ওগুলোর", "এগুলোর",
@@ -221,13 +265,13 @@ object Interpreter {
         }
         progress(
             Progress.NOT_DONE, watch, "have not watched", "havent watched", "not yet watched", "not watched", "didnt watch", "unwatched",
-            "not seen", "havent seen", "नहीं देखी", "नहीं देखा", "नहीं देखे", "दেখিনি", "দেখিনি", "দেখা হয়নি", "না দেখা",
+            "not seen", "havent seen", "not finished watching", "नहीं देखी", "नहीं देखा", "नहीं देखे", "दেখিনি", "দেখিনি", "দেখা হয়নি", "না দেখা",
         )
         progress(
-            Progress.NOT_DONE, read, "have not read", "havent read", "not yet read", "not read", "unread", "नहीं पढ़ी", "नहीं पढ़ा",
+            Progress.NOT_DONE, read, "have not read", "havent read", "not yet read", "not read", "unread", "not finished reading", "नहीं पढ़ी", "नहीं पढ़ा",
             "পড়িনি", "পড়া হয়নি", "না পড়া",
         )
-        progress(Progress.NOT_DONE, emptySet(), "not finished", "not completed", "not done", "पूरा नहीं", "শেষ হয়নি")
+        progress(Progress.NOT_DONE, emptySet(), "not finished", "not completed", "not done", "didnt finish", "didnt complete", "पूरा नहीं", "শেষ হয়নি")
         progress(Progress.WANT, watch, "want to watch", "to watch", "watchlist", "watch list", "देखनी है", "দেখতে চাই")
         progress(Progress.WANT, read, "want to read", "to read", "reading list", "पढ़नी है", "পড়তে চাই")
         progress(Progress.ACTIVE, read, "unfinished reading", "continue reading")
@@ -252,6 +296,7 @@ object Interpreter {
         val first = today.withDayOfMonth(1)
         var due: Days? = null
         var saved: Days? = null
+        var completed: Days? = null
 
         fun isTask() = words.has("task", "tasks", "todo", "todos", "काम", "कार्य", "কাজ", "টাস্ক")
 
@@ -262,9 +307,15 @@ object Interpreter {
                 near(dueWords) -> true
                 near(savedWords) -> false
                 days.from != null && days.from > now -> true
-                else -> (isTask() || anyDue) && !anySaved
+                else -> (isTask() || anyDue || toDo) && !anySaved
             }
-            if (forDue) due = days else saved = days
+            val finished = request.progress == Progress.DONE && isTask() && !near(dueWords) && !near(savedWords) &&
+                (days.from == null || days.from <= now)
+            when {
+                finished -> completed = days
+                forDue -> due = days
+                else -> saved = days
+            }
         }
 
         fun date(days: Days, vararg phrases: String) {
@@ -285,6 +336,10 @@ object Interpreter {
             span(monday.minusWeeks(1), monday.minusDays(1), "last week"),
             "last week", "previous week", "पिछले हफ्ते", "पिछले सप्ताह", "पिछले हफ़्ते", "গত সপ্তাহ", "গত সপ্তাহে", "pichle hafte", "pichhle hafte",
         )
+        val saturday = monday.plusDays(5)
+        date(span(saturday, saturday.plusDays(1), "this weekend"), "this weekend")
+        date(span(saturday.plusWeeks(1), saturday.plusWeeks(1).plusDays(1), "next weekend"), "next weekend")
+        date(span(saturday.minusWeeks(1), saturday.minusWeeks(1).plusDays(1), "last weekend"), "last weekend")
         date(span(monday, monday.plusDays(6), "this week"), "this week", "इस हफ्ते", "इस सप्ताह", "इस हफ़्ते", "এই সপ্তাহ", "এই সপ্তাহে")
         date(span(monday.plusWeeks(1), monday.plusDays(13), "next week"), "next week", "अगले हफ्ते", "अगले सप्ताह", "পরের সপ্তাহ", "আগামী সপ্তাহ")
         date(
@@ -297,19 +352,43 @@ object Interpreter {
         date(span(today.withDayOfYear(1), today.withDayOfYear(1).plusYears(1).minusDays(1), "this year"), "this year", "इस साल", "এই বছর")
         date(span(today.minusDays(14), today, "recently"), "recently", "हाल ही", "হালে", "সম্প্রতি")
 
+        fun count(word: String) = word.toLongOrNull() ?: 1
+        fun move(from: LocalDate, by: Long, unit: String) = when (unit.lowercase()) {
+            "day" -> from.plusDays(by)
+            "week" -> from.plusWeeks(by)
+            "month" -> from.plusMonths(by)
+            else -> from.plusYears(by)
+        }
         // "last 10 days", "next 3 weeks"
         Regex("(?i)\\b(last|past|next|coming)\\s+(\\d{1,3})\\s+(day|week|month)s?\\b").find(text)?.let { match ->
             val (way, count, unit) = match.destructured
             val n = count.toLong()
-            fun move(from: LocalDate, by: Long) = when (unit.lowercase()) {
-                "day" -> from.plusDays(by)
-                "week" -> from.plusWeeks(by)
-                else -> from.plusMonths(by)
-            }
             val ahead = way.lowercase() == "next" || way.lowercase() == "coming"
-            val days = if (ahead) span(today, move(today, n), match.value) else span(move(today, -n), today, match.value)
+            val days = if (ahead) span(today, move(today, n, unit), match.value) else span(move(today, -n, unit), today, match.value)
             val start = words.take(match.value)
             if (start >= 0) place(start, days)
+        }
+        // "2 days ago" is that day, "a week ago" that calendar week; "more than" reaches back from there.
+        Regex("(?i)\\b(?:(more than|over|older than) )?(\\d{1,3}|a|an|one) (day|week|month|year)s? ago\\b").find(text)?.let { match ->
+            val (more, number, unit) = match.destructured
+            val then = move(today, -count(number), unit)
+            val days = when {
+                more.isNotEmpty() -> Days(null, then.toEpochDay(), match.value)
+                unit.lowercase() == "week" -> then.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+                    .let { span(it, it.plusDays(6), match.value) }
+                unit.lowercase() == "month" -> span(then.withDayOfMonth(1), then.with(TemporalAdjusters.lastDayOfMonth()), match.value)
+                unit.lowercase() == "year" -> span(then.withDayOfYear(1), then.with(TemporalAdjusters.lastDayOfYear()), match.value)
+                else -> span(then, then, match.value)
+            }
+            val start = words.take(match.value)
+            if (start >= 0) place(start, days)
+        }
+        // "in 3 days" is that day; "within 3 days" is any day until then.
+        Regex("(?i)\\b(in|within) (\\d{1,3}|a|an|one) (day|week|month)s?\\b").find(text)?.let { match ->
+            val (way, number, unit) = match.destructured
+            val then = move(today, count(number), unit)
+            val start = words.take(match.value)
+            if (start >= 0) place(start, span(if (way.lowercase() == "in") then else today, then, match.value))
         }
         // "in March", "in March 2026": the latest one begun, or the next one for something due.
         Regex("(?i)\\b(?:in|during|from) (january|february|march|april|may|june|july|august|september|october|november|december)(?: (\\d{4}))?\\b")
@@ -336,7 +415,7 @@ object Interpreter {
         if (take("overdue", "past due", "बकाया", "মেয়াদোত্তীর্ণ")) {
             due = Days(null, now - 1, "before today")
         }
-        request = request.copy(saved = saved, due = due)
+        request = request.copy(saved = saved, due = due, completed = completed)
         val mentionsDeadline = take("deadline", "deadlines", "अंतिम तिथि", "শেষ তারিখ", "समय सीमा", "সময়সীমা")
         val mentionsDue = take("due", "देय", "বাকি", "pay by")
         // "deadlines" alone asks for anything dated; with a range the range already says so.
@@ -376,6 +455,7 @@ object Interpreter {
         type(EntryType.EVENT, "event", "events")
         type(EntryType.STUDY, "study material", "study materials")
 
+        val newest = take("latest", "newest", "most recent")
         val tags = words.tokens.filter { !it.used && it.typed.startsWith("#") && it.typed.length > 1 }
             .onEach { it.used = true }.flatMap { Tags.list(Tags.store(listOf(it.typed))) }
 
@@ -383,8 +463,10 @@ object Interpreter {
         val terms = words.tokens.filter { !it.used }
             .flatMap { it.typed.split('-', '_', '#') }.filter { it.isNotEmpty() && fold(it) !in STOPWORDS }.distinct()
 
+        if (toDo && kinds.isEmpty() && entry == null) kinds += Kind.TASK
+
         request = request.copy(
-            terms = terms, kinds = kinds, entryType = entry, tags = tags, followUp = follow,
+            terms = terms, without = without.distinct(), newest = newest, kinds = kinds, entryType = entry, tags = tags, followUp = follow,
             // A named type makes "unwatched" unambiguous.
             media = if (entry != null) emptySet() else request.media,
         )
@@ -393,7 +475,22 @@ object Interpreter {
         return if (request.intent == Intent.FIND && previous.intent == Intent.SUMMARIZE) narrowed.copy(intent = Intent.SUMMARIZE) else narrowed
     }
 
-    private const val MONEY = "(?:₹|rs\\.?\\s?|inr\\s?|\\$|usd\\s?|€|£)?\\s?(?<n>\\d+(?:\\.\\d{1,2})?)(?:\\s?(?:rupees|rs|inr|usd|dollars|eur|pounds|रुपये|रुपए|টাকা))?"
+    /** A number followed by one of these counts something other than money. */
+    private const val MEASURES = "min(?:ute)?s?|h(?:ou)?rs?|sec(?:ond)?s?|days?|weeks?|months?|years?|g|gms?|grams?|kg|ml|" +
+        "litres?|liters?|cal(?:orie)?s?|kcal|pages?|km|people|persons?|servings?"
+
+    private val MONEY = "(?:₹|rs\\.?\\s?|inr\\s?|\\$|usd\\s?|€|£)?\\s?(?<n>\\d+(?:\\.\\d{1,2})?)" +
+        "(?!\\d|\\.\\d|\\s?%|\\s?(?:$MEASURES)(?![\\p{L}\\p{M}]))" +
+        "(?:(?<s>\\s?(?:${LocalAnalyzer.SCALE_WORDS})|l)(?![\\p{L}\\p{M}]))?" +
+        "(?:\\s?(?:rupees|rs|inr|usd|dollars|eur|pounds|रुपये|रुपए|টাকা))?"
+
+    private val TO_BE_DONE = Regex(
+        "(?i)\\b(?:(?:that |which )?(?:still )?(?:needs?|remains?|is|are|has|have|left)(?: yet)? |still |yet )?" +
+            "to be (?:done|finished|completed)\\b",
+    )
+    private val NEGATION = Regex(
+        "(?i)\\b(?:never|not|havent|hasnt|hadnt|have not|has not|had not)(?: yet| been)* (?=(?:watched|seen|read|finished|completed|done)\\b)",
+    )
 
     private val MONTHS = listOf(
         "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
@@ -406,7 +503,7 @@ object Interpreter {
             "fetch pull bring all any some every each please kindly about regarding related containing contain contains mentioning mentions " +
             "mention said say says save saved saving added add captured kept keep stored store there here just only also still yet ever " +
             "now then than so if as into over under items item things thing stuff something anything everything one ones library " +
-            "recent latest newest " +
+            "recent latest newest under below ive " +
             "मेरे मेरा मेरी मैं मैंने मुझे मुझको को का की के में से पर और या है हैं था थी थे हो हुआ हुए हुई किया किए की गई गया जो कि वह वे यह ये इस उस " +
             "इन उन एक कुछ कोई सब सभी कौन क्या कब कहाँ कहां कैसे दिखाओ दिखाएं दिखाइए खोजो खोजें खोज ढूंढो निकालो बताओ बारे वाली वाला वाले " +
             "सेव सहेजा सहेजे सहेजी रखा रखे साथ लिए तक भी ही सिर्फ केवल उनमें इनमें उनमे इनमे करो कर दो हमने " +

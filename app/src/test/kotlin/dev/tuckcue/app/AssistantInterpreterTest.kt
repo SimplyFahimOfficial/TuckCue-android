@@ -1,5 +1,6 @@
 package dev.tuckcue.app
 
+import dev.tuckcue.app.extract.LocalAnalyzer
 import dev.tuckcue.app.assistant.Chip
 import dev.tuckcue.app.assistant.Intent
 import dev.tuckcue.app.assistant.Interpreter
@@ -188,6 +189,96 @@ class AssistantInterpreterTest {
         ask("গত মাসে সেভ করা স্ক্রিনশট").let {
             assertEquals(setOf(Kind.IMAGE), it.kinds)
             assertEquals(day(2, 1), it.saved!!.from)
+        }
+    }
+
+    private fun Request.labels() = chips().map { it.label }
+
+    @Test
+    fun anExcludedWordIsLeftOutNeverSearchedFor() {
+        for ((question, word) in listOf(
+            "recipes without onion" to "onion", "recipes with no egg" to "egg", "recipes without any onion" to "onion",
+            "बिना प्याज की रेसिपी" to "प्याज", "प्याज के बिना रेसिपी" to "प्याज", "পেঁয়াজ ছাড়া রেসিপি" to "পেঁয়াজ",
+        )) {
+            val request = ask(question)
+            assertEquals(question, emptyList<String>(), request.terms)
+            assertEquals(question, EntryType.RECIPE, request.entryType)
+            assertTrue(question + request.labels(), "without: " + LocalAnalyzer.normalize(word) in request.labels())
+        }
+        ask("recipes with potato without onion or garlic").let {
+            assertEquals(listOf("potato"), it.terms)
+            assertTrue(it.labels().containsAll(listOf("without: onion", "without: garlic")))
+        }
+    }
+
+    @Test
+    fun thingsStillToDoAreNotFinishedOnes() {
+        for (question in listOf(
+            "tasks not yet finished", "tasks to be done", "tasks that still need to be done", "tasks I haven't finished",
+            "tasks I have not yet completed", "films I never watched", "books I've never read", "films I haven't yet seen",
+            "फिल्में जो मैंने नहीं देखीं", "किताबें जो मैंने नहीं पढ़ीं",
+        )) {
+            val request = ask(question)
+            assertEquals(question, Progress.NOT_DONE, request.progress)
+            assertEquals(question, emptyList<String>(), request.terms)
+        }
+        ask("what needs to be done today").let {
+            assertEquals(Progress.NOT_DONE, it.progress)
+            assertEquals(setOf(Kind.TASK), it.kinds)
+            assertEquals(day(3, 10), it.due?.from)
+            assertNull(it.saved)
+            assertEquals(emptyList<String>(), it.terms)
+        }
+    }
+
+    @Test
+    fun timesAreNotMoneyAndMultipliersCount() {
+        for (question in listOf("recipes under 30 minutes", "saved more than 2 weeks ago", "recipes over 45 mins", "bags under 2 kg")) {
+            ask(question).let { assertEquals(question, null to null, it.minAmount to it.maxAmount) }
+        }
+        assertEquals(20_000_000L, ask("invoices over 2 lakh").minAmount)
+        assertEquals(100_000L, ask("things under 1k").maxAmount)
+        assertEquals(150_000_00L, ask("things under ₹1.5 lakh").maxAmount)
+        assertEquals(500_000L, ask("5 हज़ार से कम").maxAmount)
+        assertEquals(50_000L, ask("things under 500.").maxAmount)
+        assertEquals(emptyList<String>(), ask("invoices over 2 lakh").terms - "invoices")
+        ask("notes saved more than 2 weeks ago").let {
+            assertNull(it.saved?.from)
+            assertEquals(LocalDate.of(2027, 2, 24).toEpochDay(), it.saved?.to)
+            assertEquals(emptyList<String>(), it.terms)
+        }
+    }
+
+    @Test
+    fun completedTasksAreDatedByWhenTheyWereFinished() {
+        for (question in listOf("tasks I completed last week", "finished tasks last week")) {
+            val request = ask(question)
+            assertEquals(question, Progress.DONE, request.progress)
+            assertNull(question, request.due)
+            assertNull(question, request.saved)
+            assertTrue(question + request.labels(), "finished last week (1 Mar 2027 to 7 Mar 2027)" in request.labels())
+        }
+        ask("completed tasks due last week").let { assertEquals(day(3, 1), it.due!!.from) }
+    }
+
+    @Test
+    fun relativeDaysAndLatestAreUnderstood() {
+        fun due(question: String) = ask(question).let {
+            assertEquals(question, emptyList<String>(), it.terms)
+            it.due!!.from to it.due!!.to
+        }
+        fun saved(question: String) = ask(question).let {
+            assertEquals(question, emptyList<String>(), it.terms)
+            it.saved!!.from to it.saved!!.to
+        }
+        assertEquals(day(3, 13) to day(3, 13), due("tasks due in 3 days"))
+        assertEquals(day(3, 10) to day(3, 13), due("tasks due within 3 days"))
+        assertEquals(day(3, 13) to day(3, 14), due("events this weekend"))
+        assertEquals(day(3, 8) to day(3, 8), saved("notes saved 2 days ago"))
+        assertEquals(day(3, 1) to day(3, 7), saved("notes saved a week ago"))
+        ask("latest recipes").let {
+            assertEquals(emptyList<String>(), it.terms)
+            assertTrue("newest first" in it.labels())
         }
     }
 }

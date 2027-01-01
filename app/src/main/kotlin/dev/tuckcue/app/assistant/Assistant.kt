@@ -1,14 +1,20 @@
 package dev.tuckcue.app.assistant
 
+import dev.tuckcue.app.planning.EntryTypes
 import dev.tuckcue.app.search.Multilingual
 import dev.tuckcue.app.search.Search
 import dev.tuckcue.app.search.SearchQuery
+import dev.tuckcue.app.storage.AnalysisStatus
+import dev.tuckcue.app.storage.ENTRY_DAY
+import dev.tuckcue.app.storage.EntryFields
 import dev.tuckcue.app.storage.EntryType
 import dev.tuckcue.app.storage.FactState
 import dev.tuckcue.app.storage.FactType
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
+import dev.tuckcue.app.storage.LinkState
 import dev.tuckcue.app.storage.Repository
+import dev.tuckcue.app.storage.SegmentKind
 import dev.tuckcue.app.storage.SourceText
 import java.time.Instant
 import java.time.LocalDate
@@ -71,8 +77,9 @@ class Assistant(
         val dated = request.due != null || request.deadline
         val evidence = if (dated) found.mapNotNull { item -> dated(item, request.due)?.let { item to it } } else emptyList()
         val matched = if (dated) evidence.sortedBy { it.second.day }.map { it.first } else found
-        val note = listOfNotNull(
+        var note = listOfNotNull(
             widened,
+            "Anything that mentions an excluded word is left out.".takeIf { request.without.isNotEmpty() },
             "Completed tasks are left out.".takeIf { request.kinds == setOf(Kind.TASK) && request.progress == null },
             "Only items marked with a type and a status are counted.".takeIf { request.progress != null && Kind.TASK !in request.kinds },
         ).joinToString(" ").ifEmpty { null }
@@ -90,10 +97,11 @@ class Assistant(
         val whys = evidence.associate { it.first.id to it.second }
         val hits = shown.map { item ->
             val found1 = whys[item.id]
+            val finished = item.completedAt.takeIf { request.completed != null }
             Hit(
                 item,
-                found1?.why ?: "${item.kind.name.lowercase().replaceFirstChar(Char::uppercase)} · saved " +
-                    show(Instant.ofEpochMilli(item.createdAt).atZone(zone()).toLocalDate().toEpochDay()),
+                found1?.why ?: finished?.let { "Finished " + show(day(it)) }
+                    ?: "${item.kind.name.lowercase().replaceFirstChar(Char::uppercase)} · saved " + show(day(item.createdAt)),
                 found1?.quote?.takeIf { it.isNotBlank() } ?: snippets[item.id]?.text,
             )
         }
@@ -103,6 +111,9 @@ class Assistant(
             hits.take(SUMMARISED).map { SummaryPart(it.item, Summarizer.summarize(textOf(it.item), if (hits.size == 1) 6 else 2)) }
         } else {
             emptyList()
+        }
+        if (request.intent == Intent.SUMMARIZE) {
+            note = listOfNotNull(note, incomplete(hits.take(SUMMARISED).map { it.item })).joinToString(" ").ifEmpty { null }
         }
         val headline = when {
             request.intent == Intent.SUMMARIZE && summary.all { it.sentences.isEmpty() } ->
@@ -129,17 +140,32 @@ class Assistant(
             listOf(Hit(item, item.kind.name.lowercase().replaceFirstChar(Char::uppercase), null)),
             1,
             listOf(SummaryPart(item, sentences)),
+            incomplete(listOf(item)),
         )
+    }
+
+    private fun day(millis: Long) = Instant.ofEpochMilli(millis).atZone(zone()).toLocalDate().toEpochDay()
+
+    /** Says which summaries rest on part of an item, so they do not pass for the whole of it. */
+    private suspend fun incomplete(items: List<Item>): String? {
+        val partial = items.filter { item ->
+            item.analysisStatus == AnalysisStatus.PARTIAL || item.linkState == LinkState.PARTIAL ||
+                repository.library.attachments(item.id).any { it.status == AnalysisStatus.PARTIAL } ||
+                textOf(item).length > Summarizer.LIMIT
+        }
+        if (partial.isEmpty()) return null
+        return "Incomplete: only part of ${partial.joinToString { "“${it.title}”" }} was read or summarised."
     }
 
     /** Everything readable in an item. The title is left to the caller. */
     suspend fun textOf(item: Item, identifiers: Boolean = true): String {
         val page = repository.online.source(item.id)?.takeIf { it.hasContent }?.let {
-            listOf(if (identifiers) it.description else "", SourceText.recipe(it.recipe).joinToString("\n"), it.article)
+            listOf(if (identifiers) it.description else "", SourceText.recipe(it.recipe, identifiers).joinToString("\n"), it.article)
         }.orEmpty()
         val parts = listOf(item.body.takeIf { it != item.sourceUrl }.orEmpty(), item.extractedText) + page +
             repository.library.attachments(item.id).map { it.extractedText.orEmpty() } +
-            repository.knowledge.segments(item.id).map { it.text }
+            // An AI's reading of a picture is its guess, not the item's own words, until the owner corrects it.
+            repository.knowledge.segments(item.id).filter { it.kind != SegmentKind.VISION || it.edited }.map { it.text }
         return parts.filter { it.isNotBlank() }.distinct().joinToString("\n")
     }
 
@@ -148,6 +174,7 @@ class Assistant(
             terms = request.terms, tags = request.tags, currency = request.currency,
             minAmount = request.minAmount, maxAmount = request.maxAmount,
             savedFromDay = request.saved?.from, savedToDay = request.saved?.to,
+            sort = if (request.newest) SearchQuery.Sort.NEWEST else SearchQuery.Sort.RELEVANCE,
         )
         return Search(repository.db).run(query, LIMIT, collectionId = collection, extra = conditions(request))
     }
@@ -156,10 +183,23 @@ class Assistant(
     private fun conditions(request: Request): List<Pair<String, List<Any>>> = buildList {
         if (request.kinds.isNotEmpty()) add("items.kind IN (${request.kinds.joinToString { "'${it.name}'" }})" to emptyList())
         val taskOnly = request.kinds == setOf(Kind.TASK)
+        fun millis(day: Long) = LocalDate.ofEpochDay(day).atStartOfDay(zone()).toInstant().toEpochMilli()
+        request.without.forEach { word ->
+            // Whole words only, so leaving out "egg" does not leave out "eggplant".
+            val forms = (Multilingual.expand(word) + "${word}s" + "${word}es")
+                .map { it.removeSuffix(Multilingual.EXACT.toString()) + Multilingual.EXACT }
+            add("items.id NOT IN (SELECT rowid FROM search_doc WHERE search_doc MATCH ?)" to listOf(SearchQuery.matchExpression(listOf(forms))))
+        }
+        request.completed?.let {
+            // "More than 2 weeks ago" has no start.
+            add(
+                "items.completedAt >= ? AND items.completedAt < ?" to
+                    listOf(it.from?.let(::millis) ?: 0L, it.to?.let { to -> millis(to + 1) } ?: Long.MAX_VALUE),
+            )
+        }
         request.due?.let { due ->
             val from = due.from ?: (Long.MIN_VALUE + 1)
             val to = due.to ?: Long.MAX_VALUE
-            fun millis(day: Long) = LocalDate.ofEpochDay(day).atStartOfDay(zone()).toInstant().toEpochMilli()
             val any = mutableListOf("items.dueDay BETWEEN ? AND ?")
             val args = mutableListOf<Any>(from, to)
             // "Overdue" means the owner's own due dates, not every past date written anywhere.
@@ -173,6 +213,9 @@ class Assistant(
                         "AND state != 'DISMISSED' AND value BETWEEN ? AND ?)"
                     args += from
                     args += to
+                    any += "EXISTS(SELECT 1 FROM entries WHERE entries.itemId = items.id AND $ENTRY_DAY BETWEEN ? AND ?)"
+                    args += from
+                    args += to
                 }
             }
             add(any.joinToString(" OR ", "(", ")") to args)
@@ -180,7 +223,8 @@ class Assistant(
         if (request.deadline) {
             add(
                 "(items.dueDay IS NOT NULL OR EXISTS(SELECT 1 FROM facts WHERE facts.itemId = items.id AND type IN ('DATE', 'ACTION') " +
-                    "AND state != 'DISMISSED') OR EXISTS(SELECT 1 FROM reminders WHERE reminders.itemId = items.id AND state = 'SCHEDULED'))" to
+                    "AND state != 'DISMISSED') OR EXISTS(SELECT 1 FROM entries WHERE entries.itemId = items.id AND $ENTRY_DAY IS NOT NULL) " +
+                    "OR EXISTS(SELECT 1 FROM reminders WHERE reminders.itemId = items.id AND state = 'SCHEDULED'))" to
                     emptyList(),
             )
         }
@@ -229,6 +273,10 @@ class Assistant(
             .map { Instant.ofEpochMilli(it.snoozedUntil ?: it.nextAt).atZone(zone()).toLocalDate().toEpochDay() to it.text }
             .filter { inside(it.first) }.minByOrNull { it.first }?.let { return Dated(it.first, "Reminder ${show(it.first)}", it.second) }
         if (range != null && (range.from == null || item.kind == Kind.TASK)) return null
+        repository.knowledge.entry(item.id)?.takeIf { it.type == EntryType.EVENT || it.type == EntryType.PROJECT }?.let { entry ->
+            val day = EntryTypes.day(EntryFields.read(entry.fields)["date"].orEmpty())?.takeIf(::inside) ?: return@let
+            return Dated(day, (if (entry.type == EntryType.EVENT) "Event on " else "Target date ") + show(day), "")
+        }
         val facts = repository.items.facts(item.id).filter { it.state != FactState.DISMISSED }
         val dates = facts.filter {
             (it.type == FactType.DATE || it.type == FactType.ACTION) && it.value != dev.tuckcue.app.storage.NO_DAY && inside(it.value) &&

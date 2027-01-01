@@ -60,7 +60,10 @@ data class CloudPreview(
     val model: String,
     /** Items left out for length or lack of text. */
     val leftOut: Int,
-)
+) {
+    /** What starts ticked: a private excerpt goes only if the owner ticks it after reading it. */
+    val defaultIncluded get() = excerpts.filterNot(Excerpt::isPrivate).map(Excerpt::id).toSet()
+}
 
 data class CloudAnswer(val text: String, val cited: List<Excerpt>, val enough: Boolean, val origin: String)
 

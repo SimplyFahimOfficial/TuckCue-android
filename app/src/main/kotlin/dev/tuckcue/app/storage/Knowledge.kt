@@ -186,6 +186,10 @@ data class ChatTurn(
 @Entity(tableName = "resurfaced", foreignKeys = [ForeignKey(Item::class, ["id"], ["itemId"], onDelete = ForeignKey.CASCADE)])
 data class Resurfaced(@PrimaryKey val itemId: Long, val shownAt: Long, val dismissed: Boolean = false)
 
+/** The epoch day typed as the date of an event or project, as SQL over `entries`; NULL for anything else. */
+const val ENTRY_DAY = "CASE WHEN entries.type IN ('EVENT', 'PROJECT') AND json_valid(entries.fields) " +
+    "THEN CAST(julianday(json_extract(entries.fields, '\$.date')) - 2440587.5 AS INTEGER) END"
+
 /** What resurfacing needs to know about an item, without loading its text. */
 data class ResurfaceRow(
     val id: Long,
@@ -386,14 +390,16 @@ interface KnowledgeDao {
             "AND captureStatus = 'SAVED' AND completedAt IS NULL AND (dueDay BETWEEN :from AND :to OR entries.status = 'ACTIVE' " +
             "OR (lastOpenedAt IS NULL AND linkState IN ('ARTICLE', 'PARTIAL')) OR createdAt >= :since " +
             "OR items.id IN (SELECT itemId FROM facts WHERE type IN ('DATE', 'ACTION') AND state != 'DISMISSED' " +
-            "AND value BETWEEN :from AND :to)) ORDER BY createdAt DESC LIMIT 500",
+            "AND value BETWEEN :from AND :to) OR items.id IN (SELECT itemId FROM entries WHERE " + ENTRY_DAY +
+            " BETWEEN :from AND :to)) ORDER BY createdAt DESC LIMIT 500",
     )
     suspend fun current(from: Long, to: Long, since: Long): List<ResurfaceRow>
 
     /** The first dated detail of each item inside the window. */
     @Query(
-        "SELECT itemId, MIN(value) AS day FROM facts WHERE type IN ('DATE', 'ACTION') AND state != 'DISMISSED' " +
-            "AND value BETWEEN :from AND :to GROUP BY itemId",
+        "SELECT itemId, MIN(day) AS day FROM (SELECT itemId, value AS day FROM facts WHERE type IN ('DATE', 'ACTION') " +
+            "AND state != 'DISMISSED' UNION ALL SELECT itemId, " + ENTRY_DAY + " AS day FROM entries) " +
+            "WHERE day BETWEEN :from AND :to GROUP BY itemId",
     )
     suspend fun datedBetween(from: Long, to: Long): List<ItemDay>
 
