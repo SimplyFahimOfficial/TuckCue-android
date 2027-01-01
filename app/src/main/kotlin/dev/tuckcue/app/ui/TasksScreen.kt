@@ -121,7 +121,10 @@ fun ReminderPermissions() {
         onPauseOrDispose {}
     }
     fun open(intent: Intent) = context.startActivity(intent)
+    var limits by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
+        TextButton(onClick = { limits = !limits }) { Text(if (limits) "Hide reminder limits" else "Reminder limits") }
+        if (limits) Text(REMINDER_LIMITS, style = MaterialTheme.typography.bodySmall)
         if (!notifications) {
             Panel(onClick = null) {
                 Column(Modifier.padding(Space.m)) {
@@ -166,7 +169,10 @@ fun TasksScreen(viewModel: MainViewModel) {
     val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
     val alerts by viewModel.alerts.collectAsStateWithLifecycle()
 
-    TopBar("Tasks") { SettingsAction(viewModel) }
+    TopBar("Tasks") {
+        SearchAction(viewModel)
+        SettingsAction(viewModel)
+    }
     FlowRow(Modifier.padding(horizontal = Space.m), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
         TasksTab.entries.forEach {
             val count = if (it == TasksTab.REVIEW && suggestions.isNotEmpty()) " (${suggestions.size})" else ""

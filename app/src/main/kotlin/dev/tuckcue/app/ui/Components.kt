@@ -6,6 +6,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.key
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -100,6 +104,33 @@ fun CheckChip(selected: Boolean, onClick: () -> Unit, label: String) {
     )
 }
 
+/** [list] as full-width rows, or two tiles to a row. */
+fun <T : Listed> LazyListScope.rowsOrTiles(
+    list: List<T>,
+    grid: Boolean,
+    key: (Long) -> Any = { it },
+    cell: @Composable (T, Modifier) -> Unit,
+) {
+    if (!grid) {
+        items(list, key = { key(it.id) }) { cell(it, Modifier.animateItem()) }
+    } else {
+        items(list.chunked(2), key = { key(it.first().id) }) { pair ->
+            Row(Modifier.animateItem(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                // Keyed by item, so a swipe's state does not pass to the neighbour that takes its place.
+                pair.forEach { item -> key(item.id) { cell(item, Modifier.weight(1f)) } }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+/** Switches Home and the Library between rows and tiles. */
+@Composable
+fun GridToggle(viewModel: MainViewModel) {
+    val grid by viewModel.grid.collectAsStateWithLifecycle()
+    ActionIcon(if (grid) R.drawable.ic_list else R.drawable.ic_grid, if (grid) "Show as list" else "Show as grid") { viewModel.toggleGrid() }
+}
+
 /** A centred, width-limited scrolling screen. */
 @Composable
 fun Page(modifier: Modifier = Modifier, state: LazyListState = rememberLazyListState(), content: LazyListScope.() -> Unit) {
@@ -171,7 +202,21 @@ fun ItemRow(
     onLongClick: (() -> Unit)? = null,
     /** Set while several items are being chosen. */
     selected: Boolean? = null,
+    /** Narrow, with the icon above the words, for a grid. */
+    tile: Boolean = false,
 ) {
+    val tint = if (item.captureStatus == CaptureStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    val words: @Composable () -> Unit = {
+        Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = if (tile) 3 else 2, overflow = TextOverflow.Ellipsis)
+        Text(
+            note ?: statusLine(item),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        snippet?.let { Text(highlighted(it), style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis) }
+    }
     val row: @Composable () -> Unit = {
         Card(
             Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
@@ -186,24 +231,20 @@ fun ItemRow(
                 containerColor = if (selected == true) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
             ),
         ) {
-            Row(Modifier.padding(Space.m).heightIn(min = 40.dp), horizontalArrangement = Arrangement.spacedBy(Space.m)) {
-                Icon(
-                    painterResource(iconFor(item.kind)),
-                    null,
-                    tint = if (item.captureStatus == CaptureStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                )
-                Column(Modifier.weight(1f)) {
-                    Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        note ?: statusLine(item),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    snippet?.let { Text(highlighted(it), style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis) }
+            if (tile) {
+                Column(Modifier.padding(Space.m).heightIn(min = 96.dp), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Icon(painterResource(iconFor(item.kind)), null, tint = tint)
+                        if (selected != null) Checkbox(selected, null)
+                    }
+                    words()
                 }
-                if (selected != null) Checkbox(selected, null)
+            } else {
+                Row(Modifier.padding(Space.m).heightIn(min = 40.dp), horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+                    Icon(painterResource(iconFor(item.kind)), null, tint = tint)
+                    Column(Modifier.weight(1f)) { words() }
+                    if (selected != null) Checkbox(selected, null)
+                }
             }
         }
     }

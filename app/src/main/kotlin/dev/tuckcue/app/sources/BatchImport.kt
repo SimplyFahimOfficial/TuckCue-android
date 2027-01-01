@@ -32,8 +32,10 @@ class BatchImport(
         repository.items.links().associateTo(HashMap()) { SharedText.comparisonUrl(it.sourceUrl) to it.id }
 
     /** Parses [text] and marks what is already here, without saving anything. */
-    suspend fun preview(text: String): Parsed {
-        val parsed = BookmarkParser.parse(text)
+    suspend fun preview(text: String): Parsed = mark(BookmarkParser.parse(text))
+
+    /** [parsed] with what is already saved, or listed twice, marked. Saves nothing. */
+    suspend fun mark(parsed: Parsed): Parsed {
         val seen = saved().keys.toHashSet()
         return parsed.copy(candidates = parsed.candidates.map { it.copy(duplicate = !seen.add(SharedText.comparisonUrl(it.url))) })
     }

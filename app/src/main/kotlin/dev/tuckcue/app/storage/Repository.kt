@@ -26,6 +26,8 @@ data class Completed(val item: Item, val duplicate: Boolean)
 /** What merging would bring together and what it would drop, or why it cannot be done. */
 data class MergePreview(val combined: List<String> = emptyList(), val lost: List<String> = emptyList(), val refusal: String? = null)
 
+private const val MAX_NOTE_LINKS = 100
+
 /** Every write keeps the item row, its facts and its search entry in one transaction. */
 class Repository(
     val db: TuckCueDatabase,
@@ -522,6 +524,24 @@ class Repository(
             sourceUuid = source.uuid, privacy = effectivePrivacy(source), createdAt = now,
         ),
     )
+
+    /**
+     * Saves each web link written in a note as its own link item, skipping those already held. Each is
+     * at least as private as the note, so a private note's links are never fetched.
+     */
+    suspend fun saveLinks(noteId: Long, now: Long): List<Item> = db.withWriteTransaction {
+        val note = items.get(noteId)?.takeIf { it.deletedAt == null } ?: return@withWriteTransaction emptyList()
+        val held = items.linkItems().mapTo(HashSet()) { SharedText.comparisonUrl(it.sourceUrl) }
+        val privacy = minOf(effectivePrivacy(note), defaultPrivacy(Kind.URL))
+        SharedText.urls(note.body).take(MAX_NOTE_LINKS).filter { held.add(SharedText.comparisonUrl(it)) }.map { url ->
+            insert(
+                Item(
+                    kind = Kind.URL, title = SharedText.title(url, null), body = url, sourceUrl = url,
+                    privacy = privacy, sourceUuid = note.uuid, createdAt = now,
+                ),
+            )
+        }
+    }
 
     /**
      * Writes analysis output only if the item still has the analysed [revision].

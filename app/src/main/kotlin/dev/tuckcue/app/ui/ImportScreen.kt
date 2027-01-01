@@ -21,6 +21,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import dev.tuckcue.app.sources.LinkTable
+import dev.tuckcue.app.sources.Parsed
+import dev.tuckcue.app.sources.RowProblem
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,10 +54,17 @@ fun ImportScreen(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pic
     var pasted by online.pasted
     var excluded by online.excluded
     var report by remember { mutableStateOf<List<Failure>?>(null) }
+    val table by online.table.collectAsStateWithLifecycle()
+    fun show(problems: List<RowProblem>) {
+        report = problems.map { Failure("Row ${it.row}" + if (it.value.isEmpty()) "" else ": ${it.value}", it.reason) }
+    }
 
     Page {
         val preview = parsed
-        if (preview == null) {
+        val columns = table
+        if (columns != null) {
+            item(key = "columns") { ColumnChoice(online, columns, ::show) }
+        } else if (preview == null) {
             item {
                 OutlinedTextField(
                     pasted, { pasted = it.take(500_000) }, label = { Text("Paste links, one per line") },
@@ -58,7 +72,7 @@ fun ImportScreen(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pic
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                     Button(enabled = pasted.isNotBlank(), onClick = { online.preview(pasted) }) { Text("Preview") }
-                    OutlinedButton(onClick = pickers.importFile) { Text("Choose bookmarks or text file") }
+                    OutlinedButton(onClick = pickers.importFile) { Text("Choose bookmarks, CSV, JSON or text file") }
                 }
                 Text(
                     "Nothing is saved until you confirm. Imported links are never sent to AI without your approval.",
@@ -91,6 +105,9 @@ fun ImportScreen(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pic
                     ) { Text("Import ${chosen.size}") }
                     TextButton(onClick = { excluded = emptySet() }) { Text("Select all") }
                     TextButton(onClick = { excluded = preview.candidates.indices.toSet() }) { Text("Select none") }
+                    if (preview.problems.isNotEmpty()) {
+                        TextButton(onClick = { show(preview.problems) }) { Text("Rows left out (${preview.problems.size})") }
+                    }
                     TextButton(onClick = { online.importPreview.value = null }) { Text("Cancel") }
                 }
             }
@@ -140,6 +157,77 @@ fun ImportScreen(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pic
             },
             confirmButton = { TextButton(onClick = { report = null }) { Text("Close") } },
         )
+    }
+}
+
+/** Which column of a CSV or JSON list is which, with a sample and a dry run before anything is saved. */
+@Composable
+private fun ColumnChoice(online: OnlineViewModel, table: LinkTable, showProblems: (List<RowProblem>) -> Unit) {
+    var mapping by online.mapping
+    val dryRun by produceState<Parsed?>(null, table, mapping) {
+        value = null
+        value = online.dryRun(table, mapping)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
+        Text(
+            "${online.importName}: ${table.rows.size} row(s)" + (if (table.truncated) ", only the first are read" else "") +
+                ". Choose what each column is.",
+        )
+        ColumnPicker("Link", table.columns, mapping.url, optional = false) { mapping = mapping.copy(url = it) }
+        ColumnPicker("Title", table.columns, mapping.title) { mapping = mapping.copy(title = it) }
+        ColumnPicker("Folder (levels split on /)", table.columns, mapping.folder) { mapping = mapping.copy(folder = it) }
+        ColumnPicker("Tags", table.columns, mapping.tags) { mapping = mapping.copy(tags = it) }
+
+        val result = dryRun
+        if (result == null) {
+            Loading()
+        } else {
+            SectionHeader("First links")
+            result.candidates.take(3).forEach { link ->
+                Column {
+                    Text(link.title.ifEmpty { "(no title)" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        listOfNotNull(
+                            link.url, link.folder.joinToString(" / ").ifEmpty { null },
+                            link.tags.joinToString(" ") { "#$it" }.ifEmpty { null },
+                        ).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            val saved = result.candidates.count { it.duplicate }
+            Text(
+                "Dry run, nothing saved yet: ${result.candidates.size - saved} link(s) to import, $saved already saved, " +
+                    "${result.problems.size} row(s) left out.",
+            )
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            Button(enabled = !result?.candidates.isNullOrEmpty(), onClick = { result?.let(online::choose) }) { Text("Continue") }
+            if (!result?.problems.isNullOrEmpty()) {
+                TextButton(onClick = { showProblems(result!!.problems) }) { Text("Why rows are left out") }
+            }
+            TextButton(onClick = { online.table.value = null }) { Text("Cancel") }
+        }
+    }
+}
+
+@Composable
+private fun ColumnPicker(field: String, columns: List<String>, chosen: Int, optional: Boolean = true, choose: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { open = true }) { Text("$field: ${columns.getOrNull(chosen) ?: "none"}") }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            val choices = (if (optional) listOf(-1) else emptyList()) + columns.indices
+            choices.forEach { index ->
+                DropdownMenuItem(
+                    { Text(columns.getOrNull(index) ?: "None") },
+                    onClick = {
+                        open = false
+                        choose(index)
+                    },
+                )
+            }
+        }
     }
 }
 

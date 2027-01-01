@@ -13,6 +13,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk >/dev/null
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk >/dev/null
 
 adb shell am start -W -n "$APP/.MainActivity" >/dev/null
+# The first-launch screen of a fresh install.
+ui tap 'Skip'
 adb shell am start -a android.intent.action.SEND -t video/mp4 -n "$APP/.capture.ShareActivity" \
     --eu android.intent.extra.STREAM "content://dev.tuckcue.testshare/stall/killed.mp4" >/dev/null
 # The sheet is still waiting for the provider when the process is killed.

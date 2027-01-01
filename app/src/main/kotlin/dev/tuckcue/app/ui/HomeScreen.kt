@@ -1,12 +1,6 @@
 package dev.tuckcue.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,7 +10,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -31,7 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import dev.tuckcue.app.tasks.BriefingCounts
 
 @Composable
-fun HomeScreen(viewModel: MainViewModel, pickers: Pickers) {
+fun HomeScreen(viewModel: MainViewModel, online: OnlineViewModel) {
     val draft = viewModel.draft
     val saving by viewModel.savingRevision.collectAsStateWithLifecycle()
     val canSave = draft.text.isNotBlank() && saving != draft.revision
@@ -51,8 +44,16 @@ fun HomeScreen(viewModel: MainViewModel, pickers: Pickers) {
         reminders = alerts.count { it.at < tomorrow },
         suggestions = suggestions.size,
     ).line()
+    val grid by viewModel.grid.collectAsStateWithLifecycle()
+    val pending by viewModel.pendingAnalysis.collectAsStateWithLifecycle()
+    val reading by viewModel.continueReading.collectAsStateWithLifecycle()
+    val media = mediaViewModel()
 
-    TopBar("TuckCue") { SettingsAction(viewModel) }
+    TopBar("TuckCue") {
+        GridToggle(viewModel)
+        SearchAction(viewModel)
+        SettingsAction(viewModel)
+    }
     Page {
         // Always present: an item inserted later, above the first visible one, would start off screen.
         item(key = "briefing") {
@@ -81,7 +82,6 @@ fun HomeScreen(viewModel: MainViewModel, pickers: Pickers) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                         Button(enabled = canSave, onClick = { viewModel.saveDraft(Kind.NOTE) }) { Text("Save note") }
                         OutlinedButton(enabled = canSave, onClick = { viewModel.saveDraft(Kind.TASK) }) { Text("Save task") }
-                        AddMenu(viewModel, pickers)
                     }
                 }
             }
@@ -104,39 +104,46 @@ fun HomeScreen(viewModel: MainViewModel, pickers: Pickers) {
             item(key = "due") { SectionHeader("Due now") }
             items(due, key = { "due${it.id}" }) { task -> TaskRow(viewModel, task, Modifier.animateItem()) }
         }
+        if (reading.isNotEmpty()) {
+            item(key = "reading") { SectionHeader("Continue reading") }
+            items(reading, key = { "read${it.first.pdf}${it.first.itemId}.${it.first.attachmentId}" }) { (place, title) ->
+                Panel(onClick = {
+                    // Not a quote being looked up, which would move away from the place and not keep it.
+                    if (place.pdf) media.shown = place.attachmentId else online.highlight = null
+                    viewModel.open(if (place.pdf) Route.pdf(place.itemId) else Route.reader(place.itemId))
+                }) {
+                    Column(Modifier.padding(Space.m)) {
+                        Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 2)
+                        Text(
+                            if (place.pdf) "PDF · page ${place.index + 1} of ${place.total}"
+                            else "Saved page · about ${place.index * 100 / place.total.coerceAtLeast(1)}% read",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        }
+        if (pending.isNotEmpty()) {
+            item(key = "pending") { SectionHeader("Waiting for analysis (${pending.size}${if (pending.size == 100) "+" else ""})") }
+            items(pending.take(3), key = { "pending${it.id}" }) { item ->
+                ItemRow(item, onClick = { viewModel.open(Route.item(item.id)) }, modifier = Modifier.animateItem())
+            }
+        }
         item(key = "recent") { SectionHeader("Recently saved") }
         when {
             recent.loading -> item { Loading() }
             recent.items.isEmpty() -> item {
                 EmptyState(R.drawable.ic_add, "Nothing saved yet.", "Write a note above, or share something to TuckCue from another app.")
             }
-            else -> items(recent.items, key = { it.id }) { item ->
+            else -> rowsOrTiles(recent.items, grid) { item, modifier ->
                 ItemRow(
                     item,
                     onClick = { viewModel.open(Route.item(item.id)) },
-                    modifier = Modifier.animateItem(),
+                    modifier = modifier,
                     onTrash = { viewModel.trash(item.id) },
+                    tile = grid,
                 )
             }
-        }
-    }
-}
-
-/** Every other way in, behind one button so the saved items stay in view. */
-@Composable
-private fun AddMenu(viewModel: MainViewModel, pickers: Pickers) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        TextButton(onClick = { open = true }) { Text("Add…") }
-        DropdownMenu(open, onDismissRequest = { open = false }) {
-            fun choose(action: () -> Unit) {
-                open = false
-                action()
-            }
-            DropdownMenuItem({ Text("Screenshot or photo") }, onClick = { choose(pickers.images) })
-            DropdownMenuItem({ Text("File") }, onClick = { choose(pickers.files) })
-            DropdownMenuItem({ Text("Take photo") }, onClick = { choose(pickers.photo) })
-            DropdownMenuItem({ Text("Record audio") }, onClick = { choose { viewModel.open(Route.RECORD) } })
         }
     }
 }

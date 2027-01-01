@@ -18,6 +18,9 @@ import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -136,11 +139,33 @@ private fun NoteBody(body: String, onToggle: ((Int) -> Unit)?) {
                         )
                     }
                     is Markdown.Block.Paragraph -> Text(styled(block.text), style = MaterialTheme.typography.bodyLarge)
+                    is Markdown.Block.Table -> NoteTable(block)
                 }
             }
         }
     }
     if (body.length > 20_000) Text("Only the first 20,000 characters are shown here. Edit to see the rest.")
+}
+
+/** Columns of one width that scroll sideways, so a wide table never squeezes its words. */
+@Composable
+private fun NoteTable(table: Markdown.Block.Table) {
+    val column = 140.dp
+    Column(Modifier.horizontalScroll(rememberScrollState())) {
+        (listOf(table.header) + table.rows).forEachIndexed { number, cells ->
+            // One screen reader stop for each row.
+            Row(Modifier.semantics(mergeDescendants = true) {}) {
+                cells.forEach {
+                    Text(
+                        styled(it),
+                        Modifier.width(column).padding(Space.xs),
+                        style = if (number == 0) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            if (number == 0) HorizontalDivider(Modifier.width(column * cells.size))
+        }
+    }
 }
 
 private fun privacyMeaning(privacy: Privacy) = when (privacy) {
@@ -212,6 +237,10 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
             if (!trashed) CoverEditor(viewModel, item.cover) { repository, picture -> repository.setCover(item.id, picture) }
             item.attachment?.let { Preview(it, item.mime, item.kind, item.sizeBytes, item.title) }
             if (item.body.isNotEmpty()) NoteBody(item.body, if (trashed) null else { line -> viewModel.toggleCheck(item.id, line) })
+            val written = remember(item.body) { SharedText.urls(item.body).size }
+            if (!trashed && written > 0 && (item.kind == Kind.NOTE || item.kind == Kind.TEXT)) {
+                OutlinedButton(onClick = { viewModel.saveLinks(item.id) }) { Text("Save $written link(s) in this note") }
+            }
             LinkSection(viewModel, online, item)
             MediaSection(viewModel, item, state.attachments)
             val page by remember(item.id) { online.source(item.id) }.collectAsStateWithLifecycle(null)

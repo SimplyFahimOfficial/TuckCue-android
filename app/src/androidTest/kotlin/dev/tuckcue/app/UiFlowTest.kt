@@ -28,7 +28,8 @@ import java.util.UUID
 /** The main path through the real screens: save, search, inspect, confirm a reminder, trash. */
 @RunWith(AndroidJUnit4::class)
 class UiFlowTest {
-    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 0) val welcomed = Welcomed()
+    @get:Rule(order = 1) val compose = createAndroidComposeRule<MainActivity>()
 
     @Before
     fun allowNotifications() {

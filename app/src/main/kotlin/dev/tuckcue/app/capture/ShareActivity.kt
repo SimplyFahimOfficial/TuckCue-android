@@ -5,6 +5,9 @@ import dev.tuckcue.app.ui.iconFor
 import dev.tuckcue.app.ui.folderPath
 import dev.tuckcue.app.ui.Space
 import dev.tuckcue.app.storage.Folder
+import dev.tuckcue.app.storage.ItemCollection
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import dev.tuckcue.app.analysis.AnalysisWorker
 import dev.tuckcue.app.R
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,6 +85,7 @@ data class ShareState(
     val opened: Boolean = false,
     val problem: String? = null,
     val folderId: Long? = null,
+    val collectionId: Long? = null,
     val note: String = "",
 )
 
@@ -171,10 +175,39 @@ class ShareViewModel @JvmOverloads constructor(
     }
 
     val folders = MutableStateFlow<List<Folder>>(emptyList())
+    val collections = MutableStateFlow<List<ItemCollection>>(emptyList())
 
-    fun loadFolders() = change {
+    fun loadPlaces() = change {
         app.ready.await()
         folders.value = app.repository.library.folders()
+        collections.value = app.repository.library.collections()
+    }
+
+    private val collecting = Mutex()
+
+    /** The collections this sheet itself added items to, so changing the choice takes out only those. */
+    private val joined = HashSet<Pair<Long, Long>>()
+
+    /** Puts everything this sheet saved into one collection; null takes it out again. */
+    fun setCollection(collectionId: Long?) {
+        state.update { it.copy(collectionId = collectionId) }
+        // As with folders: a duplicate was filed by the owner already, and may be private through it.
+        val ids = state.value.results.filterNot { it.duplicate }.map { it.item.id }
+        change {
+            collecting.withLock {
+                // The latest choice, whatever order these writes run in.
+                val wanted = state.value.collectionId
+                joined.filter { it.first != wanted }.forEach { app.repository.library.leave(it.first, it.second) }
+                joined.removeAll { it.first != wanted }
+                if (wanted != null) {
+                    ids.forEach {
+                        app.repository.library.join(wanted, it)
+                        joined.add(wanted to it)
+                    }
+                }
+                app.repository.dropChangedJobs()
+            }
+        }
     }
 
     /** Files everything this sheet saved; null takes it out again. */
@@ -237,7 +270,7 @@ class ShareActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val payload = SharePayload.from(this, intent)
         viewModel.start(payload)
-        viewModel.loadFolders()
+        viewModel.loadPlaces()
         // Which fields another app supplied, for checking real shares on a device. Never logged.
         val received = "Received: ${intent.action?.substringAfterLast('.')} · ${intent.type} · " +
             "subject ${if (payload.subject == null) "no" else "yes"} · " +
@@ -252,19 +285,27 @@ class ShareActivity : ComponentActivity() {
             TuckCueTheme {
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 val folders by viewModel.folders.collectAsStateWithLifecycle()
+                val collections by viewModel.collections.collectAsStateWithLifecycle()
                 BackHandler(enabled = !state.opened && !state.done) {}
                 var shown by remember { mutableStateOf(false) }
                 LaunchedEffect(Unit) { shown = true }
                 AnimatedVisibility(shown, enter = slideInVertically { it / 3 } + fadeIn()) {
-                    Sheet(state, folders, lock.locked, if (BuildConfig.DEBUG) received else null)
+                    Sheet(state, folders, collections, lock.locked, if (BuildConfig.DEBUG) received else null)
                 }
             }
         }
     }
 
     @Composable
-    private fun Sheet(state: ShareState, folders: List<Folder>, locked: Boolean, received: String?) {
+    private fun Sheet(
+        state: ShareState,
+        folders: List<Folder>,
+        collections: List<ItemCollection>,
+        locked: Boolean,
+        received: String?,
+    ) {
         var choosing by remember { mutableStateOf(false) }
+        var collecting by remember { mutableStateOf(false) }
         Surface(
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -325,6 +366,28 @@ class ShareActivity : ComponentActivity() {
                                     DropdownMenuItem(
                                         { Text(folderPath(folder.id, folders)) },
                                         onClick = { choosing = false; viewModel.setFolder(folder.id) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    // Names would show what is in the library to whoever holds a locked app.
+                    if (!locked && collections.isNotEmpty() && state.results.any { !it.duplicate }) {
+                        Box {
+                            AssistChip(
+                                onClick = { collecting = true },
+                                label = {
+                                    val chosen = collections.find { it.id == state.collectionId }
+                                    Text(chosen?.let { "Collection: ${it.name}" } ?: "Choose collection")
+                                },
+                                leadingIcon = { Icon(painterResource(R.drawable.ic_collection), null) },
+                            )
+                            DropdownMenu(collecting, onDismissRequest = { collecting = false }) {
+                                DropdownMenuItem({ Text("No collection") }, onClick = { collecting = false; viewModel.setCollection(null) })
+                                collections.forEach { collection ->
+                                    DropdownMenuItem(
+                                        { Text(collection.name) },
+                                        onClick = { collecting = false; viewModel.setCollection(collection.id) },
                                     )
                                 }
                             }

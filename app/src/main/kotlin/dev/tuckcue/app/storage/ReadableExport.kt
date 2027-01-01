@@ -14,15 +14,16 @@ import java.util.zip.ZipOutputStream
 /**
  * An UNENCRYPTED copy for reading outside TuckCue: one Markdown file per item, the original files,
  * and an index in JSON. It cannot be restored; only the encrypted backup can. Trash is left out.
+ * With [export]'s chosen ids, only those items, and of the plans and links only what concerns them.
  */
 class ReadableExport(private val repository: Repository) {
 
     /** Returns how many files could not be read and are missing. */
-    suspend fun export(output: OutputStream): Int = withContext(Dispatchers.IO) {
+    suspend fun export(output: OutputStream, only: Set<Long>? = null): Int = withContext(Dispatchers.IO) {
         var unreadable = 0
         ZipOutputStream(output).use { zip ->
             val folders = repository.library.folders().associateBy { it.id }
-            val items = repository.items.all().filter { it.deletedAt == null }
+            val items = repository.items.all().filter { it.deletedAt == null && (only == null || it.id in only) }
             val index = buildJsonArray {
                 for (item in items) {
                     val collections = repository.library.collectionsOf(item.id).map { it.name }
@@ -90,7 +91,7 @@ class ReadableExport(private val repository: Repository) {
                     }
                 }
             }
-            val plans = repository.knowledge.planEntries()
+            val plans = repository.knowledge.planEntries().filter { only == null || it.itemId in only }
             if (plans.isNotEmpty()) {
                 zip.putNextEntry(ZipEntry("plans.md"))
                 zip.write(
@@ -106,9 +107,12 @@ class ReadableExport(private val repository: Repository) {
             val created = items.associate { it.id to it.createdAt }
             val collections = mutableListOf<String>()
             for (collection in repository.library.collections()) {
+                val members = memberships[collection.id].orEmpty().filter { it.itemId in titles }
+                // A selection says nothing about collections it has nothing from.
+                if (only != null && members.isEmpty()) continue
                 collections += "## ${collection.name}\n"
                 // The order the app lists them in: the owner's places, then newest first.
-                memberships[collection.id].orEmpty().filter { it.itemId in titles }
+                members
                     .sortedWith(compareBy<Membership> { it.position }.thenByDescending { created[it.itemId] })
                     .forEach { collections += "- ${titles[it.itemId]}" }
                 collection.cover?.let {
@@ -120,7 +124,8 @@ class ReadableExport(private val repository: Repository) {
                 val to = titles[link.toId] ?: return@mapNotNull null
                 "$from: ${link.kind.name.lowercase().replace('_', ' ')}: $to"
             }
-            val searches = repository.knowledge.savedSearches().map { "${it.name}: ${it.query}" }
+            // Saved searches are about the whole library, so they stay out of a selection.
+            val searches = if (only != null) emptyList() else repository.knowledge.savedSearches().map { "${it.name}: ${it.query}" }
             for ((name, lines) in listOf("links.md" to links, "searches.md" to searches, "collections.md" to collections)) {
                 if (lines.isEmpty()) continue
                 zip.putNextEntry(ZipEntry(name))

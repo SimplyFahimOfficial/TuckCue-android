@@ -48,7 +48,10 @@ fun PlanScreen(viewModel: MainViewModel) {
     val plans = Organizer.planOrder(all.map { it.entry })
     val byPlan = all.groupBy { it.entry.plan }
 
-    TopBar("Plan")
+    TopBar("Plan") {
+        SearchAction(viewModel)
+        SettingsAction(viewModel)
+    }
     Page {
         item(key = "actions") {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {

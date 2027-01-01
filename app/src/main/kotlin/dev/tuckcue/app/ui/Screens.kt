@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -74,6 +73,8 @@ class Pickers(
     val exportReadable: () -> Unit,
     val importFile: () -> Unit,
     val photo: () -> Unit,
+    /** An unencrypted copy of the chosen items only. */
+    val exportSelected: (List<Long>) -> Unit,
 )
 
 private data class Tab(val route: String, val label: String, val icon: Int)
@@ -102,6 +103,10 @@ fun TuckCueScreen(viewModel: MainViewModel) {
     }
     val createReadable = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {
         if (it != null) viewModel.exportReadable(it)
+    }
+    var exportIds by rememberSaveable { mutableStateOf(longArrayOf()) }
+    val createSelected = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {
+        if (it != null && exportIds.isNotEmpty()) viewModel.exportReadable(it, exportIds.toSet())
     }
     val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { restoreFrom = it }
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) {
@@ -133,7 +138,18 @@ fun TuckCueScreen(viewModel: MainViewModel) {
         exportBackup = { exporting = true },
         restoreBackup = { openBackup.launch(arrayOf("*/*")) },
         exportReadable = { createReadable.launch("tuckcue-readable-${LocalDate.now()}.zip") },
-        importFile = { pickImport.launch(arrayOf("text/html", "text/plain", "application/xhtml+xml", "application/octet-stream")) },
+        exportSelected = {
+            exportIds = it.toLongArray()
+            createSelected.launch("tuckcue-selected-${LocalDate.now()}.zip")
+        },
+        importFile = {
+            pickImport.launch(
+                arrayOf(
+                    "text/html", "text/plain", "application/xhtml+xml", "application/octet-stream", "application/json",
+                    "text/csv", "text/comma-separated-values", "text/tab-separated-values",
+                ),
+            )
+        },
         photo = {
             val (name, uri) = media.newCapture()
             capture = name
@@ -160,7 +176,14 @@ fun TuckCueScreen(viewModel: MainViewModel) {
         if (lock.locked) {
             LockScreen(lock, activity)
         } else {
-            screens.SaveableStateProvider("screens") { Shell(viewModel, online, pickers, activity) }
+            // Never over a screen a notification or shortcut asked for; the share sheet is a separate activity.
+            val welcome by viewModel.welcome.collectAsStateWithLifecycle()
+            val stack by viewModel.stack.collectAsStateWithLifecycle()
+            if (welcome && stack == listOf(Route.HOME)) {
+                WelcomeScreen(viewModel, pickers)
+            } else {
+                screens.SaveableStateProvider("screens") { Shell(viewModel, online, pickers, activity) }
+            }
             if (exporting) {
                 PassphraseDialog(exporting = true, onDismiss = { exporting = false }) { passphrase ->
                     exporting = false
@@ -262,11 +285,7 @@ private fun Shell(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pi
                     }
                 },
                 floatingActionButton = {
-                    if (route == Route.HOME || route == Route.LIBRARY) {
-                        FloatingActionButton(onClick = { viewModel.open(Route.edit(0)) }) {
-                            Icon(painterResource(R.drawable.ic_add), "New note")
-                        }
-                    }
+                    if (route == Route.HOME || route == Route.LIBRARY) CreateMenu(viewModel, pickers)
                 },
             ) { padding ->
                 val modifier = Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding()
@@ -312,10 +331,10 @@ private fun androidx.compose.foundation.layout.ColumnScope.Destination(
     Route.id(route, Route.SEND_MEDIA)?.let { SendMediaScreen(viewModel, online, it); return }
     if (route.startsWith(Route.TYPE)) return TypeScreen(viewModel, route.removePrefix(Route.TYPE))
     Route.id(route, Route.EDIT)?.let { EditorScreen(viewModel, it, pickers); return }
-    Route.id(route, Route.FOLDER)?.let { FolderScreen(viewModel, it); return }
-    Route.id(route, Route.COLLECTION)?.let { CollectionScreen(viewModel, it); return }
+    Route.id(route, Route.FOLDER)?.let { FolderScreen(viewModel, pickers, it); return }
+    Route.id(route, Route.COLLECTION)?.let { CollectionScreen(viewModel, pickers, it); return }
     when (route) {
-        Route.LIBRARY -> LibraryScreen(viewModel)
+        Route.LIBRARY -> LibraryScreen(viewModel, pickers)
         Route.TASKS -> TasksScreen(viewModel)
         Route.SETTINGS -> SettingsScreen(viewModel, pickers, activity)
         Route.TRASH -> TrashScreen(viewModel)
@@ -327,7 +346,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.Destination(
         Route.PLAN -> PlanScreen(viewModel)
         Route.STUDY -> StudyScreen(viewModel)
         Route.ASSISTANT -> AssistantScreen(viewModel)
-        else -> HomeScreen(viewModel, pickers)
+        else -> HomeScreen(viewModel, online)
     }
 }
 
@@ -340,6 +359,10 @@ fun TopBar(title: String, onBack: (() -> Unit)? = null, actions: @Composable () 
         actions = { actions() },
     )
 }
+
+@Composable
+fun SearchAction(viewModel: MainViewModel) =
+    ActionIcon(R.drawable.ic_search, "Search") { viewModel.openSearch() }
 
 @Composable
 fun SettingsAction(viewModel: MainViewModel) =

@@ -96,7 +96,10 @@ fun AssistantScreen(viewModel: MainViewModel) {
         text = ""
     }
 
-    TopBar("Ask") { SettingsAction(viewModel) }
+    TopBar("Ask") {
+        SearchAction(viewModel)
+        SettingsAction(viewModel)
+    }
     Page {
         item(key = "question") {
             OutlinedTextField(

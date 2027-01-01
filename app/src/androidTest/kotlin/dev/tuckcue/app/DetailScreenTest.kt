@@ -25,7 +25,8 @@ import org.junit.runner.RunWith
 /** The saved item screen. */
 @RunWith(AndroidJUnit4::class)
 class DetailScreenTest {
-    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 0) val welcomed = Welcomed()
+    @get:Rule(order = 1) val compose = createAndroidComposeRule<MainActivity>()
 
     private fun waitFor(text: String) = compose.waitUntil(30_000) {
         compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()

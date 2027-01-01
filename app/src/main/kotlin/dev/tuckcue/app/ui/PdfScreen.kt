@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -86,7 +86,10 @@ fun PdfScreen(viewModel: MainViewModel, id: Long) {
     val segments by remember(id) { media.segments(id) }.collectAsStateWithLifecycle(emptyList())
     val pages = segments.filter { it.kind == SegmentKind.PAGE && it.attachmentId == file.attachmentId }
     val progress by media.pageProgress.collectAsStateWithLifecycle()
-    val list = rememberLazyListState()
+    val list = rememberSaveable(file.attachmentId, saver = LazyListState.Saver) {
+        LazyListState(viewModel.place(id, pdf = true, file.attachmentId)?.index ?: 0)
+    }
+    KeepPlace(viewModel, list, id, pdf = true, file.attachmentId)
     val page by remember { derivedStateOf { list.firstVisibleItemIndex } }
     val scope = rememberCoroutineScope()
     var zoom by rememberSaveable { mutableFloatStateOf(1f) }

@@ -402,6 +402,12 @@ interface ItemDao {
     )
     fun observeTasks(limit: Int): Flow<List<ListEntry>>
 
+    @Query(
+        "SELECT $ENTRY FROM items WHERE captureStatus = 'SAVED' AND deletedAt IS NULL AND archivedAt IS NULL " +
+            "AND analysisStatus IN ('PENDING', 'RUNNING', 'QUEUED', 'AWAITING_CONSENT') ORDER BY createdAt DESC, id DESC LIMIT :limit",
+    )
+    fun observeAwaitingAnalysis(limit: Int): Flow<List<ListEntry>>
+
     @Query("SELECT $ENTRY FROM items WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
     fun observeTrash(): Flow<List<ListEntry>>
 
@@ -441,6 +447,10 @@ interface ItemDao {
     /** Every saved link not in the trash, for spotting imports already held. */
     @Query("SELECT id, sourceUrl FROM items WHERE sourceUrl IS NOT NULL AND deletedAt IS NULL AND captureStatus = 'SAVED'")
     suspend fun links(): List<SavedLink>
+
+    /** As [links], but only items that are links, not notes that mention one. */
+    @Query("SELECT id, sourceUrl FROM items WHERE kind = 'URL' AND sourceUrl IS NOT NULL AND deletedAt IS NULL AND captureStatus = 'SAVED'")
+    suspend fun linkItems(): List<SavedLink>
 
     /** Ids of saved items holding the same file, text or link; one comma separated row per group. */
     @Query(

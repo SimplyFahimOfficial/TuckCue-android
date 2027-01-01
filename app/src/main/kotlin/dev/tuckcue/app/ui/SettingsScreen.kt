@@ -6,6 +6,8 @@ import android.os.Build
 import android.app.TimePickerDialog
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -154,6 +156,12 @@ fun SettingsScreen(viewModel: MainViewModel, pickers: Pickers, activity: Activit
             SectionHeader("Reminders")
             ReminderPermissions()
             Text("Alerts need notification access. Some phones also restrict background apps.")
+            Text("Reminders, the daily briefing, and the weekly summary and suggestions can each be silenced on their own.")
+            TextButton(onClick = {
+                activity.startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName),
+                )
+            }) { Text("Notification settings") }
             BriefingSetting()
         }
         item { ResurfacingSettings() }

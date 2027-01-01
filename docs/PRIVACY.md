@@ -29,6 +29,14 @@
 - Resurfacing is off by default. Its notifications, and the daily briefing while resurfacing is on, name items only while app lock is off; turning app lock on removes a posted summary. This replaces the 0.3.0 statement that the briefing only shows counts.
 - The home-screen widget has buttons only and reads nothing from the library.
 
+## Library, import and notifications
+
+- Reading positions for "Continue reading" are kept in app preferences, which are not encrypted. They hold item ids, line or page numbers and times, never titles or text, and are not in backups.
+- Links saved out of a note are as private as the note, so a private note's links are not fetched.
+- A selection can be exported as a readable copy. Like the full one it is unencrypted and warns first.
+- Importing a CSV or JSON list reads it on the phone. The column choice and dry run save nothing.
+- Reminders, the daily briefing, and the weekly summary and suggestions use separate notification channels. App lock hides reminder text and item names on all of them.
+
 ## What 0.2.0 enforces
 
 - Still no `INTERNET` permission.
