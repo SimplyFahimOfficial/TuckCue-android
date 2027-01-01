@@ -20,6 +20,7 @@ import java.util.UUID
 enum class EntryType(val label: String) {
     ARTICLE("Article"), DOCUMENT("Document"), MOVIE("Film"), SERIES("Series"), BOOK("Book"), STUDY("Study material"),
     RECIPE("Recipe"), PRODUCT("Product"), PLACE("Place"), EVENT("Event"), PROJECT("Project"),
+    MUSIC("Music"), GUIDE("Guide"), BILL("Bill"),
 }
 
 enum class EntryStatus { WANT, ACTIVE, DONE }

@@ -20,7 +20,7 @@
 
 ## What M8 adds
 
-- Catalog lookup is the one new destination. Only when the owner taps it and confirms the words shown, the words go to openlibrary.org (books) or www.wikidata.org (films and series). It needs a mode other than Offline and passes the same network policy as page retrieval. Nothing else from the item is sent.
+- Catalog lookup is the one new destination. Only when the owner taps it and confirms the words shown, the words go to openlibrary.org (books) or www.wikidata.org (films and series). For films and series, Wikidata is then asked, by its own identifier for each match (at most ten), what that match is, so that other things with the same name are left out. It needs a mode other than Offline and passes the same network policy as page retrieval. Nothing else from the item is sent.
 - "Open in maps" passes saved coordinates or a saved address to the maps app you choose.
 
 ## What M9 adds

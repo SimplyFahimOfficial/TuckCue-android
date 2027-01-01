@@ -1,9 +1,14 @@
 package dev.tuckcue.app
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.tuckcue.app.analysis.AnalysisPipeline
+import dev.tuckcue.app.extract.ContentExtractor
+import dev.tuckcue.app.extract.Ocr
 import dev.tuckcue.app.planning.Organizer
 import dev.tuckcue.app.planning.Wanted
 import dev.tuckcue.app.sources.Recipe
+import dev.tuckcue.app.storage.Backup
+import dev.tuckcue.app.storage.EntryFields
 import dev.tuckcue.app.storage.EntryStatus
 import dev.tuckcue.app.storage.EntryType
 import dev.tuckcue.app.storage.Item
@@ -13,6 +18,7 @@ import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.storage.RelationKind
 import dev.tuckcue.app.storage.SavedSearch
 import dev.tuckcue.app.storage.Source
+import dev.tuckcue.app.storage.Tags
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -25,6 +31,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 
 /** Types, links, smart collections, cards, plans and grocery lists on the encrypted database. */
 @RunWith(AndroidJUnit4::class)
@@ -167,5 +175,107 @@ class PlanningTest {
 
         val empty = organizer.recipe(item("No list", "2 eggs would be nice").id)!!
         assertNull(organizer.groceryList(listOf(Wanted(empty)), 60))
+    }
+
+    private suspend fun planNames() = Organizer.planOrder(knowledge.planEntries())
+
+    @Test
+    fun plansAreRenamedReorderedAndReset(): Unit = runBlocking {
+        organizer.addToPlan("Meals", null, null, "a")
+        organizer.addToPlan("Meals", null, null, "b")
+        organizer.addToPlan("Routine", null, null, "c")
+        assertFalse(organizer.renamePlan("Routine", "meals"))
+        assertFalse(organizer.renamePlan("Routine", "  "))
+        assertTrue(organizer.renamePlan("Routine", "Morning"))
+        assertEquals(listOf("Meals", "Morning"), planNames())
+        organizer.movePlan("Morning", up = true)
+        assertEquals(listOf("Morning", "Meals"), planNames())
+        // Reordering inside a plan keeps where the plan is, and a new plan goes last.
+        organizer.movePlanEntry(knowledge.planEntries().single { it.note == "b" }.id, up = true)
+        organizer.addToPlan("Aaa", null, null, "d")
+        assertEquals(listOf("Morning", "Meals", "Aaa"), planNames())
+        assertEquals(listOf("b", "a"), knowledge.planEntries().filter { it.plan == "Meals" }.map { it.note })
+
+        val c = knowledge.planEntries().single { it.note == "c" }
+        organizer.setPlanDone(c.id, true)
+        organizer.resetPlan("Morning")
+        assertFalse(knowledge.planEntries().single { it.note == "c" }.done)
+    }
+
+    @Test
+    fun theGroceryListLeavesOutThePantry(): Unit = runBlocking {
+        organizer.addToPlan(Organizer.PANTRY, null, null, "500 g rice")
+        organizer.addToPlan(Organizer.PANTRY, null, null, "6 eggs")
+        organizer.addToPlan(Organizer.PANTRY, null, null, "milk")
+        organizer.setPlanDone(knowledge.planEntries().single { it.note == "milk" }.id, true)
+        val recipe = item("Synthetic khichdi", "Ingredients\n1 kg rice\n2 eggs\n1 l milk")
+        val list = organizer.groceryList(listOf(Wanted(organizer.recipe(recipe.id)!!)), 5)!!
+        assertTrue("- [ ] 0.5 kg rice (0.5 kg already in the pantry)" in list.body)
+        assertTrue("- [ ] 1 l milk" in list.body)
+        assertTrue("Already in the pantry: eggs" in list.body)
+    }
+
+    @Test
+    fun suggestionsShareATagMakerOrLinkAndASavedPartPointsBack(): Unit = runBlocking {
+        val first = item("First film", "See https://example.org/list")
+        val tagged = item("Tagged note")
+        val maker = item("Second film")
+        val linked = item("Linking note", "https://example.org/list")
+        item("Unrelated")
+        repository.modify(first.id) { it.copy(userTags = Tags.store(listOf("goa"))) }
+        repository.modify(tagged.id) { it.copy(userTags = Tags.store(listOf("goa"))) }
+        organizer.setEntry(first.id, EntryType.MOVIE, null, mapOf("creator" to "Zorblat"), "", 1)
+        organizer.setEntry(maker.id, EntryType.MOVIE, null, mapOf("creator" to "Zorblat"), "", 1)
+        assertEquals(
+            setOf(tagged.id, maker.id, linked.id),
+            organizer.suggestions(first.id).map { it.itemId }.toSet(),
+        )
+        organizer.relate(first.id, maker.id, RelationKind.RELATED, 2)
+        assertFalse(maker.id in organizer.suggestions(first.id).map { it.itemId })
+
+        val part = organizer.saveAsItem(first.id, EntryType.RECIPE, "Soup", "1 l water", 3)!!
+        assertEquals(Privacy.PRIVATE, part.privacy)
+        assertEquals("1 l water", EntryFields.read(knowledge.entry(part.id)!!.fields)["ingredients"])
+        val link = knowledge.observeRelated(part.id).first().single()
+        assertEquals(RelationKind.EXTRACTED_FROM, link.kind)
+        assertEquals(first.id, link.itemId)
+        assertNull(organizer.saveAsItem(first.id, EntryType.PLACE, " ", "x", 4))
+    }
+
+    @Test
+    fun manualCorrectionsSurviveReadingAgain(): Unit = runBlocking {
+        val saved = item("Draft name", "Ingredients\n1 kg rice")
+        repository.edit(saved.id, 2) { it.copy(title = "My title", titleEdited = true) }
+        organizer.setEntry(saved.id, EntryType.RECIPE, EntryStatus.DONE, mapOf("ingredients" to "2 kg rice"), "", 3)
+        organizer.addCard(saved.id, "Q", "A", 10, 3)
+        val pipeline = AnalysisPipeline(repository, ContentExtractor(repository.attachments, Ocr(targetContext)))
+        pipeline.analyze(saved.id)
+        // Changed words are read again too.
+        repository.edit(saved.id, 4) { it.copy(body = "Ingredients\n3 kg rice") }
+        pipeline.analyze(saved.id)
+        assertEquals("My title", repository.items.get(saved.id)!!.title)
+        val entry = knowledge.entry(saved.id)!!
+        assertEquals(EntryType.RECIPE, entry.type)
+        assertEquals(EntryStatus.DONE, entry.status)
+        assertEquals(listOf("2 kg rice"), organizer.recipe(saved.id)!!.lines)
+        assertEquals("A", knowledge.cards(saved.id).single().back)
+    }
+
+    @Test
+    fun newTypesAndPlanOrderComeBackFromABackup(): Unit = runBlocking {
+        val bill = item("Synthetic bill")
+        organizer.setEntry(bill.id, EntryType.BILL, EntryStatus.DONE, mapOf("price" to "10", "paidOn" to "2027-01-02"), "", 1)
+        organizer.addToPlan("Alpha", null, null, "a")
+        organizer.addToPlan("Beta", null, null, "b")
+        organizer.movePlan("Beta", up = true)
+        val archive = ByteArrayOutputStream()
+        Backup(repository, iterations = 1_000).export(archive, "synthetic passphrase".toCharArray())
+        TestLibrary().use { other ->
+            Backup(other.repository, iterations = 1_000)
+                .restore(ByteArrayInputStream(archive.toByteArray()), "synthetic passphrase".toCharArray())
+            val restored = other.repository.knowledge
+            assertEquals(listOf("Synthetic bill"), restored.observeShelf(EntryType.BILL).first().map { it.title })
+            assertEquals(listOf("Beta", "Alpha"), Organizer.planOrder(restored.planEntries()))
+        }
     }
 }

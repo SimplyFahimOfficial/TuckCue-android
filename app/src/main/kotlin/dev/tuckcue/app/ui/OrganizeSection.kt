@@ -36,6 +36,9 @@ fun shelfTitle(type: EntryType) = when (type) {
     EntryType.PLACE -> "Places"
     EntryType.EVENT -> "Events and deadlines"
     EntryType.PROJECT -> "Projects"
+    EntryType.MUSIC -> "Music to hear"
+    EntryType.GUIDE -> "Guides"
+    EntryType.BILL -> "Bills"
 }
 
 /** Types and smart collections, at the top of the Library. */

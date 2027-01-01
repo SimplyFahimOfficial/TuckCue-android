@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tuckcue.app.R
+import dev.tuckcue.app.planning.Organizer
 import dev.tuckcue.app.storage.Planned
 
 /** Named plans such as meals, a trip or a routine, each a list the owner orders. */
@@ -42,13 +43,19 @@ fun PlanScreen(viewModel: MainViewModel) {
     var editing by rememberSaveable { mutableStateOf<Long?>(null) }
     var deleting by rememberSaveable { mutableStateOf<Long?>(null) }
     var deletingPlan by rememberSaveable { mutableStateOf<String?>(null) }
+    var renamingPlan by rememberSaveable { mutableStateOf<String?>(null) }
     val all = rows.orEmpty()
+    val plans = Organizer.planOrder(all.map { it.entry })
+    val byPlan = all.groupBy { it.entry.plan }
 
     TopBar("Plan")
     Page {
         item(key = "actions") {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                 Button(onClick = { adding = "" }) { Text("New entry") }
+                if (plans.none { it.equals(Organizer.PANTRY, ignoreCase = true) }) {
+                    OutlinedButton(onClick = { adding = Organizer.PANTRY }) { Text("Add to pantry") }
+                }
                 OutlinedButton(onClick = { viewModel.open(Route.STUDY) }) { Text("Study cards") }
             }
         }
@@ -56,14 +63,38 @@ fun PlanScreen(viewModel: MainViewModel) {
         if (rows != null && all.isEmpty()) {
             item { EmptyState(R.drawable.ic_checklist, "No plans yet.", "Plan meals, a trip or a routine. Items can be added from their own screen.") }
         }
-        all.groupBy { it.entry.plan }.forEach { (plan, entries) ->
+        plans.forEach { plan ->
+            val entries = byPlan.getValue(plan)
             item(key = "plan:$plan") {
                 SectionHeader(plan)
+                if (plan.equals(Organizer.PANTRY, ignoreCase = true)) {
+                    Text(
+                        "Write the amount first, such as “2 kg rice”. Tick what has run out. Grocery lists leave out what is here.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                     TextButton(onClick = { adding = plan }) { Text("Add entry") }
                     TextButton(onClick = {
                         knowledge.makeNote(viewModel::open, "This plan is empty.") { planChecklist(plan, System.currentTimeMillis()) }
                     }) { Text("Make checklist note") }
+                    TextButton(onClick = { renamingPlan = plan }) { Text("Rename plan") }
+                    if (entries.any { it.entry.done }) {
+                        TextButton(onClick = { knowledge.act { resetPlan(plan); null } }) { Text("Uncheck all") }
+                    }
+                    if (plans.size > 1) {
+                        fun Modifier.named(action: String) = semantics { contentDescription = "$action: $plan" }
+                        TextButton(
+                            enabled = plan != plans.first(),
+                            onClick = { knowledge.act { movePlan(plan, up = true); null } },
+                            modifier = Modifier.named("Move plan up"),
+                        ) { Text("Plan up") }
+                        TextButton(
+                            enabled = plan != plans.last(),
+                            onClick = { knowledge.act { movePlan(plan, up = false); null } },
+                            modifier = Modifier.named("Move plan down"),
+                        ) { Text("Plan down") }
+                    }
                     TextButton(onClick = { deletingPlan = plan }) { Text("Delete plan") }
                 }
             }
@@ -87,6 +118,11 @@ fun PlanScreen(viewModel: MainViewModel) {
     deleting?.let { id ->
         ConfirmDialog("Delete entry?", "A linked item stays in the library.", "Delete", onDismiss = { deleting = null }) {
             knowledge.write { dropPlanEntry(id) }
+        }
+    }
+    renamingPlan?.let { plan ->
+        NameDialog("Rename plan", plan, onDismiss = { renamingPlan = null }) { name, _ ->
+            knowledge.act { if (renamePlan(plan, name)) null else "Another plan already has that name." }
         }
     }
     deletingPlan?.let { plan ->
