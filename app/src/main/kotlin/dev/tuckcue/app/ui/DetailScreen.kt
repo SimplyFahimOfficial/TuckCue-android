@@ -208,6 +208,18 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
             MediaSection(viewModel, item, state.attachments)
             val page by remember(item.id) { online.source(item.id) }.collectAsStateWithLifecycle(null)
             AiSection(viewModel, online, item, reader = page?.article?.isNotEmpty() == true || page?.recipe?.isNotEmpty() == true)
+            if (!trashed) {
+                val media = mediaViewModel()
+                val segments by remember(item.id) { media.segments(item.id) }.collectAsStateWithLifecycle(emptyList())
+                val readable = (item.body.isNotBlank() && item.body != item.sourceUrl) || item.extractedText.isNotBlank() ||
+                    page?.hasContent == true || state.attachments.any { !it.extractedText.isNullOrBlank() } || segments.isNotEmpty()
+                if (readable) {
+                    val assistant = assistantViewModel()
+                    OutlinedButton(onClick = { assistant.summarize(item.id); viewModel.tab(Route.ASSISTANT) }) {
+                        Text("Summarise on this phone")
+                    }
+                }
+            }
 
             if (state.attachments.isNotEmpty()) SectionHeader("Attachments (${state.attachments.size})")
             state.attachments.forEach { file ->

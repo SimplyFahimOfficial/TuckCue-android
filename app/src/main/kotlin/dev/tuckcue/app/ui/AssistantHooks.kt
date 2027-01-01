@@ -62,7 +62,7 @@ import dev.tuckcue.app.assistant.TurnView
 import dev.tuckcue.app.tasks.Briefing
 
 @Composable
-private fun assistantViewModel(): AssistantViewModel {
+fun assistantViewModel(): AssistantViewModel {
     val activity = LocalActivity.current as ComponentActivity
     return remember(activity) { ViewModelProvider(activity)[AssistantViewModel::class.java] }
 }
