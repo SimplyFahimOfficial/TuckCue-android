@@ -13,6 +13,10 @@ data class Group(val typed: String, val direct: List<String>, val related: List<
 }
 
 object QueryPlan {
+    /** Most synonyms and narrower words searched for one group, which bounds the size of the match expression. */
+    const val MAX_SAME = 24
+    const val MAX_NARROWER = 64
+
     /** Groups the words of a query: known phrases become one group, words that carry nothing are dropped. */
     fun of(terms: List<String>): List<Group> {
         val folded = terms.map(Lexicon::fold)
@@ -44,7 +48,7 @@ object QueryPlan {
         val direct = LinkedHashSet(Multilingual.expand(term))
         Morphology.forms(folded).forEach { direct += it + Multilingual.EXACT }
         val key = lookup(folded)
-        val same = key?.let(Lexicon::sameAs).orEmpty()
+        val same = key?.let(Lexicon::sameAs).orEmpty().take(MAX_SAME)
         if (whole && key != null && direct.remove(term)) direct += term + Multilingual.EXACT
         // A short English word such as "pet" must not be read by sound as the Hindi for stomach.
         if (key != null && folded.length <= 3 && Lexicon.narrowerThan(key).isNotEmpty()) {
@@ -57,7 +61,7 @@ object QueryPlan {
     private fun phrase(words: List<String>): Group {
         val typed = words.joinToString(" ")
         val key = lookup(Lexicon.fold(typed))!!
-        val same = Lexicon.sameAs(key)
+        val same = Lexicon.sameAs(key).take(MAX_SAME)
         val direct = LinkedHashSet<String>()
         direct += variants(Lexicon.fold(typed))
         (listOf(key) + same).forEach { direct += variants(it) }
@@ -74,7 +78,7 @@ object QueryPlan {
     }
 
     private fun related(keys: List<String>, direct: Set<String>): List<String> =
-        keys.flatMap(Lexicon::narrowerThan).flatMap(::variants).distinct() - direct
+        keys.flatMap(Lexicon::narrowerThan).distinct().take(MAX_NARROWER).flatMap(::variants).distinct() - direct
 
     /** [phrase] as the lexicon knows it, trying the singular of its last word. */
     private fun lookup(phrase: String): String? {
@@ -88,7 +92,7 @@ object QueryPlan {
     /** A lexicon word as search terms: whole words and plurals, but Indic words keep their case endings. */
     private fun variants(word: String): List<String> {
         val exact = Multilingual.EXACT
-        if (word.any { it >= '\u0900' }) return listOf(if (word.length >= 3) word else "$word$exact")
+        if (word.any { it >= '\u0900' }) return listOf(if (word.length >= 3 && word !in Lexicon.WHOLE) word else "$word$exact")
         val plural = when {
             word.length < 3 -> emptyList()
             word.endsWith("y") && word[word.length - 2] !in "aeiou" -> listOf(word.dropLast(1) + "ies")
