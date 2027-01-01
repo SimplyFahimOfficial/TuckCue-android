@@ -83,10 +83,11 @@ object Ingredients {
         var unit = word?.let { UNITS[it.groupValues[1].lowercase()] }.orEmpty()
         // "2nd", "2%" or "1/2-inch" are not amounts of anything.
         if (unit.isEmpty() && rest.isNotEmpty() && rest[0] != ' ' && rest[0] != '(') return asWritten
-        // "2 cans 400 g" counts cans, so a weight there is only their size, unless it is joined on as something else.
+        // "2 cans 400 g" counts cans, so one weight there is only their size, unless it is joined on as something else.
         val later = rest.replace(BRACKETED, " ")
-        val second = SECOND.find(later)
-        if (second != null && (unit !in PACKAGES || JOINED.containsMatchIn(later.take(second.range.first)))) return asWritten
+        val weights = SECOND.findAll(later).toList()
+        val size = unit in PACKAGES && weights.size == 1 && !JOINED.containsMatchIn(later.take(weights[0].range.first))
+        if (weights.isNotEmpty() && !size) return asWritten
         if (unit.isNotEmpty()) {
             var after = rest.substring(word!!.range.last + 1).trim()
             if (MORE.containsMatchIn(after) || after.startsWith("/")) return asWritten
