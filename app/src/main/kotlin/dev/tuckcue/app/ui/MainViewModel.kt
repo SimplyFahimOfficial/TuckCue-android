@@ -583,7 +583,7 @@ class MainViewModel @JvmOverloads constructor(
     val waitingCaptures = MutableStateFlow<List<File>>(emptyList())
 
     private suspend fun listWaitingCaptures() = withContext(Dispatchers.IO) {
-        waitingCaptures.value = MediaTemp.pending(app).listFiles().orEmpty().toList()
+        waitingCaptures.value = MediaTemp.finished(MediaTemp.pending(app))
     }
 
     fun findWaitingCaptures() = run { listWaitingCaptures() }

@@ -165,13 +165,17 @@ object Briefing {
         prefs(context).edit().putLong("last", today.toEpochDay())
             .apply { if (weekly) putLong("lastWeekly", today.toEpochDay()) }.apply()
         schedule(context)
-        val named = !AppLock.isEnabled(context)
-        if (picks.isNotEmpty()) {
-            lines += if (named) picks.joinToString("\n") { "${it.reason.label}: ${it.title}" } else "${picks.size} to look at again"
-        }
-        if (lines.isEmpty()) return
+        if (lines.isEmpty() && picks.isEmpty()) return
         picks.forEach { db.knowledge().put(Resurfaced(it.id, millis)) }
-        post(context, if (weekly) R.string.weekly_title else R.string.briefing_title, lines.joinToString("\n"), if (named) picks else emptyList())
+        // The lock is read after the writes, and held against redact() until posted, so a summary naming
+        // items cannot appear after app lock turned on.
+        synchronized(this) {
+            val named = !AppLock.isEnabled(context)
+            if (picks.isNotEmpty()) {
+                lines += if (named) picks.joinToString("\n") { "${it.reason.label}: ${it.title}" } else "${picks.size} to look at again"
+            }
+            post(context, if (weekly) R.string.weekly_title else R.string.briefing_title, lines.joinToString("\n"), if (named) picks else emptyList())
+        }
     }
 
     private fun post(context: Context, title: Int, text: String, named: List<Pick>) {
@@ -207,5 +211,7 @@ object Briefing {
     }
 
     /** Takes a posted summary down, for when app lock turns on and it may name items. */
-    fun redact(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION)
+    fun redact(context: Context) = synchronized(this) {
+        context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION)
+    }
 }

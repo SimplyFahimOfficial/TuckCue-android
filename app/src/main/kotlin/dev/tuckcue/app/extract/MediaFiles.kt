@@ -245,13 +245,21 @@ fun stripMp3Tags(bytes: ByteArray): ByteArray {
 
 /** Plaintext that has to exist for a while. All but [pending] is swept at the next start. */
 object MediaTemp {
-    fun recordings(context: android.content.Context) = File(context.noBackupFilesDir, "recording")
     fun tracks(context: android.content.Context) = File(context.cacheDir, "media-tmp")
     /** Shared with the camera app through the FileProvider; see res/xml/file_paths.xml. */
     fun captures(context: android.content.Context) = File(context.cacheDir, "capture")
 
-    /** Finished recordings and photos not yet saved. Never swept: until saved this is the only copy. */
+    /**
+     * Recordings and photos not yet saved. One still being recorded ends in [PART]; finishing it is a
+     * rename within this directory, which needs no space. Only unfinished ones are ever swept: until
+     * saved, a finished one is the only copy.
+     */
     fun pending(context: android.content.Context) = File(context.noBackupFilesDir, "pending")
+
+    const val PART = ".part"
+
+    /** The finished captures in [dir]. */
+    fun finished(dir: File): List<File> = dir.listFiles().orEmpty().filterNot { it.name.endsWith(PART) }
 
     /** Moves a finished capture out of reach of [sweep]. Its new file name becomes the item's title. */
     fun keep(context: android.content.Context, file: File, title: String): File {
@@ -267,7 +275,7 @@ object MediaTemp {
      * than an hour old is left for it.
      */
     fun sweep(context: android.content.Context, now: Long = System.currentTimeMillis()) {
-        recordings(context).deleteRecursively()
+        pending(context).listFiles()?.filter { it.name.endsWith(PART) }?.forEach { it.delete() }
         tracks(context).deleteRecursively()
         captures(context).listFiles()?.filter { it.lastModified() < now - 3_600_000L }?.forEach { it.delete() }
     }

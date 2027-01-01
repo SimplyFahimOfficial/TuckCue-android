@@ -210,10 +210,7 @@ class MediaViewModel(application: Application, private val saved: SavedStateHand
     /** Call only with the microphone permission granted. False if the microphone cannot be used. */
     fun startRecording(): Boolean {
         if (recorder != null) return true
-        val dir = MediaTemp.recordings(app).apply { mkdirs() }
-        // Made now, so keeping the finished capture cannot fail for lack of space for a directory.
-        MediaTemp.pending(app).mkdirs()
-        val file = File(dir, "${UUID.randomUUID()}.m4a")
+        val file = File(MediaTemp.pending(app).apply { mkdirs() }, "${UUID.randomUUID()}.m4a${MediaTemp.PART}")
         @Suppress("DEPRECATION")
         val next = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(app) else MediaRecorder()
         return try {

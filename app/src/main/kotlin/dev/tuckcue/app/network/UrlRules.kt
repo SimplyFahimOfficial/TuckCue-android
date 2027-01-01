@@ -109,7 +109,10 @@ object UrlRules {
      * so it is judged by the same rules. Values encoded more than once are decoded again.
      */
     private fun carried(url: HttpUrl): List<HttpUrl> {
-        val values = (0 until url.querySize).mapNotNull(url::queryParameterValue) + url.pathSegments + listOfNotNull(url.fragment)
+        // A link written unescaped in the path spans several segments, sometimes with "//" collapsed to "/".
+        val path = url.pathSegments.joinToString("/")
+        val values = (0 until url.querySize).mapNotNull(url::queryParameterValue) + url.pathSegments + listOfNotNull(url.fragment) +
+            path + path.replace(COLLAPSED, "$1//")
         return values.mapNotNull { value ->
             var text = value
             repeat(MAX_NESTING) {
@@ -123,6 +126,7 @@ object UrlRules {
     }
 
     private const val MAX_NESTING = 3
+    private val COLLAPSED = Regex("(?i)(https?:)/(?!/)")
     private val NESTED = Regex("(?i)(https?:)?//[a-z0-9.-]+\\.[a-z]{2,}[^\\s\"'<>]*")
 
     /** A long unbroken run mixing cases and digits is a capability, not a title. */

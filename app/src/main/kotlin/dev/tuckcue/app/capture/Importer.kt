@@ -9,6 +9,7 @@ import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
+import dev.tuckcue.app.extract.MediaTemp
 import dev.tuckcue.app.analysis.AnalysisPipeline
 import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.storage.CaptureStatus
@@ -251,7 +252,7 @@ class Importer(
     suspend fun saveWaitingCaptures(dir: File): String? {
         var saved = 0
         var problem: String? = null
-        dir.listFiles().orEmpty().forEach { file ->
+        MediaTemp.finished(dir).forEach { file ->
             try {
                 if (saveCapture(file) != null) saved++
             } catch (e: CancellationException) {

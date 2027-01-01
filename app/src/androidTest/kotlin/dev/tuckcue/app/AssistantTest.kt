@@ -1,5 +1,6 @@
 package dev.tuckcue.app
 
+import dev.tuckcue.app.storage.Reminder
 import dev.tuckcue.app.storage.SegmentKind
 import dev.tuckcue.app.storage.EntryFields
 import dev.tuckcue.app.storage.ContentSegment
@@ -61,6 +62,15 @@ class AssistantTest {
         assertEquals(setOf("Submit form"), answer.titles())
         assertTrue(answer.hits.single().why.startsWith("Due "))
         assertEquals(1, answer.total)
+    }
+
+    @Test
+    fun anOverdueReminderOnANoteIsOverdue(): Unit = runBlocking {
+        val note = add("Library books")
+        repository.reminders.insert(
+            Reminder(itemId = note.id, text = "Return them", startLocal = "2020-01-01T09:00", nextAt = now - 86_400_000),
+        )
+        assertEquals(setOf("Library books"), ask("what is overdue").titles())
     }
 
     @Test

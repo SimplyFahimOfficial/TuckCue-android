@@ -202,12 +202,12 @@ class Assistant(
             val to = due.to ?: Long.MAX_VALUE
             val any = mutableListOf("items.dueDay BETWEEN ? AND ?")
             val args = mutableListOf<Any>(from, to)
-            // "Overdue" means the owner's own due dates, not every past date written anywhere.
+            any += "EXISTS(SELECT 1 FROM reminders WHERE reminders.itemId = items.id AND state = 'SCHEDULED' " +
+                "AND COALESCE(snoozedUntil, nextAt) >= ? AND COALESCE(snoozedUntil, nextAt) < ?)"
+            args += due.from?.let(::millis) ?: 0L
+            args += millis(to + 1)
+            // "Overdue" means the owner's own due dates and reminders, not every past date written anywhere.
             if (due.from != null) {
-                any += "EXISTS(SELECT 1 FROM reminders WHERE reminders.itemId = items.id AND state = 'SCHEDULED' " +
-                    "AND COALESCE(snoozedUntil, nextAt) >= ? AND COALESCE(snoozedUntil, nextAt) < ?)"
-                args += millis(from)
-                args += millis(to + 1)
                 if (!taskOnly) {
                     any += "EXISTS(SELECT 1 FROM facts WHERE facts.itemId = items.id AND type IN ('DATE', 'ACTION') " +
                         "AND state != 'DISMISSED' AND value BETWEEN ? AND ?)"

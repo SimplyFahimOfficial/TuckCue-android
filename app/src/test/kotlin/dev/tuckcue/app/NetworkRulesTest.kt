@@ -16,6 +16,17 @@ import java.net.InetAddress
 
 class NetworkRulesTest {
     @Test
+    fun aPrivateLinkWrittenAcrossPathSegmentsIsStillJudged() {
+        for (url in listOf(
+            "https://reader.example.org/https://docs.google.com/document/d/synthetic",
+            "https://reader.example.org/go/https:/drive.google.com/file/d/synthetic",
+        )) {
+            assertTrue(url, UrlRules.sensitive(url))
+        }
+        assertFalse(UrlRules.sensitive("https://reader.example.org/https://example.com/an/article"))
+    }
+
+    @Test
     fun offlineClosesEveryPurposeAndOnlyCloudOpensAi() {
         for (purpose in Purpose.entries) {
             for (connection in Connection.entries) {

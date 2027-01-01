@@ -1,5 +1,8 @@
 package dev.tuckcue.app
 
+import dev.tuckcue.app.storage.ContentSegment
+import dev.tuckcue.app.storage.putReading
+import dev.tuckcue.app.storage.deleteSegment
 import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.extract.Ocr
 import dev.tuckcue.app.extract.ContentExtractor
@@ -270,6 +273,28 @@ class MediaQueueTest {
         transport.mediaReplies += heard("frist again", "second again")
         online.run()
         assertEquals("first line\nsecond again", item(item.id).extractedText)
+    }
+
+    @Test
+    fun removingTranscriptWordsCancelsWhatWasApprovedWithThem() = test {
+        val item = recording()
+        assertNull(approve(item))
+        transport.mediaReplies += heard("keep this", "secret words")
+        online.run()
+        assertNull(online.ai.approve(item.id, online.ai.draft(item.id)!!.text, reviewed = false))
+        assertTrue(repository.online.job(item.id) != null)
+        repository.deleteSegment(segments(item.id).last().id)
+        assertNull(repository.online.job(item.id))
+    }
+
+    @Test
+    fun readingAPlaceAgainKeepsTheCorrectionAlone() = test {
+        val item = recording()
+        val read = ContentSegment(itemId = item.id, kind = SegmentKind.FRAME, startMs = 1_000, text = "wrnog", source = "x", createdAt = 1)
+        assertTrue(repository.putReading(read))
+        repository.editSegment(segments(item.id).single().id, "wrong")
+        assertTrue(repository.putReading(read))
+        assertEquals(listOf("wrong"), segments(item.id).map { it.text })
     }
 
     @Test

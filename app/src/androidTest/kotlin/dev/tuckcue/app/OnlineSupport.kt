@@ -104,6 +104,8 @@ class OnlineFixture(val library: TestLibrary = TestLibrary()) : AutoCloseable {
     val settings = OnlineSettings(targetContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE))
     val credentialDir = File(library.vaultDir.parentFile, "credentials")
     val credentials = Credentials(Vault(credentialDir, alias = "tuckcue.test.provider.$id"))
+    /** Called whenever the network gate is read, to act between a check and the write after it. */
+    var onConnection: (() -> Unit)? = null
     var connection = Connection.UNMETERED
     var time = System.currentTimeMillis()
     val fetcher = FakeFetcher()
@@ -119,7 +121,7 @@ class OnlineFixture(val library: TestLibrary = TestLibrary()) : AutoCloseable {
     /** What a new process has: the same database, settings and keys, and nothing in memory. */
     fun restart() {
         online = Online(
-            targetContext, repository, settings, credentials, fetcher, transport, { connection }, schedule = false, now = { time },
+            targetContext, repository, settings, credentials, fetcher, transport, { onConnection?.invoke(); connection }, schedule = false, now = { time },
         )
     }
 

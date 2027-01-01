@@ -19,6 +19,9 @@ suspend fun Repository.transcript(itemId: Long, attachmentId: Long): String = kn
 suspend fun Repository.syncTranscript(itemId: Long, attachmentId: Long, note: String = "") = db.withWriteTransaction {
     val text = transcript(itemId, attachmentId)
     val status = if (note.isEmpty()) AnalysisStatus.LOCAL_COMPLETE else AnalysisStatus.PARTIAL
+    val before = if (attachmentId != 0L) library.attachment(attachmentId)?.extractedText else items.get(itemId)?.extractedText
+    // Words already approved for sending, or quoted in a result, may just have been removed.
+    if (!before.isNullOrBlank() && before != text) dropStaleAnalysis(itemId)
     if (attachmentId != 0L) {
         if (library.attachment(attachmentId)?.itemId == itemId) setAttachmentText(attachmentId, text, status, note)
     } else {
@@ -46,10 +49,13 @@ suspend fun Repository.putReading(segment: ContentSegment): Boolean = db.withWri
     if (segment.attachmentId != 0L && library.attachment(segment.attachmentId)?.itemId != segment.itemId) {
         return@withWriteTransaction false
     }
-    knowledge.segments(segment.itemId).filter {
-        !it.edited && it.kind == segment.kind && it.attachmentId == segment.attachmentId &&
+    val samePlace = knowledge.segments(segment.itemId).filter {
+        it.kind == segment.kind && it.attachmentId == segment.attachmentId &&
             it.page == segment.page && it.startMs == segment.startMs && it.region == segment.region
-    }.forEach { knowledge.dropSegment(it.id) }
+    }
+    // The owner's correction stands; reading the place again would bring the wrong words back beside it.
+    if (samePlace.any { it.edited }) return@withWriteTransaction true
+    samePlace.forEach { knowledge.dropSegment(it.id) }
     knowledge.insert(segment)
     refreshIndex(segment.itemId)
     true

@@ -196,7 +196,7 @@ object ResponseValidator {
      * ratios, and space-separated thousands such as "1 500".
      */
     private val NUMERIC_TOKEN = Regex(
-        "(?<![\\d.,'/:\u2044])\\d{1,3}(?: \\d{3}(?!\\d))+(?:\\.\\d+)?|(?:(?<![\\d\\p{L}])\\.)?\\d+(?:[.,'/:\u2044]\\d+)*",
+        "(?<![\\d.,'/:\u2044])\\d{1,3}(?: \\d{3}(?!\\d))+(?:[.,'/:\u2044]\\d+)*|(?:(?<![\\d\\p{L}])\\.)?\\d+(?:[.,'/:\u2044]\\d+)*",
     )
 
     /** The ways a whole number is written. Anything else, such as "12,50" or "1/2", states no value. */

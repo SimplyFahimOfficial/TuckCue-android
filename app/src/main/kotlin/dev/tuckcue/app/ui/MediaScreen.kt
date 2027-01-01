@@ -70,7 +70,8 @@ fun MediaScreen(viewModel: MainViewModel, id: Long) {
     val job by remember(id) { media.job(id) }.collectAsStateWithLifecycle(null)
     val current = item ?: return Loading()
     val files = mediaFiles(current, attachments).filter { it.kind != Kind.PDF }
-    var shown by rememberSaveable(id) { mutableLongStateOf(media.shown) }
+    // media.shown survives process death and is what the item screen sets, so nothing else is restored over it.
+    var shown by remember(id) { mutableLongStateOf(media.shown) }
     val file = files.find { it.attachmentId == shown } ?: files.firstOrNull()
     if (file == null || current.deletedAt != null) {
         EmptyState(dev.tuckcue.app.R.drawable.ic_file, "Nothing to show", "This item has no picture, recording or video.")

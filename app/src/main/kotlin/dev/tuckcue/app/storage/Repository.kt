@@ -220,6 +220,14 @@ class Repository(
             .forEach { knowledge.moveSegment(it.id, twin.id, it.attachmentId) }
     }
 
+    /** For content that changed without a new revision: a waiting text request and what it said about the item. */
+    internal suspend fun dropStaleAnalysis(itemId: Long) {
+        online.dropJob(itemId)
+        if (online.result(itemId)?.auto != false) return
+        online.dropResult(itemId)
+        items.get(itemId)?.let { items.update(it.copy(summary = "", tags = "", aiRevision = 0)) }
+    }
+
     private suspend fun dropRequests(itemId: Long) {
         online.dropJob(itemId)
         knowledge.dropMediaJob(itemId)

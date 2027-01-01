@@ -93,6 +93,23 @@ class CaptureSaveTest {
     }
 
     @Test
+    fun theStartupSweepTakesOnlyTheRecordingStillBeingMade() {
+        val pending = MediaTemp.pending(targetContext).apply { mkdirs() }
+        val unfinished = File(pending, "${UUID.randomUUID()}.m4a${MediaTemp.PART}").apply { writeBytes(bytes) }
+        val finished = File(pending, "${UUID.randomUUID()}.m4a").apply { writeBytes(bytes) }
+        try {
+            assertTrue(finished in MediaTemp.finished(pending))
+            assertFalse(unfinished in MediaTemp.finished(pending))
+            MediaTemp.sweep(targetContext)
+            assertFalse(unfinished.exists())
+            assertTrue(finished.exists())
+        } finally {
+            unfinished.delete()
+            finished.delete()
+        }
+    }
+
+    @Test
     fun theStartupSweepLeavesWaitingCaptures() {
         val title = "Photo ${UUID.randomUUID()}.jpg"
         val first = MediaTemp.keep(targetContext, recording("a"), title)

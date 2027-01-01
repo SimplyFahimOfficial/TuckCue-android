@@ -190,6 +190,8 @@ class AiProviderTest {
         assertTrue(keeps("1500", "₹1,500", "Fee: ₹1,500."))
         assertTrue(keeps("150000", "1,50,000", "Pay ₹1,50,000, then wait."))
         assertTrue(keeps("1500", "1 500", "Fee 1 500 rupees"))
+        // The decimal comma belongs to the space-grouped number, so stopping before it cuts it in two.
+        assertFalse(keeps("1500", "1 500", "Total 1 500,50 €"))
         assertTrue(keeps("50.99", "$50.99", "Only $50.99!"))
         assertTrue(keeps("500", "Rs.500", "Rs.500/- only"))
         assertTrue(keeps("500", "500", "(500)"))

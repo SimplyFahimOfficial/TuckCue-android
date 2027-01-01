@@ -8,6 +8,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import dev.tuckcue.app.extract.MediaTemp
 import dev.tuckcue.app.tasks.Schedule
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
@@ -89,7 +90,7 @@ class Backup(
             }
             // Editor text not yet applied to an item is not in the archive.
             val drafts = repository.library.draftCount()
-            val captures = pending?.list()?.size ?: 0
+            val captures = pending?.let(MediaTemp::finished)?.size ?: 0
             val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
             val header = header(salt, iterations)
             val aead = streamingAead(key(passphrase, salt, iterations))

@@ -1,6 +1,8 @@
 package dev.tuckcue.app
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.tuckcue.app.policy.Budget
+import dev.tuckcue.app.policy.UsageMeter
 import dev.tuckcue.app.analysis.AiExtraction
 import dev.tuckcue.app.analysis.AiQueue
 import dev.tuckcue.app.analysis.HttpReply
@@ -226,6 +228,22 @@ class AiQueueTest {
         assertTrue(ai.retry(saved.id, fixture.job(saved.id)!!.requestId))
         online.run()
         assertNotNull(fixture.result(saved.id))
+    }
+
+    @Test
+    fun budgetTakenByAnotherRequestAfterTheCheckIsNotOverspent(): Unit = runBlocking {
+        fixture.cloud()
+        val saved = item("late budget")
+        assertNull(approve(saved))
+        // The gate is read after the day's usage and before the reservation, where a cloud answer can slip in.
+        fixture.onConnection = {
+            fixture.onConnection = null
+            runBlocking { UsageMeter(repository, fixture.settings).reserve(Budget.day(fixture.time), ProviderId.GROQ, 10_000_000) }
+        }
+        // Only the text queue, so that it is the one reading the gate.
+        ai.run()
+        assertTrue(transport.bodies.isEmpty())
+        assertTrue(fixture.job(saved.id)!!.note, "budget" in fixture.job(saved.id)!!.note.lowercase())
     }
 
     @Test

@@ -266,13 +266,16 @@ class AiQueue(
         // provider, model and consent are read again in the same write.
         val sending = job.copy(attempts = job.attempts + 1, note = "Sending…")
         val day = Budget.day(time)
+        var fits = true
         val stillWanted = repository.db.withWriteTransaction {
+            // Another kind of request may have taken the rest of the day since the check above.
+            fits = meter.fits(meter.used(day, provider), provider, estimate, job.auto)
             val current = repository.items.get(job.itemId)
             val unchanged = online.job(job.itemId) == job && current != null && current.deletedAt == null &&
                 current.revision == job.revision && repository.effectivePrivacy(current) == job.privacy &&
                 settings.provider == provider && settings.model(provider) == job.model &&
                 (!job.auto || settings.consent == provider) && settings.mode == NetworkMode.CLOUD
-            if (unchanged) {
+            if (unchanged && fits) {
                 online.put(sending)
                 meter.reserve(day, provider, estimate)
             }
@@ -280,6 +283,7 @@ class AiQueue(
         }
         // Whatever changed it also asks for another run.
         if (!stillWanted) return null
+        if (!fits) return note(job, "$BUDGET_NOTE. Waiting until it resets.", Budget.nextDay(time))
         val outcome = try {
             providerFor(provider, job.model, credential).extract(content)
         } catch (e: CancellationException) {
