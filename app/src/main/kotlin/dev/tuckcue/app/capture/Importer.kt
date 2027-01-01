@@ -29,9 +29,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -209,6 +212,51 @@ class Importer(
     }
 
     suspend fun saveFile(source: OpenedSource, caption: String? = null): Saved = saveFiles(listOf(source), caption).single()
+
+    private val savingCapture = Mutex()
+
+    /**
+     * Saves a finished recording or photo from app-private storage, and deletes that plaintext only
+     * once an item holds it. No row exists before the copy is complete, so a retry leaves nothing
+     * behind. Null if the file is already gone. Throws if it cannot be saved now; the file then stays.
+     */
+    suspend fun saveCapture(file: File): Item? = savingCapture.withLock {
+        withContext(Dispatchers.IO) {
+            if (!file.isFile) return@withContext null
+            if (file.length() > context.filesDir.usableSpace - SPARE_BYTES) throw IOException("ENOSPC")
+            val stored = file.inputStream().use { repository.attachments.write(it) }
+            try {
+                val mime = if (file.extension == "jpg") "image/jpeg" else "audio/mp4"
+                // The same bytes already saved: an earlier run stopped before deleting the plaintext.
+                val item = repository.items.bySha(stored.sha256, 0) ?: repository.insert(
+                    Item(
+                        kind = kindFor(mime, file.name), title = file.name, attachment = stored.name, sizeBytes = stored.size,
+                        sha256 = stored.sha256, mime = mime, createdAt = now(),
+                    ),
+                ).also { analyze(it.id) }
+                file.delete()
+                item
+            } finally {
+                withContext(NonCancellable) { repository.discardIfUnused(stored.name) }
+            }
+        }
+    }
+
+    /** Tries again for every capture still waiting in [dir]. Returns what to tell the owner, if anything. */
+    suspend fun saveWaitingCaptures(dir: File): String? {
+        var saved = 0
+        var problem: String? = null
+        dir.listFiles().orEmpty().forEach { file ->
+            try {
+                if (saveCapture(file) != null) saved++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                problem = captureNotSaved("A recording or photo", e)
+            }
+        }
+        return problem ?: "Saved $saved waiting recording(s) or photo(s).".takeIf { saved > 0 }
+    }
 
     /** Not cancellable: rows committed but never returned would stay COPYING until the next start. */
     private suspend fun record(files: List<Pair<String, String?>>, caption: String?): List<Item> = withContext(NonCancellable) {
@@ -427,6 +475,11 @@ class Importer(
         private const val NO_SPACE = "Not enough free storage. Free some space and share it again."
         private const val UNNAMED = "Shared file"
         private const val INTERRUPTED = "Copy was interrupted. Share it again."
+
+        fun captureNotSaved(what: String, e: Exception): String {
+            val why = if (e.isOutOfSpace()) "not enough free storage" else e.javaClass.simpleName
+            return "$what not saved ($why). It is kept on this phone and tried again when TuckCue next starts."
+        }
 
         fun kindFor(mime: String?, name: String): Kind = when {
             mime?.startsWith("image/") == true -> Kind.IMAGE

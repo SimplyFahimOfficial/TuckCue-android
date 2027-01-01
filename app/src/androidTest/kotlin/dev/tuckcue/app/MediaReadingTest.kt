@@ -8,6 +8,12 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.tuckcue.app.analysis.AnalysisPipeline
+import dev.tuckcue.app.analysis.Part
+import dev.tuckcue.app.analysis.ProviderId
+import dev.tuckcue.app.analysis.Selection
+import dev.tuckcue.app.extract.frameTimes
+import dev.tuckcue.app.extract.payload
+import dev.tuckcue.app.extract.readVideoFrames
 import dev.tuckcue.app.analysis.Region
 import dev.tuckcue.app.extract.ContentExtractor
 import dev.tuckcue.app.extract.MediaFile
@@ -45,7 +51,9 @@ class MediaReadingTest {
     fun theDataSourceReadsEncryptedBytesAtAnyPosition() = test {
         val plain = Random(1).nextBytes(200_000)
         val stored = repository.attachments.write(plain.inputStream())
-        assertFalse(File(attachmentDir, stored.name).readBytes().size == plain.size)
+        val onDisk = File(attachmentDir, stored.name).readBytes()
+        assertFalse(onDisk.size == plain.size)
+        assertFalse(String(onDisk, Charsets.ISO_8859_1).contains(String(plain, 100_000, 64, Charsets.ISO_8859_1)))
         repository.attachments.mediaSource(stored.name, stored.size).use { source ->
             assertEquals(plain.size.toLong(), source.size)
             // Across Tink's 64 KiB segments, backwards, and into a non-zero offset of the buffer.
@@ -68,7 +76,7 @@ class MediaReadingTest {
     }
 
     /** One second of synthetic silence as AAC in MP4, standing in for the sound of a video. */
-    private fun aac(): ByteArray {
+    private fun aac(tagged: Boolean = false): ByteArray {
         val out = File.createTempFile("synthetic", ".m4a", targetContext.cacheDir)
         val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 16_000, 1).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
@@ -78,6 +86,7 @@ class MediaReadingTest {
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         codec.start()
         val muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        if (tagged) muxer.setLocation(12.5f, 76.25f)
         var track = -1
         var sent = 0
         var ended = false
@@ -130,6 +139,50 @@ class MediaReadingTest {
         assertTrue(dir.listFiles().orEmpty().isEmpty())
         dir.delete()
         Unit
+    }
+
+    @Test
+    fun anImportedRecordingIsSentWithoutThePlaceStoredInIt() = test {
+        val original = aac(tagged = true)
+        fun ByteArray.namesThePlace() = String(this, Charsets.ISO_8859_1).contains("+12.5000")
+        assertTrue(original.namesThePlace())
+        val stored = repository.attachments.write(original.inputStream())
+        val file = MediaFile(1, 0, stored.name, "memo.m4a", "audio/mp4", stored.size, Kind.AUDIO)
+        val dir = File(targetContext.cacheDir, "audio-test-${System.nanoTime()}")
+        fun build() = payload(repository.attachments, file, Selection(0, Part.AUDIO), ProviderId.CLOUDFLARE, dir)
+        val first = build()
+        assertFalse(first.bytes.namesThePlace())
+        assertFalse(first.tagged)
+        assertEquals("m4a", first.extension)
+        Thread.sleep(1_100)
+        // What was approved still matches when it is built again to be sent.
+        assertEquals(first.hash, build().hash)
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+        dir.delete()
+        Unit
+    }
+
+    @Test
+    fun aFormatWhoseTagsStayIsMarked() = test {
+        val item = repository.media(wav(1), Kind.AUDIO, "audio/wav")
+        val file = repository.mediaFiles(item).single()
+        assertTrue(payload(repository.attachments, file, Selection(0, Part.AUDIO), ProviderId.CLOUDFLARE, targetContext.cacheDir).tagged)
+    }
+
+    @Test
+    fun textInAVideoIsReadFromSpacedFramesOnce() = test {
+        val clip = video(words("Synthetic lecture", width = 640, height = 384), seconds = 3)
+        val item = repository.media(clip, Kind.VIDEO, "video/mp4")
+        val file = repository.mediaFiles(item).single()
+        val added = repository.readVideoFrames(file, ocr)
+        val frames = repository.knowledge.segments(item.id)
+        assertTrue("$added", added in 1..6)
+        assertEquals(added, frames.size)
+        val times = frameTimes(durationMs(repository.attachments, file))
+        assertTrue(frames.all { it.kind == SegmentKind.FRAME && it.startMs in times })
+        assertTrue(frames.first().text, frames.first().text.contains("lecture", ignoreCase = true))
+        assertEquals(0, repository.readVideoFrames(file, ocr))
+        assertEquals(frames, repository.knowledge.segments(item.id))
     }
 
     @Test

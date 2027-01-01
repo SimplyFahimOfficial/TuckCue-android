@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
@@ -83,10 +85,11 @@ fun ActionIcon(@DrawableRes icon: Int, description: String, enabled: Boolean = t
 
 /** A centred, width-limited scrolling screen. */
 @Composable
-fun Page(modifier: Modifier = Modifier, content: LazyListScope.() -> Unit) {
+fun Page(modifier: Modifier = Modifier, state: LazyListState = rememberLazyListState(), content: LazyListScope.() -> Unit) {
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             Modifier.widthIn(max = Space.contentWidth).fillMaxSize(),
+            state = state,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(start = Space.m, end = Space.m, top = Space.s, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(Space.s),
             content = content,

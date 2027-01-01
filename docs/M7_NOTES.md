@@ -6,11 +6,11 @@ No database schema change. Provider behaviour and privacy are described in [AI p
 
 | Area | What there is | Code |
 |---|---|---|
-| Pictures | OCR retries with grey, stretched contrast, upscaling, dark-mode inversion and rotation. Area chosen by dragging or from fixed halves, read on the phone into a REGION segment. Segments can be corrected and removed | `extract/Ocr.kt`, `ui/MediaScreen.kt` |
+| Pictures | OCR retries with grey, stretched contrast, upscaling, dark-mode inversion and rotation. Area chosen by dragging or from fixed halves, read on the phone into a REGION segment; tapping such a segment shows its area on the picture. Segments can be corrected and removed | `extract/Ocr.kt`, `ui/MediaScreen.kt` |
 | Cloud vision | Cloudflare Gemma only, from a review screen. Description, visible text, objects and film/product/place/recipe candidates with confidence, stored as VISION segments | `analysis/MediaProvider.kt`, `ui/SendMediaScreen.kt` |
-| Audio | In-app AAC recording, encrypted import, play, pause, seek and delete, decrypting on demand | `ui/RecordScreen.kt`, `ui/Player.kt`, `extract/MediaFiles.kt` |
+| Audio | In-app AAC recording, encrypted import, play, pause, seek and delete, decrypting on demand. Playback pauses when another app takes audio focus or headphones are removed. A finished capture that cannot be saved is kept and retried at the next start | `ui/RecordScreen.kt`, `ui/Player.kt`, `extract/MediaFiles.kt` |
 | Transcription | Cloudflare or Groq. TRANSCRIPT segments with times and uncertainty; tap to seek; corrections survive another transcription. The transcript is also the file's extracted text, so search, local facts and reviewed text analysis use it | `analysis/MediaQueue.kt`, `storage/Readings.kt` |
-| Video | Play and seek, read a frame on the phone (FRAME segment), send a frame, transcribe the separated sound track | `ui/MediaScreen.kt`, `extract/MediaFiles.kt` |
+| Video | Play and seek, read a frame or six evenly spaced frames on the phone (FRAME segments), send a frame, transcribe the separated sound track | `ui/MediaScreen.kt`, `extract/MediaFiles.kt` |
 | PDF | Lazy pages, zoom, page navigation, per-page PAGE segments (text layer on Android 15+, otherwise OCR), cancellable and resumable, search that jumps to pages | `ui/PdfScreen.kt`, `extract/PdfPages.kt` |
 | Documents | EPUB (spine order) and XLSX (cell values) text, with bounds on entries, part size and total decompressed size | `extract/Documents.kt` |
 | Photo | *Take photo* on Home through the camera app, imported and deleted | `ui/Screens.kt`, `ui/MediaViewModel.kt` |
@@ -21,16 +21,17 @@ The media queue follows the AI queue: one job per item with a random request id,
 
 - JVM unit tests (`MediaProviderTest`, `DocumentsTest`): request bodies, both transcript shapes, malformed and oversized replies, instructions injected into replies, status mapping, the byte upload against a local server, EPUB and XLSX reading and expansion bounds.
 - `testDebugUnitTest`, `assembleDebug`, `assembleDebugAndroidTest`, `lintDebug` and `scripts/check-network-policy.sh` pass.
-- Instrumentation tests (`MediaQueueTest`, `MediaReadingTest`) are compiled. **They have not been run**; they need a device or emulator.
+- Instrumentation tests (`MediaQueueTest`, `MediaReadingTest`, `MediaPlaybackTest`, `CaptureSaveTest`) are compiled. **They have not been run**; they need a device or emulator.
 
 ## Not verified
 
 - No live provider request. Reply shapes, limits and prices come from the M7 brief. Picture requests turn Gemma's reasoning off so it does not use up the 2,000-token reply limit; that has not been tried live. It is unknown whether the 1,800 input tokens assumed for a picture are enough.
 - No screen was looked at on a device: layout, large fonts, TalkBack, dark mode, drag selection, video surface and PDF zoom are untested.
-- Recording, the camera hand-off, video playback and frame extraction have no automated test.
+- Recording, the recorder's error path, the camera hand-off, video playback, audio focus and headphone removal have no automated test.
 
 ## Limits
 
+- A capture that keeps failing to save stays waiting; there is no screen to view or discard it.
 - A recording stops and is saved when the app leaves the foreground or the screen is left. There is no background recording. Maximum three hours.
 - Cloudflare uploads are capped at 10 MB (about 40 minutes of TuckCue's own recordings), Groq at just under 25 MB. There is no splitting of longer recordings.
 - Sound is separated from a video only when the phone's MP4 writer accepts its format (AAC does). Other formats are refused with a message.

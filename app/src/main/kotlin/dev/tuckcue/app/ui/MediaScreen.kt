@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
@@ -28,6 +29,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -53,6 +55,7 @@ import dev.tuckcue.app.storage.ContentSegment
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.SegmentKind
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Pictures, recordings and videos of one item, with what has been read from them. */
@@ -79,6 +82,15 @@ fun MediaScreen(viewModel: MainViewModel, id: Long) {
     var deleting by rememberSaveable { mutableStateOf(false) }
     val own = segments.filter { it.attachmentId == file.attachmentId && it.kind != SegmentKind.PAGE }
     val playback = if (file.kind == Kind.AUDIO || file.kind == Kind.VIDEO) rememberPlayback(file) else null
+    // The area of the picture being selected, or shown for a piece of text read from it.
+    var area by rememberSaveable(file.file) { mutableStateOf<String?>(null) }
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val showArea: ((String) -> Unit)? = if (file.kind != Kind.IMAGE) null else { region ->
+        area = region
+        // The first item holds the file chooser and name; the picture is the next one.
+        scope.launch { list.animateScrollToItem(1) }
+    }
 
     fun send(selection: Selection) {
         media.sending = selection
@@ -86,7 +98,7 @@ fun MediaScreen(viewModel: MainViewModel, id: Long) {
         viewModel.open(Route.sendMedia(id))
     }
 
-    Page {
+    Page(state = list) {
         item(key = "file") {
             Column {
                 if (files.size > 1) {
@@ -108,19 +120,27 @@ fun MediaScreen(viewModel: MainViewModel, id: Long) {
         }
         item(key = "actions-${file.file}") {
             when (file.kind) {
-                Kind.IMAGE -> PictureActions(media, file, ::send)
+                Kind.IMAGE -> PictureActions(media, file, area, { area = it }, ::send)
                 Kind.VIDEO -> Column {
                     val reading by media.reading.collectAsStateWithLifecycle()
+                    val frames by media.frameProgress.collectAsStateWithLifecycle()
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                         OutlinedButton(
                             enabled = !reading && playback!!.prepared,
                             onClick = { playback!!.pause(); media.readFrame(file, playback.position) },
                         ) { Text("Read text in this frame") }
                         OutlinedButton(
+                            enabled = !reading && playback!!.prepared,
+                            onClick = { media.readFrames(file) },
+                        ) { Text("Read text in 6 frames") }
+                        OutlinedButton(
                             enabled = playback!!.prepared,
                             onClick = { send(Selection(file.attachmentId, Part.FRAME, atMs = playback.position)) },
                         ) { Text("Send this frame…") }
                         OutlinedButton(onClick = { send(Selection(file.attachmentId, Part.TRACK)) }) { Text("Transcribe the sound…") }
+                    }
+                    frames?.let { (done, total) ->
+                        if (total > 0) Text("Reading frame ${done + 1} of $total on this phone", style = MaterialTheme.typography.bodySmall)
                     }
                     if (reading) LinearProgressIndicator(Modifier.fillMaxWidth())
                     Text("The video itself is never uploaded.", style = MaterialTheme.typography.bodySmall)
@@ -129,7 +149,7 @@ fun MediaScreen(viewModel: MainViewModel, id: Long) {
             }
         }
         job?.let { waiting -> item(key = "job") { MediaJobPanel(waiting) } }
-        segmentList(own, playback, onEdit = { editing = it })
+        segmentList(own, playback, showArea, onEdit = { editing = it })
         if (file.kind == Kind.AUDIO || file.kind == Kind.VIDEO) {
             item(key = "delete") {
                 TextButton(onClick = { deleting = true }) {
@@ -169,15 +189,20 @@ private fun heading(kind: SegmentKind) = when (kind) {
 }
 
 /** What was read, each piece correctable. A line with a time plays from there. */
-private fun LazyListScope.segmentList(segments: List<ContentSegment>, playback: Playback?, onEdit: (Long) -> Unit) {
+private fun LazyListScope.segmentList(
+    segments: List<ContentSegment>,
+    playback: Playback?,
+    showArea: ((String) -> Unit)?,
+    onEdit: (Long) -> Unit,
+) {
     segments.groupBy { it.kind }.forEach { (kind, group) ->
         item(key = "head-$kind") { SectionHeader(heading(kind)) }
-        items(group, key = { "segment${it.id}" }) { SegmentRow(it, playback, onEdit) }
+        items(group, key = { "segment${it.id}" }) { SegmentRow(it, playback, showArea, onEdit) }
     }
 }
 
 @Composable
-private fun SegmentRow(segment: ContentSegment, playback: Playback?, onEdit: (Long) -> Unit) {
+private fun SegmentRow(segment: ContentSegment, playback: Playback?, showArea: ((String) -> Unit)?, onEdit: (Long) -> Unit) {
     val media = mediaViewModel()
     Column(Modifier.fillMaxWidth()) {
         val at = segment.startMs
@@ -190,12 +215,15 @@ private fun SegmentRow(segment: ContentSegment, playback: Playback?, onEdit: (Lo
             "corrected by you".takeIf { segment.edited },
             segment.source,
         )
-        val seek = if (at != null && playback != null) {
+        val region = segment.region
+        val tap = if (at != null && playback != null) {
             Modifier.clickable(onClickLabel = "Play from ${clock(at)}", role = Role.Button) { playback.seekTo(at) }
+        } else if (region != null && showArea != null) {
+            Modifier.clickable(onClickLabel = "Show this area on the picture", role = Role.Button) { showArea(region) }
         } else {
             Modifier
         }
-        Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(seek).padding(vertical = Space.xs)) {
+        Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(tap).padding(vertical = Space.xs)) {
             Text(segment.text, style = MaterialTheme.typography.bodyLarge)
             Text(
                 marks.joinToString(" · "),
@@ -203,21 +231,28 @@ private fun SegmentRow(segment: ContentSegment, playback: Playback?, onEdit: (Lo
                 color = if (segment.uncertain) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        // Every line has these buttons, so a screen reader is told which line each belongs to.
+        fun Modifier.named(action: String) = semantics { contentDescription = "$action: ${segment.text.take(40)}" }
         FlowRow {
-            TextButton(onClick = { onEdit(segment.id) }) { Text("Correct") }
-            TextButton(onClick = { media.delete(segment.id) }) { Text("Remove") }
+            TextButton(onClick = { onEdit(segment.id) }, modifier = Modifier.named("Correct")) { Text("Correct") }
+            TextButton(onClick = { media.delete(segment.id) }, modifier = Modifier.named("Remove")) { Text("Remove") }
         }
     }
 }
 
 /** The picture, with an area chosen by dragging or from the fixed choices. */
 @Composable
-private fun PictureActions(media: MediaViewModel, file: MediaFile, send: (Selection) -> Unit) {
+private fun PictureActions(
+    media: MediaViewModel,
+    file: MediaFile,
+    chosen: String?,
+    choose: (String?) -> Unit,
+    send: (Selection) -> Unit,
+) {
     val store = (LocalContext.current.applicationContext as App).repository.attachments
     val picture by produceState<Result<Bitmap>?>(null, file.file) {
         value = withContext(Dispatchers.IO) { runCatching { Pictures.decode(store, file.file, file.size, 1600) } }
     }
-    var chosen by rememberSaveable(file.file) { mutableStateOf<String?>(null) }
     var dragging by rememberSaveable(file.file) { mutableStateOf(false) }
     val region = chosen?.let(Region::parse)
     val reading by media.reading.collectAsStateWithLifecycle()
@@ -233,12 +268,12 @@ private fun PictureActions(media: MediaViewModel, file: MediaFile, send: (Select
                     Image(bitmap.asImageBitmap(), "Picture ${file.name}", Modifier.fillMaxWidth())
                     // Only while selecting, so dragging over the picture otherwise scrolls the screen.
                     val drag = if (!dragging) Modifier else Modifier.pointerInput(file.file) {
-                        detectDragGestures(onDragStart = { start = it; chosen = null }) { change, _ ->
+                        detectDragGestures(onDragStart = { start = it; choose(null) }) { change, _ ->
                             change.consume()
                             Region.between(
                                 start.x / size.width, start.y / size.height,
                                 change.position.x / size.width, change.position.y / size.height,
-                            )?.let { chosen = it.toString() }
+                            )?.let { choose(it.toString()) }
                         }
                     }
                     Canvas(
@@ -263,9 +298,9 @@ private fun PictureActions(media: MediaViewModel, file: MediaFile, send: (Select
                 "Top half" to Region(0f, 0f, 1f, 0.5f), "Bottom half" to Region(0f, 0.5f, 1f, 1f),
                 "Left half" to Region(0f, 0f, 0.5f, 1f), "Right half" to Region(0.5f, 0f, 1f, 1f),
             ).forEach { (label, preset) ->
-                FilterChip(selected = region == preset, onClick = { chosen = preset.toString() }, label = { Text(label) })
+                FilterChip(selected = region == preset, onClick = { choose(preset.toString()) }, label = { Text(label) })
             }
-            if (region != null) TextButton(onClick = { chosen = null }) { Text("Clear area") }
+            if (region != null) TextButton(onClick = { choose(null) }) { Text("Clear area") }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
             Button(enabled = region != null && !reading && bitmap != null, onClick = { media.readRegion(file, region!!) }) {

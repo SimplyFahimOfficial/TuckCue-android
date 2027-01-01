@@ -20,6 +20,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -103,6 +104,13 @@ class EditorState(
     /** Unrepeatable, so the screen never restores text fields saved by another session. */
     val session = Random.nextLong()
 
+    /**
+     * What the editor's fields hold, with cursor and undo history. Kept here rather than in saved
+     * instance state, which fails on very long text; after process death the stored draft is used.
+     */
+    val titleField = TextFieldState(title)
+    val bodyField = TextFieldState(body)
+
     /** The latest title and body typed, kept together. */
     @Volatile var text = title to body
     val title get() = text.first
@@ -127,6 +135,8 @@ class EditorState(
 
 data class Draft(val text: String = "", val revision: Long = 0)
 
+/** Longer drafts stay out of saved instance state, which has a small size limit; the database has them. */
+private const val MAX_SAVED_DRAFT = 100_000
 private const val DRAFT_TEXT = "draftText"
 private const val DRAFT_REVISION = "draftRevision"
 private const val STACK = "stack"
@@ -296,7 +306,7 @@ class MainViewModel @JvmOverloads constructor(
 
     private fun storeDraft(value: Draft) {
         draft = value
-        saved[DRAFT_TEXT] = value.text
+        saved[DRAFT_TEXT] = value.text.takeIf { it.length <= MAX_SAVED_DRAFT }
         saved[DRAFT_REVISION] = value.revision
         persistComposer()
     }

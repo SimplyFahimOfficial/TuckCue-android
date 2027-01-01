@@ -106,6 +106,7 @@ fun SendMediaScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long)
                     (if (preview.selection.part == Part.TRACK) "Only the sound of the video" else "The whole recording") +
                         ": ${clock(preview.payload.durationMs)}, $size. The file name is not sent.",
                 )
+                if (preview.payload.tagged) Text("Tags stored inside the file, such as title or place, are sent too.")
                 Text(
                     "Counts ${preview.billedSeconds} seconds against today's budget of ${settings.audioMinutes} minutes." +
                         if (preview.provider == ProviderId.CLOUDFLARE) {

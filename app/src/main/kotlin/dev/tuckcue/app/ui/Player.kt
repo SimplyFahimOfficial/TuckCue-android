@@ -1,6 +1,13 @@
 package dev.tuckcue.app.ui
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.SurfaceTexture
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.view.Surface
 import android.view.TextureView
@@ -32,6 +39,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import dev.tuckcue.app.App
@@ -59,11 +67,26 @@ class Playback(app: App, file: MediaFile, private var startAt: Long) {
     var aspect by mutableFloatStateOf(16f / 9f)
         private set
 
+    private val context: Context = app
     private val player = MediaPlayer()
+    private val audio = app.getSystemService(AudioManager::class.java)
+    private val attributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+    // Speech is paused for another sound rather than played quietly under it.
+    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        .setAudioAttributes(attributes).setWillPauseWhenDucked(true)
+        .setOnAudioFocusChangeListener { if (it < 0) pause() }.build()
+    // Headphones removed: do not carry on through the speaker.
+    private val noisy = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = pause()
+    }
     private val source = runCatching { app.repository.attachments.mediaSource(file.file, file.size) }.getOrNull()
     private var released = false
 
     init {
+        ContextCompat.registerReceiver(
+            context, noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         try {
             player.setOnPreparedListener {
                 prepared = true
@@ -72,14 +95,17 @@ class Playback(app: App, file: MediaFile, private var startAt: Long) {
             }
             player.setOnCompletionListener {
                 playing = false
+                audio.abandonAudioFocusRequest(focus)
                 position = duration
             }
             player.setOnErrorListener { _, _, _ ->
                 failed = true
                 playing = false
+                audio.abandonAudioFocusRequest(focus)
                 true
             }
             player.setOnVideoSizeChangedListener { _, width, height -> if (width > 0 && height > 0) aspect = width.toFloat() / height }
+            player.setAudioAttributes(attributes)
             player.setDataSource(source!!)
             player.prepareAsync()
         } catch (e: Exception) {
@@ -91,7 +117,9 @@ class Playback(app: App, file: MediaFile, private var startAt: Long) {
         if (!prepared || failed) return
         if (playing) {
             player.pause()
+            audio.abandonAudioFocusRequest(focus)
         } else {
+            if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return
             if (duration > 0 && position >= duration) seekTo(0)
             player.start()
         }
@@ -120,6 +148,8 @@ class Playback(app: App, file: MediaFile, private var startAt: Long) {
 
     fun release() {
         released = true
+        context.unregisterReceiver(noisy)
+        audio.abandonAudioFocusRequest(focus)
         player.release()
         source?.close()
     }

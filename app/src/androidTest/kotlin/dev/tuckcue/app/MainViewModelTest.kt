@@ -16,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -80,6 +81,22 @@ class MainViewModelTest {
         settle()
         assertEquals("typed while saving $run", model.draft.text)
         assertEquals(listOf("first $run"), mine().map { it.body })
+    }
+
+    @Test
+    fun aVeryLongDraftStaysOutOfSavedStateAndStillComesBack(): Unit = runBlocking {
+        app.ready.await()
+        val saved = SavedStateHandle()
+        val first = model(saved)
+        val long = "$run " + "x".repeat(200_000)
+        first.setDraft(long)
+        assertNull(saved.get<String>("draftText"))
+        settle()
+        // What a new process does: saved state has no text, so the stored draft is read.
+        val next = model(saved)
+        eventually { next.draft.text == long }
+        next.setDraft("")
+        settle()
     }
 
     @Test

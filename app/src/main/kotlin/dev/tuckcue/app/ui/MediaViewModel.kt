@@ -12,15 +12,15 @@ import androidx.lifecycle.viewModelScope
 import dev.tuckcue.app.App
 import dev.tuckcue.app.analysis.Region
 import dev.tuckcue.app.analysis.Selection
-import dev.tuckcue.app.capture.OpenedSource
+import dev.tuckcue.app.capture.Importer
 import dev.tuckcue.app.extract.MediaFile
 import dev.tuckcue.app.extract.MediaTemp
 import dev.tuckcue.app.extract.Ocr
 import dev.tuckcue.app.extract.Pictures
 import dev.tuckcue.app.extract.readPdfPages
+import dev.tuckcue.app.extract.readVideoFrames
 import dev.tuckcue.app.extract.videoFrame
 import dev.tuckcue.app.storage.Attachment
-import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.ContentSegment
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.MediaJob
@@ -41,7 +41,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileInputStream
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.UUID
@@ -130,6 +129,24 @@ class MediaViewModel(application: Application, private val saved: SavedStateHand
         )
     }
 
+    /** Frame being read and how many, or null when frames are not being read. */
+    val frameProgress = MutableStateFlow<Pair<Int, Int>?>(null)
+
+    fun readFrames(file: MediaFile) {
+        if (reading.value) return
+        reading.value = true
+        frameProgress.value = 0 to 0
+        act {
+            try {
+                val added = app.repository.readVideoFrames(file, app.ocr) { done, total -> frameProgress.value = done to total }
+                if (added == 0) "No new text found in those frames." else "Text read from $added frames."
+            } finally {
+                frameProgress.value = null
+                reading.value = false
+            }
+        }
+    }
+
     private fun readPicture(read: suspend () -> Pair<Ocr.Result, ContentSegment>) {
         if (reading.value) return
         reading.value = true
@@ -206,6 +223,7 @@ class MediaViewModel(application: Application, private val saved: SavedStateHand
             // About 14 MB an hour, which is enough for speech.
             next.setAudioEncodingBitRate(32_000)
             next.setMaxDuration(MAX_RECORDING_MS)
+            next.setOnErrorListener { _, _, _ -> stopRecording(keep = true, failed = true) }
             next.setOnInfoListener { _, what, _ -> if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) stopRecording(keep = true) }
             next.setOutputFile(file.path)
             next.prepare()
@@ -223,10 +241,10 @@ class MediaViewModel(application: Application, private val saved: SavedStateHand
     }
 
     /**
-     * The plaintext file is deleted whatever happens: saved, discarded or failed. [open] asks for the
-     * new item to be shown once saved.
+     * A kept recording is moved aside and deleted only once saved. [open] asks for the new item to be
+     * shown then. [failed] means the recorder broke: what it wrote is kept even if it cannot be closed.
      */
-    fun stopRecording(keep: Boolean, open: Boolean = false) {
+    fun stopRecording(keep: Boolean, open: Boolean = false, failed: Boolean = false) {
         val active = recorder ?: return
         val file = recordingFile!!
         recorder = null
@@ -235,14 +253,16 @@ class MediaViewModel(application: Application, private val saved: SavedStateHand
         // stop() throws when nothing was captured.
         val complete = runCatching { active.stop() }.isSuccess
         active.release()
-        if (!keep || !complete || file.length() == 0L) {
+        if (!keep || !(complete || failed) || file.length() == 0L) {
             file.delete()
             if (keep) say("Nothing was recorded.")
             return
         }
-        val name = "Recording ${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss"))}.m4a"
-        save(file, name, "audio/mp4", "Recording") { if (open) recorded.value = it }
+        if (failed) say("Recording stopped by a microphone error. What was recorded is kept, but may not play.")
+        save(MediaTemp.keep(app, file, "Recording ${stamp()}.m4a"), "Recording") { if (open) recorded.value = it }
     }
+
+    private fun stamp() = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss"))
 
     /** A new file for the camera app to write, and the address it may write it through. */
     fun newCapture(): Pair<String, Uri> {
@@ -257,28 +277,20 @@ class MediaViewModel(application: Application, private val saved: SavedStateHand
             file.delete()
             return
         }
-        val title = "Photo ${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss"))}.jpg"
-        save(file, title, "image/jpeg", "Photo") {}
+        save(MediaTemp.keep(app, file, "Photo ${stamp()}.jpg"), "Photo") {}
     }
 
-    private fun save(file: File, name: String, mime: String, what: String, done: (Long) -> Unit) {
+    private fun save(file: File, what: String, done: (Long) -> Unit) {
         app.scope.launch {
             try {
                 app.ready.await()
-                val size = file.length()
-                val result = app.importer.saveFile(OpenedSource(name, mime, size, FileInputStream(file), null, size))
-                if (result.item.captureStatus == CaptureStatus.FAILED) {
-                    say("$what not saved: ${result.item.analysisNote}")
-                } else {
-                    say("$what saved.")
-                    done(result.item.id)
-                }
+                val item = app.importer.saveCapture(file) ?: return@launch
+                say("$what saved.")
+                done(item.id)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                say("$what not saved (${e.javaClass.simpleName}).")
-            } finally {
-                file.delete()
+                say(Importer.captureNotSaved(what, e))
             }
         }
     }

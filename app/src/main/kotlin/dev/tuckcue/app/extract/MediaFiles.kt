@@ -20,9 +20,15 @@ import dev.tuckcue.app.analysis.Selection
 import dev.tuckcue.app.capture.Importer
 import dev.tuckcue.app.storage.Attachment
 import dev.tuckcue.app.storage.AttachmentStore
+import dev.tuckcue.app.storage.ContentSegment
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Repository
+import dev.tuckcue.app.storage.SegmentKind
+import dev.tuckcue.app.storage.putReading
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -89,6 +95,8 @@ class Payload(
     val durationMs: Long = 0,
     val width: Int = 0,
     val height: Int = 0,
+    /** The bytes are the stored file as it is, so tags inside it go along. */
+    val tagged: Boolean = false,
 )
 
 object Pictures {
@@ -164,12 +172,80 @@ fun videoFrame(store: AttachmentStore, file: MediaFile, atMs: Long): Bitmap = re
     if (frame.config == Bitmap.Config.ARGB_8888) frame else frame.copy(Bitmap.Config.ARGB_8888, false)
 }
 
-/** Plaintext that has to exist for a moment. Everything here is swept at the next start. */
+/** [count] moments spread through [durationMs]: the middle of each equal slice. */
+fun frameTimes(durationMs: Long, count: Int = 6): List<Long> =
+    (0 until count).map { durationMs * (2 * it + 1) / (2 * count) }.distinct()
+
+/**
+ * Reads the text in a few frames on this phone and stores each non-empty one as a FRAME segment.
+ * Moments already read are skipped. Returns how many readings were added.
+ */
+suspend fun Repository.readVideoFrames(file: MediaFile, ocr: Ocr, progress: (Int, Int) -> Unit = { _, _ -> }): Int =
+    withContext(Dispatchers.IO) {
+        val times = frameTimes(durationMs(attachments, file))
+        val done = knowledge.segments(file.itemId)
+            .filter { it.kind == SegmentKind.FRAME && it.attachmentId == file.attachmentId }.map { it.startMs }.toSet()
+        var added = 0
+        for ((index, atMs) in times.withIndex()) {
+            ensureActive()
+            progress(index, times.size)
+            if (atMs in done) continue
+            val bitmap = videoFrame(attachments, file, atMs)
+            val read = try { ocr.recognize(bitmap) } finally { bitmap.recycle() }
+            if (read.text.isEmpty()) continue
+            val segment = ContentSegment(
+                itemId = file.itemId, attachmentId = file.attachmentId, kind = SegmentKind.FRAME, startMs = atMs,
+                text = read.text, source = "On this phone", uncertain = read.hardToRead, createdAt = System.currentTimeMillis(),
+            )
+            if (!putReading(segment)) break
+            added++
+        }
+        added
+    }
+
+/** An MP3 without its ID3v2 header, ID3v1 trailer and APEv2 tag, which can name people and places. */
+fun stripMp3Tags(bytes: ByteArray): ByteArray {
+    fun at(offset: Int, mark: String) = offset >= 0 && offset + mark.length <= bytes.size &&
+        mark.indices.all { bytes[offset + it] == mark[it].code.toByte() }
+    var start = 0
+    while (at(start, "ID3") && start + 10 <= bytes.size) {
+        var size = 0
+        for (i in 6..9) size = (size shl 7) or (bytes[start + i].toInt() and 0x7f)
+        val footer = if (bytes[start + 5].toInt() and 0x10 != 0) 10 else 0
+        start = minOf(bytes.size, start + 10 + size + footer)
+    }
+    var end = bytes.size
+    if (end - 128 >= start && at(end - 128, "TAG")) {
+        end -= 128
+        if (end - 227 >= start && at(end - 227, "TAG+")) end -= 227
+    }
+    if (end - 32 >= start && at(end - 32, "APETAGEX")) {
+        fun number(offset: Int) = (0..3).sumOf { (bytes[offset + it].toInt() and 0xff).toLong() shl (8 * it) }
+        // The stated size leaves out the header, which flag bit 31 says is there.
+        val size = number(end - 20) + if (number(end - 12) and 0x80000000L != 0L) 32 else 0
+        end = maxOf(start.toLong(), end - size).toInt()
+    }
+    return bytes.copyOfRange(start, end)
+}
+
+/** Plaintext that has to exist for a while. All but [pending] is swept at the next start. */
 object MediaTemp {
     fun recordings(context: android.content.Context) = File(context.noBackupFilesDir, "recording")
     fun tracks(context: android.content.Context) = File(context.cacheDir, "media-tmp")
     /** Shared with the camera app through the FileProvider; see res/xml/file_paths.xml. */
     fun captures(context: android.content.Context) = File(context.cacheDir, "capture")
+
+    /** Finished recordings and photos not yet saved. Never swept: until saved this is the only copy. */
+    fun pending(context: android.content.Context) = File(context.noBackupFilesDir, "pending")
+
+    /** Moves a finished capture out of reach of [sweep]. Its new file name becomes the item's title. */
+    fun keep(context: android.content.Context, file: File, title: String): File {
+        val dir = pending(context).apply { mkdirs() }
+        var target = File(dir, title)
+        var n = 2
+        while (target.exists()) target = File(dir, "${title.substringBeforeLast('.')} (${n++}).${title.substringAfterLast('.')}")
+        return if (file.renameTo(target)) target else file
+    }
 
     /**
      * At process start. A camera result can arrive after the process was recreated, so a photo less
@@ -282,12 +358,28 @@ fun payload(store: AttachmentStore, file: MediaFile, selection: Selection, provi
             }
             val max = MediaModels.maxAudioBytes(provider)
             if (file.size > max) throw MediaProblem("The recording is larger than the ${max / 1_000_000} MB that can be sent.")
-            val duration = durationMs(store, file)
-            val bytes = store.read(file.file).use { it.readBytes() }
-            Payload(bytes, sha256(bytes), extension, durationMs = duration)
+            recording(store, file, extension, max, tmp)
         }
         Part.TRACK -> {
             if (file.kind != Kind.VIDEO) throw MediaProblem("This is not a video.")
             audioTrack(store, file, tmp, MediaModels.maxAudioBytes(provider))
         }
     }
+
+private fun recording(store: AttachmentStore, file: MediaFile, extension: String, maxBytes: Int, tmp: File): Payload {
+    val duration = durationMs(store, file)
+    val original = store.read(file.file).use { it.readBytes() }
+    val mp4 = original.size > 8 && String(original, 4, 4, Charsets.ISO_8859_1) == "ftyp"
+    // MP4 and AAC are rewritten with the sound samples alone, as a video's sound is.
+    if (mp4 || extension == "aac") {
+        try {
+            val sound = audioTrack(store, file, tmp, maxBytes)
+            return Payload(sound.bytes, sound.hash, sound.extension, durationMs = duration)
+        } catch (_: MediaProblem) {
+            // Not a codec the MP4 writer takes: sent as stored, and the review screen says so.
+        }
+    }
+    val mp3 = !mp4 && extension == "mp3"
+    val bytes = if (mp3) stripMp3Tags(original) else original
+    return Payload(bytes, sha256(bytes), extension, durationMs = duration, tagged = !mp3)
+}

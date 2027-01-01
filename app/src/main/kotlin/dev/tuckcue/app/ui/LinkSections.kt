@@ -355,7 +355,8 @@ private fun Fact(viewModel: MainViewModel, online: OnlineViewModel, item: Item, 
     }
     if (fact.type == "task" || fact.type == "reminder" || fact.type == "deadline") {
         // Asked for at the first reminder. A denial still keeps the reminder listed.
-        var pending by remember { mutableStateOf<java.time.LocalDateTime?>(null) }
+        // Saveable: the permission dialog can outlive this activity.
+        var pending by rememberSaveable { mutableStateOf<java.time.LocalDateTime?>(null) }
         val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
             pending?.let { viewModel.remind(item.id, fact.text, it, Recurrence.NONE) }
             pending = null

@@ -72,13 +72,15 @@ Privacy, content revision, consent, provider, model, budget and network are chec
 
 ## What M7 adds
 
-**Local by default.** Text in pictures, video frames and PDF pages is read on the phone. Recording, playing and page viewing use no network.
+**Local by default.** Text in pictures, video frames (one at a time, or six spread through a video) and PDF pages is read on the phone. Recording, playing and page viewing use no network.
 
-**Recordings and pictures leave only from the review screen.** It shows the picture, crop or frame that will be sent (or the recording, which can be played there), the provider, model and size. Nothing is sent until Send is pressed; a private item also needs a ticked confirmation. A whole video is never uploaded: only a chosen frame, or its sound track. File names are not sent. Nothing is redacted from a picture or a recording.
+**Recordings and pictures leave only from the review screen.** It shows the picture, crop or frame that will be sent (or the recording, which can be played there), the provider, model and size. Nothing is sent until Send is pressed; a private item also needs a ticked confirmation. A whole video is never uploaded: only a chosen frame, or its sound track. File names are not sent. Nothing is redacted from a picture or a recording. An imported MP4 or AAC recording is rewritten with its sound alone, and an MP3 is sent without its ID3v1, ID3v2 and APE tags. Any other format, or MP4 or AAC that the phone cannot rewrite, is sent as stored, and the review screen says that tags inside it, such as title or place, go with it.
 
 The request keeps a hash of what was approved. Mode, network, provider, model, key, trash, revision, privacy and that hash are checked before sending and again before the reply is kept. Withdrawing consent, leaving Protected cloud, removing the key or *Clear pending requests* cancels it. Replies are stored as marked, correctable text and never create records.
 
-**Plaintext.** Stored files stay encrypted and are decrypted in memory as they are played or parsed. Three things need a plaintext file for a moment: a recording in progress, the sound track separated from a video, and the camera app's photo. Each is deleted after use or failure. Recordings and sound tracks left by a killed process are deleted at the next start; a photo is kept for up to an hour so that a camera result arriving after a restart is not lost, then deleted at a later start.
+**Plaintext.** Stored files stay encrypted and are decrypted in memory as they are played or parsed. Three things need a plaintext file: a recording in progress, sound rewritten for sending or separated from a video, and the camera app's photo. Sound files are deleted after use or failure; unfinished recordings and sound files left by a killed process are deleted at the next start. A camera file that was never handed back is kept for up to an hour, so that a result arriving after a restart is not lost, then deleted at a later start.
+
+**A finished recording or photo that cannot be saved stays as plaintext** in app-private storage, excluded from Android backup and not part of TuckCue's backups or exports. It is tried again each time TuckCue starts and deleted once saved. Until then app lock and encryption at rest by TuckCue do not cover it; uninstalling or clearing the app's data removes it.
 
 **Permissions.** `RECORD_AUDIO` is asked when recording first starts. Photos are taken by the camera app, so there is no camera permission.
 
