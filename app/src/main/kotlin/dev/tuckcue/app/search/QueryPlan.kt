@@ -51,7 +51,7 @@ object QueryPlan {
             direct.removeAll { it.startsWith(Multilingual.MARK) }
         }
         same.forEach { direct += variants(it) }
-        return Group(term, direct.toList(), related(listOfNotNull(key) + same, direct), folded in Lexicon.LIGHT)
+        return Group(term, uncovered(direct), related(listOfNotNull(key) + same, direct), folded in Lexicon.LIGHT)
     }
 
     private fun phrase(words: List<String>): Group {
@@ -61,7 +61,16 @@ object QueryPlan {
         val direct = LinkedHashSet<String>()
         direct += variants(Lexicon.fold(typed))
         (listOf(key) + same).forEach { direct += variants(it) }
-        return Group(typed, direct.toList(), related(listOf(key) + same, direct))
+        return Group(typed, uncovered(direct), related(listOf(key) + same, direct))
+    }
+
+    /** [terms] without those a prefix term among them already finds. */
+    private fun uncovered(terms: Set<String>): List<String> {
+        val prefixes = terms.filter { Multilingual.EXACT !in it && ' ' !in it && Multilingual.MARK !in it }.map { it.lowercase() }
+        return terms.filter { term ->
+            val word = term.removeSuffix(Multilingual.EXACT.toString()).lowercase()
+            ' ' in word || prefixes.none { word.startsWith(it) && (word != it || Multilingual.EXACT in term) }
+        }
     }
 
     private fun related(keys: List<String>, direct: Set<String>): List<String> =
@@ -144,13 +153,14 @@ object Ranker {
         }.sortedWith(compareByDescending<Pair<Long, Double>> { it.second }.thenByDescending { it.first }).map { it.first }
     }
 
+    private val NOT_WORD = Regex("[^\\p{L}\\p{M}\\p{N}]+")
     private const val SHARE = 0.6
     private const val UNKNOWN_SHARE = 0.75
 
     /** How many of [groups] the title or tags say. */
     fun titleHits(title: String, groups: List<Group>): Int {
         val folded = Lexicon.fold(title)
-        val words = folded.split(Regex("[^\\p{L}\\p{M}\\p{N}]+")).filter { it.isNotEmpty() }
+        val words = folded.split(NOT_WORD).filter { it.isNotEmpty() }
         return groups.count { group ->
             group.all.any { term ->
                 val word = term.removeSuffix(Multilingual.EXACT.toString()).lowercase()

@@ -123,19 +123,19 @@ data class SearchQuery(
             args += it
             args += "%.$it"
         }
-        // Both ends of a range must hold for the same fact, or the same typed detail of an entry.
+        // Both ends of a range must hold for the same fact, or the same typed detail of an entry. The matching
+        // ids are gathered once rather than looked up for every item.
         fun bounds(value: String, from: Long?, to: Long?) = buildList {
             from?.let { add("$value >= ?"); args += it }
             to?.let { add("$value <= ?"); args += it }
         }
         fun fact(type: String, from: Long?, to: Long?, currency: String?): String {
-            val conditions = listOf("facts.itemId = items.id", "type = '$type'", "state != 'DISMISSED'") + bounds("value", from, to) +
+            val conditions = listOf("type = '$type'", "state != 'DISMISSED'") + bounds("value", from, to) +
                 listOfNotNull(currency?.let { args += it; "currency = ?" })
-            return "EXISTS(SELECT 1 FROM facts WHERE ${conditions.joinToString(" AND ")})"
+            return "SELECT itemId FROM facts WHERE ${conditions.joinToString(" AND ")}"
         }
         fun entry(present: String, conditions: () -> List<String>) =
-            "EXISTS(SELECT 1 FROM entries WHERE entries.itemId = items.id AND json_valid(entries.fields) AND $present AND " +
-                "${conditions().joinToString(" AND ")})"
+            "SELECT itemId FROM entries WHERE json_valid(entries.fields) AND $present AND ${conditions().joinToString(" AND ")}"
         if (minAmount != null || maxAmount != null) {
             // Each part binds its values as it is written, so the order here is the order in the SQL.
             val found = fact("AMOUNT", minAmount, maxAmount, currency)
@@ -144,7 +144,7 @@ data class SearchQuery(
                 bounds("CAST(round($price * 100) AS INTEGER)", minAmount, maxAmount) +
                     "upper(coalesce(nullif(${field("currency")}, ''), 'INR')) = ?".also { args += currency }
             }
-            where += "($found OR $typed)"
+            where += "items.id IN ($found UNION ALL $typed)"
         }
         if (fromDay != null || toDay != null) {
             val found = fact("DATE", fromDay, toDay, null)
@@ -152,7 +152,7 @@ data class SearchQuery(
                 val day = "CAST(julianday(${field(key)}) - 2440587.5 AS INTEGER)"
                 entry("${field(key)} != ''") { bounds(day, fromDay, toDay) }
             }
-            where += "(${(listOf(found) + typed).joinToString(" OR ")})"
+            where += "items.id IN (${(listOf(found) + typed).joinToString(" UNION ALL ")})"
         }
         extra.forEach { (condition, values) ->
             where += condition
@@ -303,7 +303,8 @@ class Search(private val db: TuckCueDatabase) {
             // Another order than best match has no tiers, so everything is asked for at once.
             if (query.sort == SearchQuery.Sort.RELEVANCE) add(SearchQuery.Match.ALL, required.map { it.direct })
             if (found.size < limit && (query.sort != SearchQuery.Sort.RELEVANCE || required.any { it.related.isNotEmpty() })) {
-                add(SearchQuery.Match.RELATED, required.map { it.all })
+                val tier = if (query.sort == SearchQuery.Sort.RELEVANCE) SearchQuery.Match.RELATED else SearchQuery.Match.ALL
+                add(tier, required.map { it.all })
             }
         }
         everyWord()
@@ -329,7 +330,7 @@ class Search(private val db: TuckCueDatabase) {
                 .map { it.first }
         }
         val used = required + (groups.filter { it.light })
-        val related = tiers.values.any { it != SearchQuery.Match.ALL }
+        val related = query.sort != SearchQuery.Sort.RELEVANCE || tiers.values.any { it != SearchQuery.Match.ALL }
         val matched = used.flatMap { if (related) it.all else it.direct }.distinct()
         // Said to be closest or related only when nothing better came with it.
         val match = tiers.values.minOrNull() ?: SearchQuery.Match.ALL

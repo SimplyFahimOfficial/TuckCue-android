@@ -158,7 +158,7 @@ object Interpreter {
         /** Where any of [phrases] starts among unused words, consuming it; -1 if none does. */
         fun take(vararg phrases: String): Int {
             for (phrase in phrases) {
-                val parts = phrase.split(' ').map(::fold)
+                val parts = parts(phrase)
                 for (start in 0..tokens.size - parts.size) {
                     if (parts.indices.all { !tokens[start + it].used && same(tokens[start + it].folded, parts[it]) }) {
                         parts.indices.forEach { tokens[start + it].used = true }
@@ -181,7 +181,7 @@ object Interpreter {
             tokens.getOrNull(index)?.takeIf { !it.used && it.folded !in STOPWORDS }?.also { it.used = true }?.typed
 
         fun has(vararg phrases: String) = phrases.any { phrase ->
-            val parts = phrase.split(' ').map(::fold)
+            val parts = parts(phrase)
             (0..tokens.size - parts.size).any { start -> parts.indices.all { same(tokens[start + it].folded, parts[it]) } }
         }
 
@@ -189,10 +189,20 @@ object Interpreter {
             word == wanted || (wanted[0] >= '\u0900' && word.startsWith(wanted) && word.substring(wanted.length) in ENDINGS)
     }
 
+    /** The folded words of each fixed phrase, worked out once: every question tries hundreds. */
+    private val folded = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
+    private fun parts(phrase: String) = folded.getOrPut(phrase) { phrase.split(' ').map(::fold) }
+
     /** Normalised like the question, which splits letters such as য় in two. */
     private fun fold(word: String) = LocalAnalyzer.normalize(word).lowercase().replace("\u093C", "")
 
     private val SPLIT = Regex("[^\\p{L}\\p{M}\\p{N}#_-]+|(?<!\\p{L}|\\p{N})-|-(?!\\p{L}|\\p{N})")
+
+    /** Compiled once: the Library reads every search through here. */
+    private val patterns = java.util.concurrent.ConcurrentHashMap<String, Regex>()
+
+    private fun rx(pattern: String) = patterns.getOrPut(pattern) { Regex(pattern) }
 
     /** Case and plural endings that may follow an Indic word. */
     private val ENDINGS = setOf("ে", "ের", "র", "টা", "টি", "গুলো", "গুলি", "গুলোর", "তে", "কে", "য়", "ें", "ों", "े", "ो", "एं", "याँ", "यों", "ं")
@@ -200,9 +210,9 @@ object Interpreter {
 
     fun interpret(question: String, today: LocalDate, previous: Request? = null): Request {
         // "today's" is "today"; "haven't" is "havent".
-        var text = LocalAnalyzer.normalize(question).replace(Regex("(?i)['’]s\\b"), "").replace("'", "").replace("’", "")
+        var text = LocalAnalyzer.normalize(question).replace(rx("(?i)['’]s\\b"), "").replace("'", "").replace("’", "")
             // "A/C" is one word, not "a" and "c".
-            .replace(Regex("(?i)\\b([a-z])/([a-z])\\b"), "$1$2")
+            .replace(rx("(?i)\\b([a-z])/([a-z])\\b"), "$1$2")
         var request = Request()
         // "needs to be done" is an open task; "haven't yet finished" and "never watched" are plain negatives.
         val toDo = TO_BE_DONE.containsMatchIn(text) || TO_DO_WHEN.containsMatchIn(text)
@@ -238,10 +248,10 @@ object Interpreter {
             request = if (max) request.copy(maxAmount = minor, currency = currency) else request.copy(minAmount = minor, currency = currency)
             text = text.removeRange(match.range)
         }
-        amount(Regex("(?i)\\b(?:under|below|less than|up ?to|at most|cheaper than)\\s+$MONEY"), true)
-        amount(Regex("(?i)\\b(?:over|above|more than|at least|costlier than)\\s+$MONEY"), false)
-        amount(Regex("$MONEY\\s*(?:से कम|तक|এর কম|টাকার কম|র কম|এর নিচে)"), true)
-        amount(Regex("$MONEY\\s*(?:से ज़?्यादा|से ज्यादा|से अधिक|র বেশি|এর বেশি|টাকার বেশি)"), false)
+        amount(rx("(?i)\\b(?:under|below|less than|up ?to|at most|cheaper than)\\s+$MONEY"), true)
+        amount(rx("(?i)\\b(?:over|above|more than|at least|costlier than)\\s+$MONEY"), false)
+        amount(rx("$MONEY\\s*(?:से कम|तक|এর কম|টাকার কম|র কম|এর নিচে)"), true)
+        amount(rx("$MONEY\\s*(?:से ज़?्यादा|से ज्यादा|से अधिक|র বেশি|এর বেশি|টাকার বেশি)"), false)
 
         val words = Words(text)
         fun take(vararg phrases: String) = words.take(*phrases) >= 0
@@ -292,10 +302,10 @@ object Interpreter {
         if (take("this collection", "इस संग्रह", "इस कलेक्शन", "এই সংগ্রহ", "এই কালেকশন")) {
             request = request.copy(thisCollection = true)
         } else {
-            Regex("(?i)\\bin (?:the |my )?collection (?:called |named )?([\\p{L}\\p{M}\\p{N}_-]+)").find(text)?.let { match ->
+            rx("(?i)\\bin (?:the |my )?collection (?:called |named )?([\\p{L}\\p{M}\\p{N}_-]+)").find(text)?.let { match ->
                 request = request.copy(collectionName = match.groupValues[1])
                 take(fold(match.value.trim()))
-            } ?: Regex("(?i)\\b(?:in )?(?:the |my )([\\p{L}\\p{M}\\p{N}_-]+) collection\\b").find(text)
+            } ?: rx("(?i)\\b(?:in )?(?:the |my )([\\p{L}\\p{M}\\p{N}_-]+) collection\\b").find(text)
                 // "my stamp collection" is ordinary words unless a summary or "in" says a collection is meant.
                 ?.takeIf { request.intent == Intent.SUMMARIZE || it.value.startsWith("in ", ignoreCase = true) }?.let { match ->
                 request = request.copy(collectionName = match.groupValues[1])
@@ -417,7 +427,7 @@ object Interpreter {
             else -> from.plusYears(by)
         }
         // "last 10 days", "next 3 weeks"
-        Regex("(?i)\\b(last|past|next|coming)\\s+(\\d{1,3})\\s+(day|week|month)s?\\b").find(text)?.let { match ->
+        rx("(?i)\\b(last|past|next|coming)\\s+(\\d{1,3})\\s+(day|week|month)s?\\b").find(text)?.let { match ->
             val (way, count, unit) = match.destructured
             val n = count.toLong()
             val ahead = way.lowercase() == "next" || way.lowercase() == "coming"
@@ -426,7 +436,7 @@ object Interpreter {
             if (start >= 0) place(start, days)
         }
         // "2 days ago" is that day, "a week ago" that calendar week; "more than" reaches back from there.
-        Regex("(?i)\\b(?:(more than|over|older than) )?(\\d{1,3}|a|an|one) (day|week|month|year)s? ago\\b").find(text)?.let { match ->
+        rx("(?i)\\b(?:(more than|over|older than) )?(\\d{1,3}|a|an|one) (day|week|month|year)s? ago\\b").find(text)?.let { match ->
             val (more, number, unit) = match.destructured
             val then = move(today, -count(number), unit)
             val days = when {
@@ -446,7 +456,7 @@ object Interpreter {
         val scheduled = anyDue || toDo || isTask() || words.has(
             "coming up", "bill", "bills", "payment", "payments", "reminder", "reminders", "event", "events", "appointment", "appointments",
         )
-        Regex("(?i)\\b(in|within) (\\d{1,3}|a|an|one) (day|week|month)s?\\b").find(text)?.let { match ->
+        rx("(?i)\\b(in|within) (\\d{1,3}|a|an|one) (day|week|month)s?\\b").find(text)?.let { match ->
             val (way, number, unit) = match.destructured
             val within = way.lowercase() == "within"
             if (!scheduled && !(within && savedOnly)) return@let
@@ -460,7 +470,7 @@ object Interpreter {
             if (start >= 0) place(start, days)
         }
         // "in March", "in March 2026": the latest one begun, or the next one for something due.
-        Regex("(?i)\\b(?:in|during|from) (january|february|march|april|may|june|july|august|september|october|november|december)(?: (\\d{4}))?\\b")
+        rx("(?i)\\b(?:in|during|from) (january|february|march|april|may|june|july|august|september|october|november|december)(?: (\\d{4}))?\\b")
             .find(text)?.let { match ->
                 val month = MONTHS.indexOf(match.groupValues[1].lowercase()) + 1
                 var start = LocalDate.of(match.groupValues[2].toIntOrNull() ?: today.year, month, 1)
@@ -473,7 +483,7 @@ object Interpreter {
             }
 
         // A weekday is the coming one, or the latest one for something already saved or "last Friday".
-        Regex("(?i)\\b(?:(next|last|this|on) )?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\b").find(text)?.let { match ->
+        rx("(?i)\\b(?:(next|last|this|on) )?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\b").find(text)?.let { match ->
             val weekday = DayOfWeek.valueOf(match.groupValues[2].uppercase())
             val back = match.groupValues[1].lowercase() == "last" || (anySaved && !anyDue)
             val date = today.with(if (back) TemporalAdjusters.previous(weekday) else TemporalAdjusters.nextOrSame(weekday))

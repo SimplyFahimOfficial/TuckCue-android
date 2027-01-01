@@ -1,6 +1,6 @@
 package dev.tuckcue.app.search
 
-import dev.tuckcue.app.extract.LocalAnalyzer
+import java.text.Normalizer
 
 /**
  * Everyday English, Hindi and Bengali vocabulary for finding things said in other words. Hand written from
@@ -8,8 +8,15 @@ import dev.tuckcue.app.extract.LocalAnalyzer
  * is looked up in its singular form.
  */
 object Lexicon {
-    /** Normalised as the index and query are: lower case, no Devanagari dot, hyphens and slashes as spaces. */
-    fun fold(text: String): String = LocalAnalyzer.normalize(text).lowercase().replace("\u093C", "").replace(Regex("[-/\\s]+"), " ").trim()
+    // Declared first: the tables below are built with it.
+    private val SEPARATORS = Regex("[-/\\s]+")
+
+    /**
+     * Composed as the index is, lower case, no Devanagari dot, hyphens and slashes as spaces. Called for every
+     * word of the tables and every title ranked, so it compiles nothing.
+     */
+    fun fold(text: String): String =
+        Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase().replace("\u093C", "").replace(SEPARATORS, " ").trim()
 
     /** Each line says one thing several ways: translations, synonyms, abbreviations and other names. */
     private val SAME = """
@@ -17,7 +24,7 @@ object Lexicon {
         father|dad|daddy|papa|baba|पिता|पापा|বাবা
         wife|patni|biwi|पत्नी|স্ত্রী|বউ
         husband|pati|पति|স্বামী
-        son|beta|बेटा|ছেলে
+        son|बेटा|ছেলে
         daughter|beti|बेटी|মেয়ে
         child|children|kid|bachcha|bacche|बच्चा|बच्चे|বাচ্চা
         brother|bhai|भाई|ভাই|দাদা
@@ -28,7 +35,7 @@ object Lexicon {
         birthday|bday|janamdin|janmadin|janmdin|जन्मदिन|জন্মদিন
         wedding|marriage|shaadi|shadi|vivah|biye|शादी|विवाह|বিয়ে|বিবাহ
         anniversary|wedding anniversary|marriage anniversary|saalgirah|salgirah|barshiki|bibaho barshiki|सालगिरह|वर्षगांठ|বিবাহবার্ষিকী|বার্ষিকী
-        gift|present|uphaar|तोहफा|उपहार|উপহার
+        gift|uphaar|तोहफा|उपहार|উপহার
         festival|tyohar|utsav|त्योहार|उत्सव|উৎসব
 
         money|paisa|paise|पैसा|पैसे|টাকা|পয়সা
@@ -136,7 +143,7 @@ object Lexicon {
         pickle|achar|achaar|अचार|আচার
         mustard|sarson|shorshe|sorshe|सरसों|সর্ষে|সরষে
         mustard oil|sarson ka tel|sarson tel|shorsher tel|सरसों का तेल|सरसों तेल|সর্ষের তেল|সরষের তেল|সর্ষে তেল
-        oil|tel|तेल|তেল
+        oil|तेल|তেল
         fish|machli|machhli|maach|mach|मछली|মাছ
         chicken|murgi|murga|मुर्गी|मुर्गा|চিকেন|মুরগি
         mutton|meat|gosht|मांस|गोश्त|মাংস

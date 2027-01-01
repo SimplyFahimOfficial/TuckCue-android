@@ -3,6 +3,7 @@ package dev.tuckcue.app
 import dev.tuckcue.app.assistant.Chip
 import dev.tuckcue.app.assistant.Interpreter
 import dev.tuckcue.app.assistant.Progress
+import dev.tuckcue.app.extract.LocalAnalyzer
 import dev.tuckcue.app.search.Lexicon
 import dev.tuckcue.app.search.Morphology
 import dev.tuckcue.app.search.Multilingual
@@ -92,6 +93,12 @@ class QueryPlanTest {
         assertTrue("washer" in Lexicon.sameAs("washing machine"))
         assertTrue("washing machine" in Lexicon.sameAs("washer"))
         assertTrue("top up" == Lexicon.fold("Top-Up"))
+    }
+
+    @Test
+    fun dottedWordsAreAlsoIndexedWithoutTheDot() {
+        val form = LocalAnalyzer.normalize("फ़ॉर्म")
+        assertTrue(form.replace("\u093C", "") in Multilingual.indexForms(form).split(' '))
     }
 
     @Test
