@@ -259,13 +259,7 @@ fun DuplicatesScreen(viewModel: MainViewModel) {
         }
     }
     groups?.find { it.first().id == merging }?.let { group ->
-        ConfirmDialog(
-            "Merge ${group.size} items?",
-            "The oldest is kept and gains the others' notes, files, reminders, tags and collections. The strictest " +
-                "privacy setting applies. This cannot be undone.",
-            "Merge",
-            onDismiss = { merging = null },
-        ) { viewModel.merge(group) }
+        MergeDialog(group, onDismiss = { merging = null }) { viewModel.merge(group) }
     }
 }
 
@@ -343,6 +337,7 @@ fun CollectionScreen(viewModel: MainViewModel, id: Long) {
     }
     Page {
         item(key = "search") { ScopedSearch(query) { query = it } }
+        if (collection != null && query.isBlank()) item(key = "extras") { CollectionExtras(viewModel, collection) }
         if (!state.loading && state.items.isEmpty()) {
             item {
                 if (query.isNotBlank()) {

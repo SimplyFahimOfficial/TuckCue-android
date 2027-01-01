@@ -209,6 +209,7 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
                 Text("The file was not saved. Pick it again to keep it, or share it again.", style = small)
                 OutlinedButton(onClick = { pickers.replace(item.id) }) { Text("Pick the file again") }
             }
+            if (!trashed) CoverEditor(viewModel, item.cover) { repository, picture -> repository.setCover(item.id, picture) }
             item.attachment?.let { Preview(it, item.mime, item.kind, item.sizeBytes, item.title) }
             if (item.body.isNotEmpty()) NoteBody(item.body, if (trashed) null else { line -> viewModel.toggleCheck(item.id, line) })
             LinkSection(viewModel, online, item)
@@ -288,6 +289,7 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
                 }
                 item.sourceUuid?.let { SourceLink(viewModel, it) }
 
+                CustomFields(viewModel, item)
                 KnowledgeSection(viewModel, item)
 
                 SectionHeader("Organize")
@@ -311,6 +313,7 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
                     )
                 }
                 if (item.kind == Kind.TASK) {
+                    TaskSchedule(viewModel, item)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                         CheckChip(
                             selected = item.completedAt != null,

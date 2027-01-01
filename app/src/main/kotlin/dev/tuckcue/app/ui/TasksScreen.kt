@@ -85,9 +85,13 @@ fun TaskRow(viewModel: MainViewModel, task: ListEntry, modifier: Modifier = Modi
                 )
                 // Checklist lines in a task's text are its subtasks.
                 val steps = remember(task.preview) { Markdown.parse(task.preview).filterIsInstance<Markdown.Block.Check>() }
-                val overdue = !done && task.dueDay != null && task.dueDay < LocalDate.now().toEpochDay()
+                val today = LocalDate.now().toEpochDay()
+                val waiting = !done && TaskGroups.waiting(task, today)
+                val overdue = !done && task.dueDay != null && task.dueDay < today
                 val details = listOfNotNull(
+                    "Blocked".takeIf { !done && task.blocked },
                     "High priority".takeIf { task.priority > 0 },
+                    task.startDay?.takeIf { waiting }?.let { "Starts " + formatDay(it) },
                     task.dueDay?.let { (if (overdue) "Overdue · " else "Due ") + formatDay(it) },
                     "repeats ${task.recurrence.name.lowercase()}".takeIf { task.recurrence != Recurrence.NONE },
                     "${steps.count { it.done }}/${steps.size} steps".takeIf { steps.isNotEmpty() },

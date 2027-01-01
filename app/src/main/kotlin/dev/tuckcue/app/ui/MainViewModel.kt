@@ -767,8 +767,10 @@ class MainViewModel @JvmOverloads constructor(
         AnalysisWorker.enqueue(app, id)
     }
 
-    // A date chosen by hand becomes the new anchor of a repeating task.
-    fun setDue(id: Long, due: LocalDate?) = run { app.repository.modify(id) { it.copy(dueDay = due?.toEpochDay(), repeatFrom = null) } }
+    fun setDue(id: Long, due: LocalDate?) = change { it.setDue(id, due?.toEpochDay()) }
+
+    /** Runs a repository change; what it returns, if anything, is why it was not made. */
+    fun change(block: suspend (Repository) -> String?) = run { block(app.repository)?.let { message.value = it } }
 
     fun createFolder(name: String, parentId: Long?) = run {
         app.repository.library.insert(Folder(name = name.trim().take(80), parentId = parentId))
@@ -795,7 +797,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun deleteCollection(id: Long) = run {
-        app.repository.library.deleteCollection(id)
+        app.repository.deleteCollection(id)
         back()
     }
 
