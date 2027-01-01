@@ -397,6 +397,15 @@ class MainViewModel @JvmOverloads constructor(
 
     val tasksTab = MutableStateFlow(TasksTab.LIST)
 
+    /** Set by the New task shortcut until the task field has taken the keyboard. */
+    val focusNewTask = MutableStateFlow(false)
+
+    fun newTask() {
+        tasksTab.value = TasksTab.LIST
+        focusNewTask.value = true
+        tab(Route.TASKS)
+    }
+
     val detail: StateFlow<DetailState?> = ready.flatMapLatest { stack }
         .map { routes -> Route.id(routes.last(), Route.ITEM) }
         .distinctUntilChanged()
