@@ -265,6 +265,9 @@ interface KnowledgeDao {
     @Query("DELETE FROM study_cards WHERE id = :id")
     suspend fun dropCard(id: Long)
 
+    @Query("SELECT uuid FROM study_cards")
+    suspend fun cardUuids(): List<String>
+
     @Query("SELECT * FROM study_cards WHERE itemId = :itemId ORDER BY id")
     suspend fun cards(itemId: Long): List<StudyCard>
 
@@ -360,6 +363,9 @@ interface KnowledgeDao {
 
     @Query("SELECT * FROM chat_turns ORDER BY id")
     suspend fun turns(): List<ChatTurn>
+
+    @Query("UPDATE chat_turns SET sources = :sources WHERE id = :id")
+    suspend fun setSources(id: Long, sources: String)
 
     @Query("DELETE FROM chat_turns")
     suspend fun clearTurns()

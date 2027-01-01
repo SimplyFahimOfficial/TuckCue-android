@@ -68,7 +68,7 @@ Privacy, content revision, consent, provider, model, budget and network are chec
 
 **Cloud processing is not end-to-end encryption.** The connection is encrypted; the provider reads what is sent in order to answer it. See [AI providers](AI_PROVIDERS.md) for retention.
 
-**Backups** include retrieved text and AI results, never keys, queued requests or import records. Restoring queues nothing.
+**Backups** include retrieved text and AI results, never keys, queued requests or import records. Restoring queues nothing. Editor text not yet saved to an item is left out, and the export message says how many drafts that was.
 
 ## What M7 adds
 

@@ -1056,6 +1056,7 @@ class MainViewModel @JvmOverloads constructor(
                 "${report.unreadableFiles} file(s) could not be read and are not in it.".takeIf { report.unreadableFiles > 0 },
                 "${report.addedSinceStart} item(s) added since it started are not in it."
                     .takeIf { report.addedSinceStart > 0 },
+                "${report.unsavedDrafts} unsaved draft(s) are not in it.".takeIf { report.unsavedDrafts > 0 },
             ).joinToString(" ")
         } catch (e: Exception) {
             // Once the destination was overwritten, a partial file must not stay behind as a "backup".

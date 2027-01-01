@@ -103,6 +103,19 @@ class ReadableExport(private val repository: Repository) {
                 )
                 zip.closeEntry()
             }
+            val titles = items.associate { it.id to "${it.title} (item ${it.id})" }
+            val links = repository.knowledge.relations().mapNotNull { link ->
+                val from = titles[link.fromId] ?: return@mapNotNull null
+                val to = titles[link.toId] ?: return@mapNotNull null
+                "$from: ${link.kind.name.lowercase().replace('_', ' ')}: $to"
+            }
+            val searches = repository.knowledge.savedSearches().map { "${it.name}: ${it.query}" }
+            for ((name, lines) in listOf("links.md" to links, "searches.md" to searches)) {
+                if (lines.isEmpty()) continue
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(lines.joinToString("\n").toByteArray())
+                zip.closeEntry()
+            }
             zip.putNextEntry(ZipEntry("index.json"))
             zip.write(index.toString().toByteArray())
             zip.closeEntry()

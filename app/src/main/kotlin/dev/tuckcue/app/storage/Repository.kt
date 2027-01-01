@@ -176,6 +176,12 @@ class Repository(
         if (kept.folderId == null) kept = kept.copy(folderId = row.folderId)
         val decided = items.decisions(row.id)
         items.repointSource(row.uuid, twin.uuid)
+        // Answers and import records follow the item, so deleting it for good still reaches them.
+        online.moveEntries(row.id, twin.id)
+        for (turn in knowledge.turns().filter { row.uuid in it.sources }) {
+            val sources = turn.sources.split(' ').map { if (it == row.uuid) twin.uuid else it }.distinct()
+            knowledge.setSources(turn.id, sources.joinToString(" "))
+        }
         items.unindex(row.id)
         items.delete(row.id)
         items.update(kept)
@@ -186,7 +192,20 @@ class Repository(
     }
 
     private suspend fun moveKnowledge(row: Item, twin: Item) {
-        knowledge.entry(row.id)?.takeIf { knowledge.entry(twin.id) == null }?.let { knowledge.put(it.copy(itemId = twin.id)) }
+        knowledge.entry(row.id)?.let { moved ->
+            // merge() refuses differing details; a replaced failed capture cannot, so its details fill the blanks.
+            val own = knowledge.entry(twin.id)
+            knowledge.put(
+                own?.copy(
+                    status = own.status ?: moved.status,
+                    fields = EntryFields.write(
+                        EntryFields.read(moved.fields) + EntryFields.read(own.fields).filterValues { it.isNotBlank() },
+                    ),
+                    source = own.source.ifEmpty { moved.source },
+                ) ?: moved.copy(itemId = twin.id),
+            )
+        }
+        knowledge.resurfaced().find { it.itemId == row.id && it.dismissed }?.let { knowledge.put(it.copy(itemId = twin.id)) }
         for (relation in knowledge.relationsOf(row.id)) {
             val from = if (relation.fromId == row.id) twin.id else relation.fromId
             val to = if (relation.toId == row.id) twin.id else relation.toId
@@ -229,6 +248,10 @@ class Repository(
                 others.forEach { other -> mismatch(keep, other)?.let(::refuse) }
                 if (rows.mapNotNull { it.folderId }.distinct().size > 1) {
                     refuse("They are in different folders. Move them into one folder first.")
+                }
+                val details = rows.mapNotNull { knowledge.entry(it.id) }
+                if (details.distinctBy { Triple(it.type, it.status, EntryFields.read(it.fields)) }.size > 1) {
+                    refuse("They have different details, such as type or status. Make the details match first.")
                 }
                 val decisions = rows.flatMap { items.decisions(it.id) }
                 val conflicting = decisions.filter { it.type != FactType.ACTION }.groupBy { it.key }.values.any { same ->
@@ -578,10 +601,25 @@ class Repository(
         return results.mapNotNull { item ->
             val page = if (item.linkState == null) null else online.source(item.id)
             val own = listOf(item.body, item.extractedText, item.sourceUrl.orEmpty(), item.summary, page?.description.orEmpty(), page?.article.orEmpty())
-            val snippet = Snippet.of(own, query.matched)
+            val segments = knowledge.segments(item.id)
+            val snippet = Snippet.of(listOf(item.body), query.matched)
+                // Before the extracted text, which repeats transcripts and pages without saying where they are.
+                ?: segments.firstNotNullOfOrNull { placedSnippet(it, query.matched) }
+                ?: Snippet.of(own, query.matched)
                 ?: Snippet.of(library.attachments(item.id).map { it.extractedText.orEmpty() }, query.matched)
+                ?: Snippet.of(segments.map { it.text }, query.matched)
             snippet?.let { item.id to it }
         }.toMap()
+    }
+
+    /** A match inside a page or a recording, led by "Page N" or its time. */
+    private fun placedSnippet(segment: ContentSegment, terms: List<String>): Snippet? {
+        val place = segment.page?.let { "Page $it" }
+            ?: segment.startMs?.let { "${it / 60_000}:${"%02d".format(it / 1000 % 60)}" }
+            ?: return null
+        val found = Snippet.of(listOf(segment.text), terms) ?: return null
+        val lead = "$place · "
+        return Snippet(lead + found.text, found.highlights.map { it.first + lead.length..it.last + lead.length })
     }
 
     /** One transaction, so searches see the old index until the new one is complete. Reads in batches. */

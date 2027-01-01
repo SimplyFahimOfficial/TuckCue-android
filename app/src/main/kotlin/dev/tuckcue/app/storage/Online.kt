@@ -204,6 +204,9 @@ interface OnlineDao {
     @Query("DELETE FROM import_entries WHERE itemId = :itemId")
     suspend fun dropEntries(itemId: Long)
 
+    @Query("UPDATE import_entries SET itemId = :to WHERE itemId = :from")
+    suspend fun moveEntries(from: Long, to: Long)
+
     @Query("SELECT * FROM ai_jobs WHERE itemId = :itemId")
     suspend fun job(itemId: Long): AiJob?
 

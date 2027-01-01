@@ -56,7 +56,7 @@ private data class KnowledgeRecord(
 )
 
 /** What an export could not include, so it is never reported as complete when it is not. */
-data class ExportReport(val unreadableFiles: Int, val addedSinceStart: Int)
+data class ExportReport(val unreadableFiles: Int, val addedSinceStart: Int, val unsavedDrafts: Int)
 
 /**
  * Portable archive: header, then a Tink streaming-AEAD ciphertext of a ZIP holding the version, one
@@ -82,6 +82,8 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
             val (count, lastId) = spool.outputStream().use { file ->
                 DataOutputStream(spoolAead.newEncryptingStream(file, MAGIC)).use { snapshot(it) }
             }
+            // Editor text not yet applied to an item is not in the archive.
+            val drafts = repository.library.draftCount()
             val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
             val header = header(salt, iterations)
             val aead = streamingAead(key(passphrase, salt, iterations))
@@ -148,7 +150,7 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
                     )
                 }
             }
-            ExportReport(unreadable, repository.items.countAfter(lastId))
+            ExportReport(unreadable, repository.items.countAfter(lastId), drafts)
         } finally {
             spool.delete()
         }
@@ -228,8 +230,8 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
     ) {
         val knowledge = repository.knowledge
         val searches = knowledge.savedSearches().map { it.uuid }.toHashSet()
-        val cards = HashSet<String>()
-        all.values.forEach { id -> knowledge.cards(id).forEach { cards += it.uuid } }
+        // Every card on the phone: a merge or replaced capture may have moved one to another item.
+        val cards = knowledge.cardUuids().toHashSet()
         val plans = knowledge.planEntries().map { it.uuid }.toHashSet()
         val turns = knowledge.turns().map { it.createdAt to it.question }.toHashSet()
         val touched = HashSet<Long>()
@@ -445,8 +447,11 @@ class Backup(private val repository: Repository, private val iterations: Int = 6
         if (entry?.name != REMINDERS) throw BackupException("Backup is incomplete.")
         val now = System.currentTimeMillis()
         val zone = ZoneId.systemDefault()
+        // A merge may have moved a reminder to another item, where it is still held.
+        val held = repository.reminders.all().mapTo(HashSet()) { it.uuid }
         for (reminder in zip.decode(ListSerializer(Reminder.serializer()))) {
             val itemId = ids[reminder.itemId] ?: continue
+            if (!held.add(reminder.uuid)) continue
             // Recomputed here, in this phone's zone: the stored instant was right only where it was made.
             repository.reminders.insert(Schedule.restored(reminder, now, zone).copy(id = 0, itemId = itemId))
         }
