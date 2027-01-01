@@ -18,6 +18,14 @@ object Lexicon {
     fun fold(text: String): String =
         Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase().replace("\u093C", "").replace(SEPARATORS, " ").trim()
 
+    /**
+     * Short Indic words that begin an unrelated one (फूल and फूलगोभी, "cauliflower"), so a row's word matches whole.
+     */
+    val WHOLE: Set<String> = (
+        "फूल ফুল बाल চুল गाय काम पाठ पता पत्र लेख बर्फ চাল ভাত খাট सेब योग जिम সোনা দোল मेज कब्ज दस्त खाद पेड सिम সিম " +
+            "বোনা पार्क পার্ক লিক बीज বীজ দাবা ছাড়"
+        ).split(' ').map(::fold).toSet()
+
     /** Each line says one thing several ways: translations, synonyms, abbreviations and other names. */
     private val SAME = """
         mother|mum|mom|mummy|maa|amma|माँ|मां|मम्मी|মা
@@ -81,7 +89,7 @@ object Lexicon {
         ac|a c|air conditioner|air conditioning|एसी|এসি
         tv|television|टीवी|টিভি
         tap|faucet|नल
-        repair|fix|mend|मरम्मत|মেরামত
+        repair|repairing|repaired|fix|fixing|fixed|mend|mending|theek karna|ठीक करना|marammat|मरम्मत|মেরামত|সারানো|sarano
 
         electricity|power|bijli|बिजली|বিদ্যুৎ|কারেন্ট
         water|paani|pani|पानी|জল|পানি
@@ -101,7 +109,7 @@ object Lexicon {
         train|rail|railway|irctc|ट्रेन|रेल|ট্রেন|রেল
         flight|airline|plane|aeroplane|airplane|फ्लाइट|उड़ान|ফ্লাইট|বিমান
         ticket|टिकट|টিকিট
-        booking|reservation|pnr|बुकिंग|বুকিং
+        booking|reservation|reserve|reserved|pnr|बुकिंग|বুকিং
         hotel|accommodation|homestay|lodge|होटल|হোটেল
         trip|travel|tour|journey|vacation|holiday|yatra|यात्रा|ভ্রমণ
         passport|पासपोर्ट|পাসপোর্ট
@@ -301,17 +309,19 @@ object Lexicon {
             "kaise kaisa kab kya kitna kitni karna karni karne kare karein banaye banate banana chahiye niye jonno kothay kobe ki"
         ).split(' ').map(::fold).toSet() - "banana"
 
-    private fun rows(text: String) = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }
+    private val rows = (listOf(SAME, BROADER) + DOMAIN_TABLES).flatMap { table ->
+        table.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith('#') }
+    }
 
     private val same: Map<String, List<String>> = buildMap<String, LinkedHashSet<String>> {
-        rows(SAME).forEach { line ->
+        rows.filter { '>' !in it }.forEach { line ->
             val words = line.split('|').map(::fold)
             words.forEach { getOrPut(it) { LinkedHashSet() }.addAll(words) }
         }
     }.mapValues { it.value.toList() }
 
     private val narrower: Map<String, List<String>> = buildMap<String, LinkedHashSet<String>> {
-        rows(BROADER).forEach { line ->
+        rows.filter { '>' in it }.forEach { line ->
             val (heads, members) = line.split('>')
             heads.split('|').map(::fold).forEach { head -> getOrPut(head) { LinkedHashSet() }.addAll(members.split(',').map(::fold)) }
         }
@@ -327,4 +337,7 @@ object Lexicon {
     fun narrowerThan(phrase: String): List<String> = narrower[phrase].orEmpty()
 
     fun knows(phrase: String) = phrase in same || phrase in narrower
+
+    /** Every word or phrase with an entry. */
+    val words: Set<String> get() = same.keys + narrower.keys
 }
