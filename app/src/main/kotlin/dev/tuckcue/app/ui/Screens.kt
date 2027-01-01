@@ -93,7 +93,7 @@ fun TuckCueScreen(viewModel: MainViewModel) {
     val online = remember(activity) { ViewModelProvider(activity as ComponentActivity)[OnlineViewModel::class.java] }
     // Export asks for the passphrase before creating a file; restore asks after picking one.
     var exporting by rememberSaveable { mutableStateOf(false) }
-    var restoreFrom by remember { mutableStateOf<Uri?>(null) }
+    var restoreFrom by rememberSaveable { mutableStateOf<Uri?>(null) }
     var attachTo by rememberSaveable { mutableLongStateOf(0) }
     var replacing by rememberSaveable { mutableLongStateOf(0) }
 
