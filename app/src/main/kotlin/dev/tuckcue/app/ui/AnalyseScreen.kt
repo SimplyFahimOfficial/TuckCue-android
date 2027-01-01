@@ -91,7 +91,13 @@ fun AnalyseScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long) {
                 )
             }
             Text("Automatic removal misses things. Read the text before sending.", style = MaterialTheme.typography.bodySmall)
-            if (current.truncated) Text("The item was too long to send whole: only its start is in the text below.", style = MaterialTheme.typography.bodySmall)
+            if (current.truncated) {
+                Text(
+                    "Too long for one request: the text below is the first ${current.text.length} of ${current.total} " +
+                        "characters (${current.text.length * 100L / current.total}%). The rest is not analysed.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
             if (current.excerpt) {
                 Panel(onClick = null) {
                     Text(
