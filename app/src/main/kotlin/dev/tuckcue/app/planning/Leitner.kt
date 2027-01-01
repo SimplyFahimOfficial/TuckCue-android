@@ -11,4 +11,12 @@ object Leitner {
         val box = card.box.coerceIn(0, DAYS.lastIndex)
         return card.copy(box = (box + 1).coerceAtMost(DAYS.lastIndex), dueDay = today + DAYS[box], reviewedAt = now)
     }
+
+    /** When [card] would come back if answered this way, in words. */
+    fun interval(card: StudyCard, good: Boolean, today: Long): String =
+        when (val days = review(card, good, today, 0).dueDay - today) {
+            0L -> "today"
+            1L -> "tomorrow"
+            else -> "in $days days"
+        }
 }
