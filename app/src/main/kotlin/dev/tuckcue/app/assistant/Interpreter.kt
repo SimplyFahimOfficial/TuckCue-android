@@ -35,7 +35,7 @@ data class Days(val from: Long?, val to: Long?, val words: String) {
 
 /** One filter the owner can see and take away. [index] tells apart several words or tags. */
 data class Chip(val type: Type, val label: String, val index: Int = 0) {
-    enum class Type { TERM, WITHOUT, KIND, ENTRY, PROGRESS, SAVED, DUE, COMPLETED, DEADLINE, MIN, MAX, TAG, COLLECTION, NEWEST }
+    enum class Type { TERM, WITHOUT, KIND, ENTRY, PROGRESS, SAVED, DUE, COMPLETED, DEADLINE, MIN, MAX, MIN_RUNTIME, MAX_RUNTIME, TAG, COLLECTION, SCOPE, NEWEST }
 }
 
 /** What a question was understood to ask for. */
@@ -65,6 +65,11 @@ data class Request(
     val followUp: Boolean = false,
     /** "latest": newest first instead of best match first. */
     val newest: Boolean = false,
+    /** Running time of a film or series, in minutes. */
+    val minRuntime: Int? = null,
+    val maxRuntime: Int? = null,
+    /** Items the owner picked to ask about; nothing else is read. */
+    val only: List<Long> = emptyList(),
 ) {
     val hasFilters get() = chips().isNotEmpty()
 
@@ -80,7 +85,10 @@ data class Request(
         if (deadline) add(Chip(Chip.Type.DEADLINE, "has a date or deadline"))
         minAmount?.let { add(Chip(Chip.Type.MIN, "at least ${major(it)} $currency")) }
         maxAmount?.let { add(Chip(Chip.Type.MAX, "at most ${major(it)} $currency")) }
+        minRuntime?.let { add(Chip(Chip.Type.MIN_RUNTIME, "running at least $it min")) }
+        maxRuntime?.let { add(Chip(Chip.Type.MAX_RUNTIME, "running at most $it min")) }
         tags.forEachIndexed { i, tag -> add(Chip(Chip.Type.TAG, "#$tag", i)) }
+        if (only.isNotEmpty()) add(Chip(Chip.Type.SCOPE, if (only.size == 1) "in the chosen item" else "in ${only.size} chosen items"))
         if (thisCollection) add(Chip(Chip.Type.COLLECTION, "in the chosen collection"))
         collectionName?.let { add(Chip(Chip.Type.COLLECTION, "in collection $it")) }
         if (newest) add(Chip(Chip.Type.NEWEST, "newest first"))
@@ -101,6 +109,9 @@ data class Request(
         Chip.Type.TAG -> copy(tags = tags.filterIndexed { i, _ -> i != chip.index })
         Chip.Type.COLLECTION -> copy(thisCollection = false, collectionName = null)
         Chip.Type.NEWEST -> copy(newest = false)
+        Chip.Type.MIN_RUNTIME -> copy(minRuntime = null)
+        Chip.Type.MAX_RUNTIME -> copy(maxRuntime = null)
+        Chip.Type.SCOPE -> copy(only = emptyList())
     }
 
     private fun major(minor: Long) = if (minor == 0L) "0" else BigDecimal.valueOf(minor, 2).stripTrailingZeros().toPlainString()
@@ -122,6 +133,9 @@ data class Request(
         maxAmount = maxAmount ?: previous.maxAmount,
         currency = if (minAmount != null || maxAmount != null) currency else previous.currency,
         tags = (previous.tags + tags).distinct(),
+        minRuntime = minRuntime ?: previous.minRuntime,
+        maxRuntime = maxRuntime ?: previous.maxRuntime,
+        only = only.ifEmpty { previous.only },
         thisCollection = thisCollection || previous.thisCollection,
         collectionName = collectionName ?: previous.collectionName,
     )
@@ -187,10 +201,26 @@ object Interpreter {
     fun interpret(question: String, today: LocalDate, previous: Request? = null): Request {
         // "today's" is "today"; "haven't" is "havent".
         var text = LocalAnalyzer.normalize(question).replace(Regex("(?i)['’]s\\b"), "").replace("'", "").replace("’", "")
+            // "A/C" is one word, not "a" and "c".
+            .replace(Regex("(?i)\\b([a-z])/([a-z])\\b"), "$1$2")
         var request = Request()
         // "needs to be done" is an open task; "haven't yet finished" and "never watched" are plain negatives.
-        val toDo = TO_BE_DONE.containsMatchIn(text)
-        text = text.replace(TO_BE_DONE, "not done").replace(NEGATION, "not ")
+        val toDo = TO_BE_DONE.containsMatchIn(text) || TO_DO_WHEN.containsMatchIn(text)
+        text = text.replace(TO_BE_DONE, "not done").replace(TO_DO_WHEN, "").replace(NEGATION, "not ")
+
+        // Running times, only where films or series are being asked about: recipes and journeys have times too.
+        if (WATCHABLE.containsMatchIn(text)) {
+            for (match in RUNTIME.findAll(text).toList().reversed()) {
+                val number = match.groups["n"]?.value ?: match.groups["m"]!!.value
+                val amount = number.toDoubleOrNull() ?: NUMBER_WORDS[number.lowercase()] ?: continue
+                val half = if (match.groups["half"] != null) 0.5 else 0.0
+                val hours = (match.groups["u"] ?: match.groups["v"])!!.value.let { !it.lowercase().startsWith("m") && !it.startsWith("मिनट") && !it.startsWith("মিনিট") }
+                val minutes = ((amount + half) * if (hours) 60 else 1).toInt()
+                val more = match.groups["way"]?.value?.lowercase() in MORE_THAN
+                request = if (more) request.copy(minRuntime = minutes) else request.copy(maxRuntime = minutes)
+                text = text.removeRange(match.range)
+            }
+        }
 
         // Amounts first: their digits must not become search words.
         fun amount(pattern: Regex, max: Boolean) {
@@ -246,7 +276,7 @@ object Interpreter {
         }
 
         val follow = previous != null && words.has(
-            "those", "these", "them", "of these", "only", "just the", "उनमें", "इनमें", "उनमे", "इनमे", "सिर्फ", "केवल", "শুধু", "ওগুলোর", "এগুলোর",
+            "those", "these", "them", "of these", "the ones", "only", "just the", "उनमें", "इनमें", "उनमे", "इनमे", "सिर्फ", "केवल", "শুধু", "ওগুলোর", "এগুলোর",
             "ওগুলো", "এগুলো",
         )
 
@@ -287,13 +317,24 @@ object Interpreter {
             Progress.NOT_DONE, read, "have not read", "havent read", "not yet read", "not read", "unread", "not finished reading", "नहीं पढ़ी", "नहीं पढ़ा",
             "পড়িনি", "পড়া হয়নি", "না পড়া",
         )
+        progress(Progress.WANT, setOf(EntryType.PLACE), "want to visit", "want to go", "to visit", "घूमने जाना है", "যেতে চাই")
+        progress(Progress.WANT, setOf(EntryType.RECIPE), "want to cook", "to cook later", "बनाना चाहता", "বানাতে চাই")
+        progress(Progress.WANT, setOf(EntryType.PRODUCT), "want to buy", "खरीदना चाहता", "কিনতে চাই")
+        progress(Progress.WANT, setOf(EntryType.MUSIC), "want to listen", "सुनना है", "শুনতে চাই")
         progress(Progress.NOT_DONE, emptySet(), "not finished", "not completed", "not done", "didnt finish", "didnt complete", "पूरा नहीं", "শেষ হয়নি")
         progress(Progress.WANT, watch, "want to watch", "to watch", "watchlist", "watch list", "देखनी है", "দেখতে চাই")
         progress(Progress.WANT, read, "want to read", "to read", "reading list", "पढ़नी है", "পড়তে চাই")
         progress(Progress.ACTIVE, read, "unfinished reading", "continue reading")
         progress(Progress.ACTIVE, emptySet(), "unfinished", "in progress", "half finished", "अधूरा", "अधूरी", "অসমাপ্ত")
-        progress(Progress.ACTIVE, watch, "currently watching", "watching")
-        progress(Progress.ACTIVE, read, "currently reading", "reading")
+        // "Finance reading" is something to read; "reading" alone means started only when someone is doing it.
+        val doing = words.has("am", "im", "i", "currently", "still", "book", "books", "article", "articles", "series", "show", "shows", "film", "films", "movie", "movies") ||
+            words.tokens.size == 1
+        progress(Progress.ACTIVE, watch, "currently watching")
+        progress(Progress.ACTIVE, read, "currently reading")
+        if (doing) {
+            progress(Progress.ACTIVE, watch, "watching")
+            progress(Progress.ACTIVE, read, "reading")
+        }
         progress(Progress.DONE, watch, "already watched", "have watched", "watched", "देख ली", "देख लिया", "দেখেছি", "দেখা হয়েছে")
         progress(Progress.DONE, read, "already read", "have read", "finished reading", "पढ़ ली", "पढ़ लिया", "পড়েছি", "পড়া হয়েছে")
         progress(Progress.DONE, emptySet(), "finished", "completed", "done", "पूरे हुए", "पूरा हुआ", "শেষ হয়েছে")
@@ -482,6 +523,9 @@ object Interpreter {
         type(EntryType.PLACE, "places", "जगहें", "জায়গা")
         type(EntryType.EVENT, "event", "events")
         type(EntryType.STUDY, "study material", "study materials")
+        type(EntryType.BILL, "bills", "बिल", "বিল")
+        type(EntryType.MUSIC, "songs", "गाना", "गाने", "संगीत", "গান", "সঙ্গীত")
+        type(EntryType.GUIDE, "guides", "गाइड", "মার্গদর্শিকা", "গাইড")
 
         val newest = take("latest", "newest", "most recent")
         val tags = words.tokens.filter { !it.used && it.typed.startsWith("#") && it.typed.length > 1 }
@@ -511,6 +555,21 @@ object Interpreter {
         "(?!\\d|\\.\\d|\\s?%|\\s?(?:$MEASURES)(?![\\p{L}\\p{M}]))" +
         "(?:(?<s>\\s?(?:${LocalAnalyzer.SCALE_WORDS})|l)(?![\\p{L}\\p{M}]))?" +
         "(?:\\s?(?:rupees|rs|inr|usd|dollars|eur|pounds|रुपये|रुपए|টাকা))?"
+
+    private val TO_DO_WHEN = Regex(
+        "(?i)\\b(?:(?:what )?(?:do|did) i (?:have|need) to do|have i got to do|(?:what )?should i do|to do)\\b(?= (?:today|tonight|tomorrow|this week|this weekend))",
+    )
+    private val WATCHABLE = Regex("(?i)\\b(?:films?|movies?|series|shows?|watch|watchlist)\\b|फिल्म|फ़िल्म|मूवी|सीरीज|সিনেমা|মুভি|সিরিজ")
+    private val RUNTIME = Regex(
+        "(?i)(?:\\b(?<way>under|below|less than|shorter than|at most|up ?to|within|over|above|more than|longer than|at least)\\s+" +
+            "(?<n>\\d+(?:\\.\\d+)?|an?|one|two|three|four|five|six)(?<half> and a half)?\\s*(?<u>hours?|hrs?|minutes?|mins?)\\b)" +
+            "|(?<![\\p{L}\\p{M}\\p{N}])(?<m>\\d+(?:\\.\\d+)?|एक|दो|तीन|এক|দুই|তিন)\\s*(?<v>घंटे|घंटा|मिनट|ঘণ্টার|ঘন্টার|মিনিটের)\\s*(?:से कम|तक|এর কম|কম)",
+    )
+    private val MORE_THAN = setOf("over", "above", "more than", "longer than", "at least")
+    private val NUMBER_WORDS = mapOf(
+        "a" to 1.0, "an" to 1.0, "one" to 1.0, "two" to 2.0, "three" to 3.0, "four" to 4.0, "five" to 5.0, "six" to 6.0,
+        "एक" to 1.0, "दो" to 2.0, "तीन" to 3.0, "এক" to 1.0, "দুই" to 2.0, "তিন" to 3.0,
+    )
 
     private val TO_BE_DONE = Regex(
         "(?i)\\b(?:(?:that |which )?(?:still )?(?:needs?|remains?|is|are|has|have|left)(?: yet)? |still |yet )?" +
@@ -542,7 +601,7 @@ object Interpreter {
             "today yesterday tomorrow tonight last this next week weekend month year"
         ).split(' ').toSet()
 
-    private val STOPWORDS = (
+    internal val STOPWORDS = (
         "a an the i im me my mine you your we our it its this that these those them they their of in on at to for from with without by " +
             "and or but not no is are am was were be been being do does did done have has had having can could will would should shall " +
             "may might must what whats which who whom whose when where why how find show search look get give list see tell display open " +
@@ -556,6 +615,6 @@ object Interpreter {
             "আমার আমি আমাকে আমাদের এর ও এবং বা কি কী কোন কোনটা কোনগুলো যা যে সেই এই ওই সব কিছু একটা একটি দেখাও দেখান খুঁজে খুঁজুন বের করো " +
             "করুন করেছি করেছিলাম সেভ সংরক্ষণ রেখেছি রেখেছিলাম রাখা সম্পর্কে নিয়ে জন্য থেকে মধ্যে আছে ছিল শুধু দিয়ে যুক্ত ওয়ালা " +
             "ওগুলোর এগুলোর ওগুলো এগুলো " +
-            "mera meri mere mujhe maine ko ka ki ke mein se aur hai hain tha thi dikhao dikha khojo batao wali wala wale bare baare"
+            "mera meri mere mujhe maine ko ka ki ke mein se aur hai hain tha thi dikhao dikha khojo batao wali wala wale bare baare ne ने"
         ).split(' ').map { LocalAnalyzer.normalize(it).lowercase().replace("\u093C", "") }.toSet()
 }

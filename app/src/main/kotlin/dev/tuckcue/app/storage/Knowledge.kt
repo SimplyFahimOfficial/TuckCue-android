@@ -191,8 +191,9 @@ data class ChatTurn(
 @Entity(tableName = "resurfaced", foreignKeys = [ForeignKey(Item::class, ["id"], ["itemId"], onDelete = ForeignKey.CASCADE)])
 data class Resurfaced(@PrimaryKey val itemId: Long, val shownAt: Long, val dismissed: Boolean = false)
 
-/** The epoch day typed as the date of an event or project, as SQL over `entries`; NULL for anything else. */
-const val ENTRY_DAY = "CASE WHEN entries.type IN ('EVENT', 'PROJECT') AND json_valid(entries.fields) " +
+/** The epoch day typed for an event or project, or when an unpaid bill is due, as SQL over `entries`; else NULL. */
+const val ENTRY_DAY = "CASE WHEN json_valid(entries.fields) AND (entries.type IN ('EVENT', 'PROJECT') OR (entries.type = 'BILL' " +
+    "AND coalesce(json_extract(entries.fields, '\$.paidOn'), '') = '' AND coalesce(entries.status, '') != 'DONE')) " +
     "THEN CAST(julianday(json_extract(entries.fields, '\$.date')) - 2440587.5 AS INTEGER) END"
 
 /** What resurfacing needs to know about an item, without loading its text. */
@@ -315,6 +316,12 @@ interface KnowledgeDao {
     @Insert suspend fun insert(entry: PlanEntry): Long
 
     @Update suspend fun update(entry: PlanEntry)
+
+    @Query("SELECT * FROM plan_entries WHERE itemId = :itemId")
+    suspend fun planEntries(itemId: Long): List<PlanEntry>
+
+    @Query("SELECT itemId FROM plan_entries WHERE id = :id")
+    suspend fun plannedItem(id: Long): Long?
 
     @Query("DELETE FROM plan_entries WHERE id = :id")
     suspend fun dropPlanEntry(id: Long)

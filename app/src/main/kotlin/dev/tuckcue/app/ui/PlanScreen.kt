@@ -120,7 +120,7 @@ fun PlanScreen(viewModel: MainViewModel) {
     }
     deleting?.let { id ->
         ConfirmDialog("Delete entry?", "A linked item stays in the library.", "Delete", onDismiss = { deleting = null }) {
-            knowledge.write { dropPlanEntry(id) }
+            knowledge.act { deletePlanEntry(id); null }
         }
     }
     renamingPlan?.let { plan ->

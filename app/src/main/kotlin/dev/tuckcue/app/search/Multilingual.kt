@@ -13,16 +13,20 @@ object Multilingual {
     const val EXACT = '\uE001'
 
     /** Raise when [indexForms] changes, so existing items are indexed again once. */
-    const val INDEX_VERSION = 2
+    const val INDEX_VERSION = 3
 
     val INDIC = Regex("[\\u0900-\\u0963\\u0980-\\u09E3\\u09F0\\u09F1]+")
 
-    /** The sound keys of the Indic words in [text], once each, to append to its index entry. */
+    /**
+     * What to append to an item's index entry: the sound keys of its Indic words, and dotted Devanagari words
+     * without the dot, which is often left out when typing.
+     */
     fun indexForms(text: String): String {
         val keys = LinkedHashSet<String>()
         for (match in INDIC.findAll(text)) {
             val key = key(match.value)
             if (key.length >= 2) keys += "$MARK$key"
+            if ('\u093C' in match.value) keys += match.value.replace("\u093C", "")
         }
         return keys.joinToString(" ")
     }

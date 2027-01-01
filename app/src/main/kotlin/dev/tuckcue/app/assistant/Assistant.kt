@@ -7,6 +7,7 @@ import dev.tuckcue.app.search.SearchQuery
 import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.storage.ENTRY_DAY
 import dev.tuckcue.app.storage.EntryFields
+import dev.tuckcue.app.storage.EntryStatus
 import dev.tuckcue.app.storage.EntryType
 import dev.tuckcue.app.storage.FactState
 import dev.tuckcue.app.storage.FactType
@@ -38,7 +39,12 @@ data class Answer(
     val note: String? = null,
     /** "this collection" was said and none is chosen. */
     val chooseCollection: Boolean = false,
+    /** Matching lines of plans that link no item, as "plan: note". */
+    val planned: List<String> = emptyList(),
 )
+
+/** What the Library shows for a search; [chips] are the filters read from ordinary words. */
+data class LibraryResult(val query: SearchQuery, val items: List<Item>, val chips: List<Chip> = emptyList())
 
 class Assistant(
     private val repository: Repository,
@@ -63,6 +69,8 @@ class Assistant(
         }
 
         var (query, found) = retrieve(request, collection)
+        // Plan lines with no item of their own can only be found by their words.
+        val planned = if (request.chips().all { it.type == Chip.Type.TERM }) repository.planMatches(request.terms) else emptyList()
         var widened: String? = null
         // A thing nobody marked with a type is still worth showing, and said to be unmarked.
         if (found.isEmpty() && request.entryType != null && request.progress == null && request.terms.isNotEmpty()) {
@@ -79,17 +87,23 @@ class Assistant(
         val matched = if (dated) evidence.sortedBy { it.second.day }.map { it.first } else found
         var note = listOfNotNull(
             widened,
+            "No saved item has all of these words. These are the closest, so they may not answer the question."
+                .takeIf { query.match == SearchQuery.Match.CLOSEST },
+            "Some of these match related words rather than yours.".takeIf { query.match == SearchQuery.Match.RELATED },
+            "Only films and series with a running time typed in are counted."
+                .takeIf { request.minRuntime != null || request.maxRuntime != null },
             "Anything that mentions an excluded word is left out.".takeIf { request.without.isNotEmpty() },
             "Completed tasks are left out.".takeIf { request.kinds == setOf(Kind.TASK) && request.progress == null },
             "Only items marked with a type and a status are counted.".takeIf { request.progress != null && Kind.TASK !in request.kinds },
         ).joinToString(" ").ifEmpty { null }
 
         if (matched.isEmpty()) {
-            return Answer(
-                request,
-                "I do not have enough saved to answer that. Nothing matched all of the filters below; remove one to widen the search.",
-                note = note,
-            )
+            val headline = when {
+                planned.isNotEmpty() -> "Nothing saved as an item matches, but your plans mention it."
+                request.only.isNotEmpty() -> "The chosen items do not say enough to answer that."
+                else -> "I do not have enough saved to answer that. Nothing matched all of the filters below; remove one to widen the search."
+            }
+            return Answer(request, headline, note = note, planned = planned)
         }
 
         val shown = if (request.intent == Intent.RANDOM) listOf(matched.random(random)) else matched.take(SHOWN)
@@ -102,7 +116,8 @@ class Assistant(
                 item,
                 found1?.why ?: finished?.let { "Finished " + show(day(it)) }
                     ?: "${item.kind.name.lowercase().replaceFirstChar(Char::uppercase)} · saved " + show(day(item.createdAt)),
-                found1?.quote?.takeIf { it.isNotBlank() } ?: snippets[item.id]?.text,
+                // A match by title or a related word still shows what the item says.
+                found1?.quote?.takeIf { it.isNotBlank() } ?: snippets[item.id]?.text ?: opening(item),
             )
         }
         val count = if (found.size >= LIMIT) "at least $LIMIT" else "${matched.size}"
@@ -122,11 +137,62 @@ class Assistant(
                 "Summary of ${summary.size} of $count $items, in their own words."
             request.intent == Intent.COUNT -> "$count saved $items match."
             request.intent == Intent.RANDOM -> "Picked at random from $count."
+            query.match == SearchQuery.Match.CLOSEST -> "Not enough saved to be sure. Closest: $count $items."
             dated && evidence.any { it.second.day != UNDATED } ->
                 "$count $items with a date. The earliest is ${show(evidence.minOf { it.second.day })}."
             else -> "Found $count $items."
         }
-        return Answer(request, headline, hits, matched.size, summary, note)
+        return Answer(request, headline, hits, matched.size, summary, note, planned = planned)
+    }
+
+    private suspend fun opening(item: Item): String? {
+        val text = textOf(item).trim().replace(Regex("\\s+"), " ")
+        if (text.length <= QUOTE) return text.ifEmpty { null }
+        val end = if (Character.isHighSurrogate(text[QUOTE - 1])) QUOTE - 1 else QUOTE
+        return text.substring(0, end) + "…"
+    }
+
+    /**
+     * The Library's search. Ordinary words that name a type, a date or a state become filters, each shown
+     * and removable; [removed] lists the ones taken away. If the words find items only as plain words, that
+     * is what they were.
+     */
+    suspend fun library(
+        text: String,
+        limit: Int,
+        folderId: Long? = null,
+        collectionId: Long? = null,
+        removed: List<String> = emptyList(),
+    ): LibraryResult {
+        val typed = SearchQuery.parse(text)
+        val search = Search(repository.db)
+        suspend fun plain() = search.run(typed, limit, folderId, collectionId).let { LibraryResult(it.first, it.second) }
+        val words = text.split(Regex("\\s+")).filter { it.isNotEmpty() && !SearchQuery.FILTER.matches(it) }
+        if (words.size < 2) return plain()
+        var request = Interpreter.interpret(words.joinToString(" "), LocalDate.now(zone()))
+        if (request.chips().all { it.type == Chip.Type.TERM }) return plain()
+        removed.forEach { label -> request.chips().find { it.label == label }?.let { request = request.without(it) } }
+        val money = request.minAmount != null || request.maxAmount != null
+        val query = typed.copy(
+            terms = request.terms,
+            matched = request.terms,
+            tags = typed.tags + request.tags,
+            currency = if (money) request.currency else typed.currency,
+            minAmount = request.minAmount ?: typed.minAmount,
+            maxAmount = request.maxAmount ?: typed.maxAmount,
+            savedFromDay = request.saved?.from ?: typed.savedFromDay,
+            savedToDay = request.saved?.to ?: typed.savedToDay,
+            sort = if (request.newest && typed.sort == SearchQuery.Sort.RELEVANCE) SearchQuery.Sort.NEWEST else typed.sort,
+        )
+        val (ran, found) = search.run(query, limit, folderId, collectionId, extra = conditions(request))
+        if (removed.isEmpty()) {
+            // A title like "The Day After Tomorrow" is not a date.
+            val literal = plain()
+            val phrase = words.joinToString(" ")
+            val titled = literal.items.any { it.title.contains(phrase, ignoreCase = true) }
+            if (titled || (found.isEmpty() && literal.items.isNotEmpty() && literal.query.match == SearchQuery.Match.ALL)) return literal
+        }
+        return LibraryResult(ran, found, request.chips())
     }
 
     /** One chosen item, summarised from its own sentences. */
@@ -176,11 +242,22 @@ class Assistant(
             savedFromDay = request.saved?.from, savedToDay = request.saved?.to,
             sort = if (request.newest) SearchQuery.Sort.NEWEST else SearchQuery.Sort.RELEVANCE,
         )
-        return Search(repository.db).run(query, LIMIT, collectionId = collection, extra = conditions(request))
+        // A count is of the words asked for, not of narrower or nearly matching ones.
+        return Search(repository.db).run(
+            query, LIMIT, collectionId = collection, extra = conditions(request), literal = request.intent == Intent.COUNT,
+        )
     }
 
     /** Filters the search box has no syntax for. Only names of TuckCue's own enums are written into the SQL. */
     private fun conditions(request: Request): List<Pair<String, List<Any>>> = buildList {
+        if (request.only.isNotEmpty()) add("items.id IN (${request.only.joinToString { "?" }})" to request.only)
+        if (request.minRuntime != null || request.maxRuntime != null) {
+            add(
+                "items.id IN (SELECT itemId FROM entries WHERE type IN ('MOVIE', 'SERIES') AND json_valid(fields) " +
+                    "AND CAST(json_extract(fields, '$.runtime') AS INTEGER) BETWEEN ? AND ?)" to
+                    listOf((request.minRuntime ?: 1).toLong(), (request.maxRuntime ?: Int.MAX_VALUE).toLong()),
+            )
+        }
         if (request.kinds.isNotEmpty()) add("items.kind IN (${request.kinds.joinToString { "'${it.name}'" }})" to emptyList())
         val taskOnly = request.kinds == setOf(Kind.TASK)
         fun millis(day: Long) = LocalDate.ofEpochDay(day).atStartOfDay(zone()).toInstant().toEpochMilli()
@@ -260,6 +337,9 @@ class Assistant(
         EntryType.MOVIE -> listOf("film", "films", "movie", "movies", "फिल्म", "সিনেমা")
         EntryType.BOOK -> listOf("book", "books", "किताब", "বই")
         EntryType.ARTICLE -> listOf("article", "articles")
+        EntryType.BILL -> listOf("bill", "bills", "बिल", "বিল")
+        EntryType.MUSIC -> listOf("music", "song", "songs", "गाना", "गाने", "संगीत", "গান", "সঙ্গীত")
+        EntryType.GUIDE -> listOf("guide", "guides", "गाइड", "গাইড")
         else -> listOf(type.label.lowercase(), type.label.lowercase() + "s")
     }.map { java.text.Normalizer.normalize(it, java.text.Normalizer.Form.NFKC) + Multilingual.EXACT }
 
@@ -274,9 +354,16 @@ class Assistant(
             .map { Instant.ofEpochMilli(it.snoozedUntil ?: it.nextAt).atZone(zone()).toLocalDate().toEpochDay() to it.text }
             .filter { inside(it.first) }.minByOrNull { it.first }?.let { return Dated(it.first, "Reminder ${show(it.first)}", it.second) }
         if (range != null && (range.from == null || item.kind == Kind.TASK)) return null
-        repository.knowledge.entry(item.id)?.takeIf { it.type == EntryType.EVENT || it.type == EntryType.PROJECT }?.let { entry ->
-            val day = EntryTypes.day(EntryFields.read(entry.fields)["date"].orEmpty())?.takeIf(::inside) ?: return@let
-            return Dated(day, (if (entry.type == EntryType.EVENT) "Event on " else "Target date ") + show(day), "")
+        repository.knowledge.entry(item.id)?.let { entry ->
+            val fields = EntryFields.read(entry.fields)
+            val label = when (entry.type) {
+                EntryType.EVENT -> "Event on "
+                EntryType.PROJECT -> "Target date "
+                EntryType.BILL -> "Bill due ".takeIf { fields["paidOn"].isNullOrBlank() && entry.status != EntryStatus.DONE }
+                else -> null
+            } ?: return@let
+            val day = EntryTypes.day(fields["date"].orEmpty())?.takeIf(::inside) ?: return@let
+            return Dated(day, label + show(day), "")
         }
         val facts = repository.items.facts(item.id).filter { it.state != FactState.DISMISSED }
         val dates = facts.filter {
@@ -294,6 +381,7 @@ class Assistant(
         const val LIMIT = 500
         const val SHOWN = 20
         const val SUMMARISED = 10
+        private const val QUOTE = 160
         private const val UNDATED = Long.MAX_VALUE
         private val SETTLED = Regex("(?i)already paid|paid in full|paid on|payment (received|successful|completed?)|cancelled")
     }

@@ -496,6 +496,18 @@ interface ItemDao {
     )
     fun observeSuggestions(limit: Int): Flow<List<Suggestion>>
 
+    @RawQuery
+    suspend fun ids(query: RoomRawQuery): List<Long>
+
+    @Query("SELECT * FROM items WHERE id IN (:ids)")
+    suspend fun byIds(ids: List<Long>): List<Item>
+
+    @Query("SELECT count(*) FROM search_doc")
+    suspend fun indexed(): Int
+
+    @Query("SELECT DISTINCT sourceUrl FROM items WHERE sourceUrl IS NOT NULL AND deletedAt IS NULL")
+    suspend fun sourceUrls(): List<String>
+
     @Query("INSERT OR REPLACE INTO search_doc(rowid, content) VALUES (:id, :content)")
     suspend fun index(id: Long, content: String)
 

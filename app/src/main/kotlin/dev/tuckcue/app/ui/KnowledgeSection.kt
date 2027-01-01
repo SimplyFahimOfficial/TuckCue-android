@@ -432,7 +432,7 @@ private fun Cards(knowledge: KnowledgeViewModel, item: Item) {
     }
     deleting?.let { id ->
         ConfirmDialog("Delete card?", "Its review history goes with it.", "Delete", onDismiss = { deleting = null }) {
-            knowledge.write { dropCard(id) }
+            cards.find { it.id == id }?.let { knowledge.act { deleteCard(it); null } }
         }
     }
 }

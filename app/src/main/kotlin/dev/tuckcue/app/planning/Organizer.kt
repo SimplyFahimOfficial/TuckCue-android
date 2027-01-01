@@ -169,12 +169,12 @@ class Organizer(private val repository: Repository) {
             if (other.id !in skip) found.getOrPut(other.id) { other.title to LinkedHashSet() }.second += reason
         }
         for (tag in Tags.list(item.userTags).take(MAX_CLUES)) {
-            repository.search("tag:$tag", MAX_MATCHES).second.forEach { add(it, "Tag: $tag") }
+            repository.search("tag:$tag", MAX_MATCHES, literal = true).second.forEach { add(it, "Tag: $tag") }
         }
         val mine = EntryFields.read(knowledge.entry(itemId)?.fields ?: "{}")
         for (key in listOf("creator", "subject")) {
             val value = mine[key] ?: continue
-            for (other in repository.search(value, MAX_MATCHES).second) {
+            for (other in repository.search(value, MAX_MATCHES, literal = true).second) {
                 val theirs = knowledge.entry(other.id)?.let { EntryFields.read(it.fields)[key] }
                 if (theirs.equals(value, ignoreCase = true)) add(other, "Same ${if (key == "creator") "maker" else key}: $value")
             }
@@ -182,7 +182,7 @@ class Organizer(private val repository: Repository) {
         val links = (listOfNotNull(item.sourceUrl, mine["url"]) + WEB_LINK.findAll(item.body).map { it.value.trimEnd('.', ',', ')') })
             .distinct().take(MAX_CLUES)
         for (link in links) {
-            for (other in repository.search(link, MAX_MATCHES).second) {
+            for (other in repository.search(link, MAX_MATCHES, literal = true).second) {
                 val theirs = knowledge.entry(other.id)?.let { EntryFields.read(it.fields)["url"] }
                 val same = other.sourceUrl == link || theirs == link || WEB_LINK.findAll(other.body).any { it.value.trimEnd('.', ',', ')') == link }
                 if (same) add(other, "Same link")
@@ -198,12 +198,19 @@ class Organizer(private val repository: Repository) {
             knowledge.insert(
                 StudyCard(itemId = itemId, front = front.trim().take(MAX_CARD), back = back.trim().take(MAX_CARD), dueDay = today, createdAt = now),
             )
+            repository.refreshIndex(itemId)
             true
         }
 
     suspend fun editCard(card: StudyCard, front: String, back: String) {
         if (front.isBlank() || back.isBlank()) return
         knowledge.update(card.copy(front = front.trim().take(MAX_CARD), back = back.trim().take(MAX_CARD)))
+        repository.refreshIndex(card.itemId)
+    }
+
+    suspend fun deleteCard(card: StudyCard) {
+        knowledge.dropCard(card.id)
+        repository.refreshIndex(card.itemId)
     }
 
     suspend fun review(card: StudyCard, good: Boolean, today: Long, now: Long) =
@@ -220,6 +227,7 @@ class Organizer(private val repository: Repository) {
         val position = own.maxOfOrNull { it.position + 1 }
             ?: all.maxOfOrNull { it.position / PLAN_BLOCK }?.takeIf { it > 0 }?.let { (it + 1) * PLAN_BLOCK } ?: 0
         knowledge.insert(PlanEntry(plan = name, itemId = itemId, day = day, position = position, note = note.trim().take(MAX_NOTE)))
+        itemId?.let { repository.refreshIndex(it) }
         true
     }
 
@@ -230,7 +238,16 @@ class Organizer(private val repository: Repository) {
     suspend fun setPlanDone(id: Long, done: Boolean) = changePlanEntry(id) { it.copy(done = done) }
 
     private suspend fun changePlanEntry(id: Long, change: (PlanEntry) -> PlanEntry): Unit = repository.db.withWriteTransaction {
-        knowledge.planEntries().find { it.id == id }?.let { knowledge.update(change(it)) }
+        knowledge.planEntries().find { it.id == id }?.let { entry ->
+            knowledge.update(change(entry))
+            entry.itemId?.let { repository.refreshIndex(it) }
+        }
+    }
+
+    suspend fun deletePlanEntry(id: Long): Unit = repository.db.withWriteTransaction {
+        val item = knowledge.plannedItem(id)
+        knowledge.dropPlanEntry(id)
+        item?.let { repository.refreshIndex(it) }
     }
 
     /** Swaps an entry with its neighbour among those of the same plan and day. */
@@ -254,6 +271,7 @@ class Organizer(private val repository: Repository) {
             return@withWriteTransaction false
         }
         all.filter { it.plan == plan }.forEach { knowledge.update(it.copy(plan = name)) }
+        all.filter { it.plan == plan }.mapNotNull { it.itemId }.distinct().forEach { repository.refreshIndex(it) }
         true
     }
 
@@ -277,7 +295,9 @@ class Organizer(private val repository: Repository) {
     }
 
     suspend fun deletePlan(plan: String): Unit = repository.db.withWriteTransaction {
-        knowledge.planEntries().filter { it.plan == plan }.forEach { knowledge.dropPlanEntry(it.id) }
+        val rows = knowledge.planEntries().filter { it.plan == plan }
+        rows.forEach { knowledge.dropPlanEntry(it.id) }
+        rows.mapNotNull { it.itemId }.distinct().forEach { repository.refreshIndex(it) }
     }
 
     /** A checklist of a plan as it is saved, linked to the items it mentions. Null if the plan is empty. */

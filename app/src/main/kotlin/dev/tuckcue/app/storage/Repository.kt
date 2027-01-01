@@ -5,7 +5,10 @@ import dev.tuckcue.app.capture.SharedText
 import dev.tuckcue.app.extract.LocalAnalyzer
 import dev.tuckcue.app.extract.LocalFacts
 import dev.tuckcue.app.network.SendCheck
+import dev.tuckcue.app.assistant.Assistant
 import dev.tuckcue.app.search.Multilingual
+import dev.tuckcue.app.search.QueryPlan
+import dev.tuckcue.app.search.Ranker
 import dev.tuckcue.app.search.SearchQuery
 import dev.tuckcue.app.search.Search
 import dev.tuckcue.app.search.Snippet
@@ -815,8 +818,27 @@ class Repository(
         Commit.Saved
     }
 
-    suspend fun search(text: String, limit: Int = 50, folderId: Long? = null, collectionId: Long? = null): Pair<SearchQuery, List<Item>> =
-        Search(db).run(text, limit, folderId, collectionId)
+    /** The Library's search; [literal] keeps to the words as written, for matching one item against another. */
+    suspend fun search(
+        text: String,
+        limit: Int = 50,
+        folderId: Long? = null,
+        collectionId: Long? = null,
+        literal: Boolean = false,
+    ): Pair<SearchQuery, List<Item>> =
+        if (literal) {
+            Search(db).run(text, limit, folderId, collectionId, literal = true)
+        } else {
+            Assistant(this).library(text, limit, folderId, collectionId).let { it.query to it.items }
+        }
+
+    /** Plan lines that link no item and say every word of [terms]. */
+    suspend fun planMatches(terms: List<String>): List<String> {
+        if (terms.isEmpty()) return emptyList()
+        val groups = QueryPlan.required(QueryPlan.of(terms))
+        return knowledge.planEntries().filter { it.itemId == null }.map { "${it.plan}: ${it.note}" }
+            .filter { Ranker.titleHits(it, groups) == groups.size }.take(PLAN_MATCHES)
+    }
 
     /** Where each result matched, for showing under it. A title-only match has none. */
     suspend fun snippets(query: SearchQuery, results: List<Item>): Map<Long, Snippet> {
@@ -832,6 +854,7 @@ class Repository(
                 ?: Snippet.of(own, query.matched)
                 ?: Snippet.of(library.attachments(item.id).map { it.extractedText.orEmpty() }, query.matched)
                 ?: Snippet.of(segments.map { it.text }, query.matched)
+                ?: Snippet.of(studyAndPlanText(item.id), query.matched)
             snippet?.let { item.id to it }
         }.toMap()
     }
@@ -866,6 +889,10 @@ class Repository(
         if (items.indexDamage() > 0) rebuildIndex()
     }
 
+    /** What the owner wrote about an item on study cards and plans. */
+    private suspend fun studyAndPlanText(itemId: Long): List<String> =
+        knowledge.cards(itemId).flatMap { listOf(it.front, it.back) } + knowledge.planEntries(itemId).flatMap { listOf(it.plan, it.note) }
+
     private suspend fun reindex(item: Item) {
         val added = library.attachments(item.id).flatMap { listOfNotNull(it.name, it.extractedText) }
         val page = online.source(item.id)?.let {
@@ -875,7 +902,7 @@ class Repository(
         val details = knowledge.entry(item.id)?.let { EntryFields.values(it.fields) + it.type.label }.orEmpty()
         val custom = EntryFields.read(item.custom).flatMap { listOf(it.key, it.value) }
         val text = listOf(item.title, item.body, item.sourceUrl.orEmpty(), item.extractedText, item.summary, item.tags, item.userTags) +
-            added + page + read + details + custom
+            added + page + read + details + custom + studyAndPlanText(item.id)
         val normal = LocalAnalyzer.normalize(text.joinToString("\n"))
         items.index(item.id, normal + "\n" + Multilingual.indexForms(normal))
     }
@@ -883,5 +910,6 @@ class Repository(
     private companion object {
         const val MAX_FIELDS = 50
         const val MAX_FIELD_NAME = 80
+        const val PLAN_MATCHES = 10
     }
 }
