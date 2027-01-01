@@ -217,8 +217,13 @@ class Retriever(
     )
 
     private suspend fun retrieve(url: String, manual: Boolean, allowed: suspend () -> Boolean): Outcome {
+        // Checked on the saved link itself, before it can be wrapped in an embed request that hides it.
+        val sensitive = UrlRules.sensitive(url)
+        if (sensitive && !manual) {
+            return Outcome.End(LinkState.LINK_ONLY, "This looks like a signed or private link. Use Retrieve on the item if you want it fetched.")
+        }
         // Trackers are removed, but a signed link is requested exactly as saved.
-        val target = if (UrlRules.sensitive(url)) url else SharedText.comparisonUrl(url)
+        val target = if (sensitive) url else SharedText.comparisonUrl(url)
         val embed = oembedUrl(target)
         val accept = if (embed != null) Accept.JSON else Accept.HTML
         return when (val fetched = fetcher.fetch(embed ?: target, accept, manual, allowed)) {
@@ -244,7 +249,7 @@ class Retriever(
             is Fetch.Unsupported -> Outcome.End(
                 LinkState.UNSUPPORTED, "This link is a file (${fetched.contentType}), not a page. Download it and share the file.",
             )
-            is Fetch.Refused -> Outcome.End(if (!manual && UrlRules.sensitive(url)) LinkState.LINK_ONLY else LinkState.UNSUPPORTED, fetched.reason)
+            is Fetch.Refused -> Outcome.End(LinkState.UNSUPPORTED, fetched.reason)
             is Fetch.Closed -> Outcome.Waiting(fetched.gate)
             is Fetch.Failed -> Outcome.Later(fetched.reason)
         }

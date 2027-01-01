@@ -94,12 +94,36 @@ object UrlRules {
     private val ACTION_PATHS = Regex("(?i)(unsubscribe|reset[-_]?password|password[-_]?reset|magic[-_]?link|reset|(verify|confirm)([-_]?email)?|confirmation|activate|logout|signout|delete|invite|joinchat|checkout|payment)(\\.\\w+)?")
 
     /** Signed, secret-bearing or private-looking links: fetched only when the owner asks for that one link. */
-    fun sensitive(url: HttpUrl): Boolean =
-        url.username.isNotEmpty() || PRIVATE_HOSTS.matches(url.host.trimEnd('.')) ||
+    fun sensitive(url: HttpUrl): Boolean = sensitive(url, 0)
+
+    private fun sensitive(url: HttpUrl, depth: Int): Boolean =
+        carried(url).any { depth >= MAX_NESTING || sensitive(it, depth + 1) } ||
+            url.username.isNotEmpty() || PRIVATE_HOSTS.matches(url.host.trimEnd('.')) ||
             url.queryParameterNames.any { SECRET_PARAMETERS.matches(it) } ||
             // A whole segment, so an article called "how-to-delete-files" is not mistaken for an action.
             url.pathSegments.any { ACTION_PATHS.matches(it) || secretLike(it) } ||
             url.fragment?.let { Regex("(?i)(access_?token|key|secret)=").containsMatchIn(it) } == true
+
+    /**
+     * Links carried inside this one: an embed or redirect wrapper sends the inner link to another site,
+     * so it is judged by the same rules. Values encoded more than once are decoded again.
+     */
+    private fun carried(url: HttpUrl): List<HttpUrl> {
+        val values = (0 until url.querySize).mapNotNull(url::queryParameterValue) + url.pathSegments + listOfNotNull(url.fragment)
+        return values.mapNotNull { value ->
+            var text = value
+            repeat(MAX_NESTING) {
+                val link = NESTED.find(text)?.value
+                if (link != null) return@mapNotNull parse(if (link.startsWith("//")) "https:$link" else link)
+                if ('%' !in text) return@mapNotNull null
+                text = runCatching { java.net.URLDecoder.decode(text.replace("+", "%2B"), "UTF-8") }.getOrNull() ?: return@mapNotNull null
+            }
+            null
+        }
+    }
+
+    private const val MAX_NESTING = 3
+    private val NESTED = Regex("(?i)(https?:)?//[a-z0-9.-]+\\.[a-z]{2,}[^\\s\"'<>]*")
 
     /** A long unbroken run mixing cases and digits is a capability, not a title. */
     private fun secretLike(segment: String) = segment.length >= 32 && segment.none { it == '-' || it == '_' || it == '.' || it == '+' || it == ' ' } &&

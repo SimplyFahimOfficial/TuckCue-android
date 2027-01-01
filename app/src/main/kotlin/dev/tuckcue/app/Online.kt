@@ -43,7 +43,7 @@ class Online(
     val settings: OnlineSettings,
     val credentials: Credentials,
     fetcher: Fetcher? = null,
-    transport: HttpTransport = UrlConnectionTransport,
+    transport: HttpTransport = UrlConnectionTransport(),
     connection: (() -> Connection)? = null,
     private val schedule: Boolean = true,
     now: () -> Long = System::currentTimeMillis,

@@ -19,11 +19,15 @@ import java.util.concurrent.ConcurrentHashMap
 data class Completed(val item: Item, val duplicate: Boolean)
 
 /** Every write keeps the item row, its facts and its search entry in one transaction. */
-class Repository(val db: TuckCueDatabase, val attachments: AttachmentStore) {
+class Repository(
+    val db: TuckCueDatabase,
+    val attachments: AttachmentStore,
+    /** Replaceable so a test can act between a queue's read and its write. */
+    val online: OnlineDao = db.online(),
+) {
     val items = db.items()
     val reminders = db.reminders()
     val library = db.library()
-    val online = db.online()
     private val wantedPrivacy = ConcurrentHashMap<Long, Privacy>()
     private val privacyWrites = Mutex()
 

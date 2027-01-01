@@ -84,6 +84,7 @@ object ResponseValidator {
         require(version != null && !version.isString && version !is JsonNull && version.content == "$SCHEMA_VERSION", "unsupported version")
 
         val source = normalize(content)
+        val tokens = NUMERIC_TOKEN.findAll(source).toList()
         var dropped = 0
         val facts = root.list("facts", 80).mapNotNull { element ->
             val o = element as? JsonObject ?: fail("fact")
@@ -106,9 +107,10 @@ object ResponseValidator {
             val time = o.text("time", 5, optional = true)?.let { LocalTime.parse(it) }
             val quote = o.text("quote", 600)!!
             val quoted = normalize(quote)
-            val traceable = quoted.length >= 2 && occurs(source, quoted) &&
+            val written = if (quoted.length >= 2) occurrences(source, tokens, quoted) else null
+            val traceable = written != null &&
                 (type !in NAMED || normalize(text) in source) &&
-                (number == null || states(quoted, number))
+                (number == null || states(written, number))
             if (!traceable) {
                 dropped++
                 null
@@ -186,25 +188,39 @@ object ResponseValidator {
     }
 
     /**
-     * Whether [quoted] appears in [source] without running into neighbouring digits, so "5 January"
-     * cut out of "15 January", or "500" out of "1500", does not count.
+     * A number as written, with whatever is attached to it: grouping and decimal marks, fractions,
+     * ratios, and space-separated thousands such as "1 500".
      */
-    private fun occurs(source: String, quoted: String): Boolean {
+    private val NUMERIC_TOKEN = Regex(
+        "(?<![\\d.,'/:\u2044])\\d{1,3}(?: \\d{3}(?!\\d))+(?:\\.\\d+)?|(?:(?<![\\d\\p{L}])\\.)?\\d+(?:[.,'/:\u2044]\\d+)*",
+    )
+
+    /** The ways a whole number is written. Anything else, such as "12,50" or "1/2", states no value. */
+    private val WRITTEN_NUMBER = Regex(
+        "(?:\\d+|\\d{1,3}(?:,\\d{3})+|\\d{1,2}(?:,\\d{2})*,\\d{3}|\\d{1,3}(?:'\\d{3})+|\\d{1,3}(?: \\d{3})+)(?:\\.\\d+)?|\\.\\d+",
+    )
+
+    /**
+     * Where [quoted] stands in [source] without cutting a number in two, so "5 January" from
+     * "15 January", "500" from "1,500" and "50" from "50.99" do not count. Returns the numbers written
+     * there, or null if it never stands whole.
+     */
+    private fun occurrences(source: String, tokens: List<MatchResult>, quoted: String): List<String>? {
+        var found: MutableList<String>? = null
         var at = source.indexOf(quoted)
         while (at >= 0) {
             val end = at + quoted.length
-            val before = at == 0 || !(source[at - 1].isDigit() && quoted.first().isDigit())
-            val after = end == source.length || !(source[end].isDigit() && quoted.last().isDigit())
-            if (before && after) return true
+            val touched = tokens.filter { it.range.first < end && it.range.last >= at }
+            if (touched.all { it.range.first >= at && it.range.last < end }) {
+                (found ?: mutableListOf<String>().also { found = it }) += touched.map { it.value }
+            }
             at = source.indexOf(quoted, at + 1)
         }
-        return false
+        return found
     }
 
-    /** Whether [number] is written in the words, allowing grouping commas. */
-    private fun states(quoted: String, number: BigDecimal): Boolean {
-        val written = Regex("\\d[\\d,]*(\\.\\d+)?").findAll(quoted)
-        return written.any { it.value.replace(",", "").toBigDecimalOrNull()?.compareTo(number) == 0 }
+    private fun states(written: List<String>, number: BigDecimal): Boolean = written.any {
+        WRITTEN_NUMBER.matches(it) && it.filterNot { c -> c == ',' || c == '\'' || c == ' ' }.toBigDecimalOrNull()?.compareTo(number) == 0
     }
 
     /** A string, or null or absent where [optional]: the prompt-only provider may leave out null keys. */

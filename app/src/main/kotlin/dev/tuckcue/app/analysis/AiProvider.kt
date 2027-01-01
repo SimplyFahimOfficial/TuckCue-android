@@ -19,6 +19,7 @@ import kotlinx.serialization.json.putJsonObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.Executor
 
 /**
  * The models TuckCue offers, checked against each provider's documentation on 2026-12-31; see
@@ -92,7 +93,7 @@ class ChatCompletionsProvider(
     private val model: String,
     private val apiKey: String,
     private val mode: OutputMode,
-    private val transport: HttpTransport = UrlConnectionTransport,
+    private val transport: HttpTransport = UrlConnectionTransport(),
     private val now: () -> Long = System::currentTimeMillis,
 ) : AiProvider {
     override suspend fun extract(content: String): AiOutcome {
@@ -194,7 +195,7 @@ class ChatCompletionsProvider(
             model: String,
             accountId: String,
             apiKey: String,
-            transport: HttpTransport = UrlConnectionTransport,
+            transport: HttpTransport = UrlConnectionTransport(),
             now: () -> Long = System::currentTimeMillis,
         ): ChatCompletionsProvider {
             require(model in provider.models) { "Unsupported model" }
@@ -248,8 +249,10 @@ class ChatCompletionsProvider(
 }
 
 /** Platform HTTP. Redirects are refused so the authorization header never reaches another host. */
-object UrlConnectionTransport : HttpTransport {
-    private const val MAX_RESPONSE = 1 shl 20
+class UrlConnectionTransport(
+    /** Where the blocking call runs; tests hold it back to cancel before anything is opened. */
+    private val executor: Executor = Dispatchers.IO.asExecutor(),
+) : HttpTransport {
 
     override suspend fun post(url: String, apiKey: String, body: String): HttpReply =
         suspendCancellableCoroutine { continuation ->
@@ -257,7 +260,7 @@ object UrlConnectionTransport : HttpTransport {
             require(target.protocol == "https" || target.host == "127.0.0.1") { "HTTPS is required" }
             val connection = target.openConnection() as HttpURLConnection
             continuation.invokeOnCancellation { connection.disconnect() }
-            Dispatchers.IO.asExecutor().execute {
+            executor.execute {
                 continuation.resumeWith(
                     runCatching {
                         try {
@@ -294,4 +297,8 @@ object UrlConnectionTransport : HttpTransport {
                 )
             }
         }
+
+    private companion object {
+        const val MAX_RESPONSE = 1 shl 20
+    }
 }

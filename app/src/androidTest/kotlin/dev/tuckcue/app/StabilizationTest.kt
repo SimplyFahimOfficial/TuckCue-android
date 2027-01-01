@@ -1,7 +1,14 @@
 package dev.tuckcue.app
 
-import androidx.room3.withWriteTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import dev.tuckcue.app.storage.Repository
+import dev.tuckcue.app.storage.OnlineDao
+import dev.tuckcue.app.storage.AiJob
+import dev.tuckcue.app.network.Gate
+import androidx.room3.useReaderConnection
+import androidx.room3.Transactor
 import dev.tuckcue.app.analysis.AiQueue
 import dev.tuckcue.app.analysis.HttpReply
 import dev.tuckcue.app.analysis.ProviderId
@@ -17,8 +24,6 @@ import dev.tuckcue.app.storage.Privacy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -61,22 +66,34 @@ class StabilizationTest {
         return saved
     }
 
-    /** Runs [competing] from outside while [inside] holds the write transaction, so it reads first and writes last. */
-    private suspend fun race(inside: suspend () -> Unit, competing: suspend () -> Unit) {
-        lateinit var started: kotlinx.coroutines.Deferred<Unit>
-        fixture.library.db.withWriteTransaction {
-            inside()
-            started = outside.async { competing() }
-            delay(1_500)
+    /**
+     * Calls [act] on a queue in which [competing] runs straight after the job is read. Outside a
+     * transaction it finishes there and then, before any write; inside one it can only run after the
+     * commit. No timing is involved either way.
+     */
+    private suspend fun interleaved(competing: suspend () -> Unit, act: suspend (AiQueue) -> Unit) {
+        var other: Job? = null
+        val dao = object : OnlineDao by repository.online {
+            override suspend fun job(itemId: Long): AiJob? {
+                val read = repository.online.job(itemId)
+                if (other == null) {
+                    val inside = fixture.library.db.useReaderConnection { (it as Transactor).inTransaction() }
+                    other = outside.launch { competing() }
+                    if (!inside) other!!.join()
+                }
+                return read
+            }
         }
-        started.await()
+        val watched = Repository(fixture.library.db, repository.attachments, dao)
+        act(AiQueue(watched, fixture.settings, fixture.credentials, { Gate.OPEN }, { _, _, _ -> error("not sent") }, { fixture.time }))
+        other!!.join()
     }
 
     @Test
     fun retryRacingCancellationDoesNotRestoreTheJob(): Unit = runBlocking {
         val saved = givenUp("retry against cancel")
         val shown = fixture.job(saved.id)!!.requestId
-        race({ repository.online.dropJob(saved.id) }) { ai.retry(saved.id, shown) }
+        interleaved({ repository.online.dropJob(saved.id) }) { it.retry(saved.id, shown) }
         assertNull(fixture.job(saved.id))
         online.run()
         assertEquals(1, transport.bodies.size)
@@ -86,7 +103,7 @@ class StabilizationTest {
     fun retryRacingConsentWithdrawalDoesNotRestoreTheJob(): Unit = runBlocking {
         val saved = givenUp("retry against revoke")
         val shown = fixture.job(saved.id)!!.requestId
-        race({ fixture.settings.revokeAutomatic(); repository.online.clearJobs() }) { ai.retry(saved.id, shown) }
+        interleaved({ fixture.settings.revokeAutomatic(); repository.online.clearJobs() }) { it.retry(saved.id, shown) }
         assertNull(fixture.job(saved.id))
     }
 
@@ -316,11 +333,38 @@ class StabilizationTest {
         fixture.fetcher.pages[url] = Fetch.Status(403, url)
         online.run()
         assertEquals(LinkState.AUTH_REQUIRED, fixture.item(id).linkState)
-        fixture.fetcher.manualFlags.clear()
+        fixture.fetcher.requested.clear()
         online.imports.retry(batch)
         assertFalse(fixture.source(id)!!.manual)
         online.run()
-        assertEquals(false, fixture.fetcher.manualFlags[url])
+        assertEquals(emptyList<String>(), fixture.fetcher.requested)
+        assertEquals(LinkState.LINK_ONLY, fixture.item(id).linkState)
+    }
+
+    @Test
+    fun aSignedVideoLinkIsNeverWrappedForTheVideoSiteWithoutBeingAskedFor(): Unit = runBlocking {
+        fixture.settings.mode = NetworkMode.LOCAL
+        val signed = listOf(
+            "https://www.youtube.com/watch?v=abc&signature=synthetic",
+            "https://youtu.be/abc?token=synthetic",
+            "https://www.tiktok.com/@a/video/1?token=synthetic",
+        )
+        val batch = online.imports.start("videos", online.imports.preview(signed.joinToString("\n")).candidates)
+        online.imports.save()
+        val ids = repository.online.entries(batch).map { it.itemId!! }
+        ids.forEach { assertNull(online.retriever.request(it)) }
+        online.run()
+        // Asked for one by one, so each was sent, and failed.
+        assertEquals(3, fixture.fetcher.requested.size)
+        fixture.fetcher.requested.clear()
+        online.imports.retry(batch)
+        online.run()
+        assertEquals(emptyList<String>(), fixture.fetcher.requested)
+        ids.forEach { assertEquals(LinkState.LINK_ONLY, fixture.item(it).linkState) }
+        // Asking again for one link still works.
+        assertNull(online.retriever.request(ids.first()))
+        online.run()
+        assertEquals(1, fixture.fetcher.requested.size)
     }
 
     @Test

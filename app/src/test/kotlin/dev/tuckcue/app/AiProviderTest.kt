@@ -162,6 +162,42 @@ class AiProviderTest {
         assertEquals(emptyList<Any>(), amount.facts)
     }
 
+    /** The fact survives only when [quote] stands in [content] as whole numbers and states [value]. */
+    private fun keeps(value: String, quote: String, content: String = quote) =
+        ResponseValidator.validate(aiReply(fact("amount", "Fee", quote, value = value)), content).facts.size == 1
+
+    @Test
+    fun amountsAreNeverReadFromPartOfANumber() {
+        // Cut at a grouping separator, in the international, Indian, Swiss and spaced styles.
+        assertFalse(keeps("500", "500", "Fee 1,500 rupees"))
+        assertFalse(keeps("50000", "50,000", "Fee 1,50,000 rupees"))
+        assertFalse(keeps("1", "Fee 1", "Fee 1,500 rupees"))
+        assertFalse(keeps("500", "500", "Fee 1'500"))
+        assertFalse(keeps("500", "500", "Fee 1 500 rupees"))
+        assertFalse(keeps("500", "Fee 1 500", "Fee 1 500 rupees"))
+        // Cut at a decimal separator, fraction or ratio.
+        assertFalse(keeps("50", "Fee 50", "Fee 50.99"))
+        assertFalse(keeps("99", "99", "Fee 50.99"))
+        assertFalse(keeps("5", "5", "Take $.5 off"))
+        assertFalse(keeps("2", "2 cups", "Add 1/2 cups"))
+        assertFalse(keeps("2", "½ cups", "Add ½ cups"))
+        assertFalse(keeps("30", "30", "Ratio 1:30"))
+        // A comma that is not grouping is not silently removed.
+        assertFalse(keeps("1250", "€12,50"))
+        // Whole numbers with symbols, fractions and ordinary punctuation are kept.
+        assertTrue(keeps("1500", "₹1,500", "Fee: ₹1,500."))
+        assertTrue(keeps("150000", "1,50,000", "Pay ₹1,50,000, then wait."))
+        assertTrue(keeps("1500", "1 500", "Fee 1 500 rupees"))
+        assertTrue(keeps("50.99", "$50.99", "Only $50.99!"))
+        assertTrue(keeps("500", "Rs.500", "Rs.500/- only"))
+        assertTrue(keeps("500", "500", "(500)"))
+        assertTrue(keeps("500", "500", "Fee is 500."))
+        assertTrue(keeps("500", "500 rupees", "In 2027 500 rupees are due"))
+        assertTrue(keeps("3", "Items: 3", "Items: 3, 4 and 5"))
+        assertTrue(keeps("0.5", ".5", "Add .5 litre"))
+        assertTrue(keeps("2500", "२,५००", "शुल्क ₹२,५०० है"))
+    }
+
     @Test
     fun wrongTypesFormatsAndLengthsRejectTheWholeReply() {
         fun rejected(json: String, strict: Boolean = false) =
@@ -226,11 +262,29 @@ class AiProviderTest {
             }
             exchange.close()
         }) { url ->
-            val reply = UrlConnectionTransport.post(url, "synthetic-key", "{}")
+            val reply = UrlConnectionTransport().post(url, "synthetic-key", "{}")
             assertEquals(302, reply.status)
             assertEquals(9L, reply.retryAfterSeconds)
         }
         assertEquals(0, followed)
+    }
+
+    @Test
+    fun aRequestCancelledBeforeItsThreadRunsIsNeverOpened() {
+        var received = 0
+        withServer({ received++; it.sendResponseHeaders(200, -1); it.close() }) { url ->
+            val waiting = mutableListOf<Runnable>()
+            val transport = UrlConnectionTransport { waiting += it }
+            runBlocking {
+                // Unconfined: runs until the request is handed to the executor, which only queues it.
+                val job = launch(Dispatchers.Unconfined) { transport.post(url, "synthetic-key", "{}") }
+                assertEquals(1, waiting.size)
+                job.cancel()
+                waiting.single().run()
+                job.join()
+            }
+        }
+        assertEquals(0, received)
     }
 
     @Test
@@ -254,7 +308,7 @@ class AiProviderTest {
                 }
             }
             runBlocking {
-                val job = launch(Dispatchers.IO) { UrlConnectionTransport.post("http://127.0.0.1:${server.localPort}/", "k", "{}") }
+                val job = launch(Dispatchers.IO) { UrlConnectionTransport().post("http://127.0.0.1:${server.localPort}/", "k", "{}") }
                 assertTrue(requested.await(5, TimeUnit.SECONDS))
                 withTimeout(2_000) { job.cancelAndJoin() }
             }
@@ -264,7 +318,7 @@ class AiProviderTest {
 
     @Test(expected = IllegalArgumentException::class)
     fun cleartextHostsAreRefused() {
-        runBlocking { UrlConnectionTransport.post("http://example.org", "k", "{}") }
+        runBlocking { UrlConnectionTransport().post("http://example.org", "k", "{}") }
     }
 
     private fun withServer(

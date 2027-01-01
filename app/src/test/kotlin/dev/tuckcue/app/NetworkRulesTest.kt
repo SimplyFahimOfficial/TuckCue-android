@@ -56,6 +56,27 @@ class NetworkRulesTest {
     }
 
     @Test
+    fun aSensitiveLinkStaysSensitiveInsideAnotherLink() {
+        val signed = "https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Dx%26signature%3Dabc"
+        listOf(
+            "https://www.youtube.com/oembed?format=json&url=$signed",
+            "https://www.tiktok.com/oembed?url=https%3A%2F%2Fwww.tiktok.com%2F%40a%2Fvideo%2F1%3Ftoken%3Dabc",
+            "https://www.google.com/url?q=https%3A%2F%2Fdocs.google.com%2Fdocument%2Fd%2F1%2Fedit",
+            "https://l.facebook.com/l.php?u=https%3A%2F%2Fexample.com%2Fusers%2Fpassword%2Fedit%3Freset_password_token%3Da",
+            // Encoded twice.
+            "https://r.example.com/?to=https%253A%252F%252Fexample.com%252Ffile%253Ftoken%253Dabc",
+            "https://example.com/out/https%3A%2F%2Fexample.com%2Funsubscribe",
+            "https://example.com/go?next=//meet.google.com/abc-defg-hij",
+            "https://example.com/#redirect=https%3A%2F%2Fexample.com%2F%3Ftoken%3Dabc",
+        ).forEach { assertTrue(it, UrlRules.sensitive(it)) }
+        listOf(
+            "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fyoutu.be%2Fabc%3Fsi%3Dx",
+            "https://www.google.com/url?q=https%3A%2F%2Fexample.com%2Farticle%3Fid%3D4",
+            "https://example.com/search?q=what+is+100%25+cotton",
+        ).forEach { assertFalse(it, UrlRules.sensitive(it)) }
+    }
+
+    @Test
     fun signedAndPrivateLookingLinksAreNotFetchedAutomatically() {
         listOf(
             "https://example.com/file?X-Amz-Signature=abc", "https://example.com/?token=abc", "https://example.com/r?code=123",
