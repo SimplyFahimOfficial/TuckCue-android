@@ -2,6 +2,7 @@ package dev.tuckcue.app.planning
 
 import java.math.BigDecimal
 import java.math.MathContext
+import java.text.Normalizer
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.roundToLong
@@ -12,9 +13,14 @@ data class Ingredient(val quantity: Double?, val unit: String, val name: String)
 /** The lines of one recipe and how much to multiply them by. */
 data class RecipeLines(val lines: List<String>, val factor: Double = 1.0)
 
+/** What to buy, and what was left out because the pantry already has it. */
+data class Shopping(val lines: List<String>, val covered: List<String>)
+
 /**
- * Reads ingredient lines and adds up the ones that can honestly be added. Anything ambiguous (a range,
- * "2 x 400 g", "1 cup plus 2 tbsp") is kept as written, without an amount.
+ * Reads ingredient lines and adds up the ones that can honestly be added. Anything ambiguous ("2 x
+ * 400 g", "1 cup plus 2 tbsp") is kept as written, without an amount. Amounts are read in English,
+ * Hindi and Bengali, before the name. A measure with no one size (katori, glass, seer) is added only to
+ * itself and labelled, never converted.
  */
 object Ingredients {
     private const val MAX_LINES = 500
@@ -30,56 +36,143 @@ object Ingredients {
             "([1-9]\\d{0,2}(?:,\\d{3})+(?![\\d,])|\\d{1,6}(?:[.,]\\d{1,3})?))",
     )
     private val MARKER = Regex("^\\s*(?:[-*•▪·]\\s*(?:\\[[ xX]]\\s*)?|\\d{1,2}[.)]\\s+)")
-    private val MORE = Regex("(?i)^ ?(?:[-–—~+/]|[x×*]|to\\b|or\\b|and\\b|plus\\b|&) ?(?:\\d|$F|a\\b|an\\b|half\\b)")
+    private val MORE = Regex("(?i)^ ?(?:[-–—~+/]|[x×*]|to\\b|or\\b|and\\b|plus\\b|से |या |থেকে |বা |&) ?(?:\\d|$F|a\\b|an\\b|half\\b)")
+
+    // Composed and decomposed spellings of the same Hindi or Bengali word must match.
+    private fun nfc(text: String) = Normalizer.normalize(text, Normalizer.Form.NFC)
 
     private val UNITS: Map<String, String> = buildMap {
-        fun add(unit: String, vararg words: String) = (words.toList() + unit).forEach { put(it, unit) }
+        fun add(unit: String, vararg words: String) = (words.toList() + unit).forEach { put(nfc(it.lowercase()), unit) }
         add("mg", "milligram", "milligrams")
-        add("g", "gram", "grams", "gm", "gms", "gr")
-        add("kg", "kgs", "kilogram", "kilograms", "kilo", "kilos")
-        add("ml", "millilitre", "millilitres", "milliliter", "milliliters", "mls")
-        add("l", "litre", "litres", "liter", "liters", "ltr")
-        add("tsp", "tsps", "teaspoon", "teaspoons")
-        add("tbsp", "tbsps", "tbs", "tablespoon", "tablespoons")
-        add("cup", "cups")
+        add("g", "gram", "grams", "gm", "gms", "gr", "ग्राम", "গ্রাম")
+        add("kg", "kgs", "kilogram", "kilograms", "kilo", "kilos", "किलो", "किलोग्राम", "কেজি", "কিলো", "কিলোগ্রাম")
+        add("ml", "millilitre", "millilitres", "milliliter", "milliliters", "mls", "मिली", "मिलीलीटर", "মিলি", "মিলিলিটার")
+        add("l", "litre", "litres", "liter", "liters", "ltr", "लीटर", "লিটার")
+        add("tsp", "tsps", "teaspoon", "teaspoons", "टीस्पून", "छोटा चम्मच", "छोटे चम्मच", "চা চামচ", "ছোট চামচ")
+        add("tbsp", "tbsps", "tbs", "tablespoon", "tablespoons", "टेबलस्पून", "बड़ा चम्मच", "बड़े चम्मच", "টেবিল চামচ", "বড় চামচ")
+        add("cup", "cups", "कप", "কাপ")
+        for (system in listOf("US", "UK", "metric")) {
+            add("$system tsp", "$system tsps", "$system teaspoon", "$system teaspoons")
+            add("$system tbsp", "$system tbsps", "$system tablespoon", "$system tablespoons")
+        }
+        // A "UK cup" is 250 ml to some cooks and 284 ml to others, so it is never converted.
+        listOf("US", "UK", "metric", "imperial").forEach { add("$it cup", "$it cups") }
+        add("fl oz", "fl. oz", "fluid ounce", "fluid ounces")
+        add("US fl oz", "US fluid ounce", "US fluid ounces")
+        add("imperial fl oz", "imperial fluid ounce", "imperial fluid ounces")
         add("oz", "ounce", "ounces")
         add("lb", "lbs", "pound", "pounds")
-        listOf("pinch", "bunch", "dash").forEach { add(it, "${it}es") }
-        listOf("clove", "can", "tin", "slice", "sprig", "packet", "stick", "piece", "handful").forEach { add(it, "${it}s") }
+        add("pinch", "pinches", "चुटकी", "চিমটি")
+        add("handful", "handfuls", "मुट्ठी", "মুঠো")
+        listOf("bunch", "dash").forEach { add(it, "${it}es") }
+        listOf("clove", "can", "tin", "slice", "sprig", "packet", "stick", "piece").forEach { add(it, "${it}s") }
+        add("katori", "katoris", "कटोरी", "বাটি")
+        add("chammach", "chamach", "chamchi", "चम्मच", "চামচ")
+        add("spoon", "spoons", "spoonful", "spoonfuls")
+        add("glass", "glasses", "गिलास", "ग्लास", "গ্লাস")
+        add("pav", "pao", "paav", "पाव", "পোয়া")
+        add("seer", "ser", "सेर", "সের")
     }
+
+    private val VAGUE = setOf("pinch", "dash", "katori", "chammach", "spoon", "glass", "pav", "seer", "UK cup", "fl oz")
+
+    private fun words(keys: Collection<String>) = keys.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }
+
+    private val UNIT = Regex("(?i)^ ?(${words(UNITS.keys)})\\.?(?=[ (,]|$)")
 
     /** Units in one family add up; each is a multiple of the family's first. */
     private val FAMILIES = listOf(
-        mapOf("g" to 1.0, "mg" to 0.001, "kg" to 1000.0),
-        mapOf("ml" to 1.0, "l" to 1000.0),
-        // US spoon measures: 1 tbsp is 3 tsp and 1 cup is 16 tbsp.
+        mapOf("g" to 1.0, "mg" to 0.001, "kg" to 1000.0, "oz" to 28.349523125, "lb" to 453.59237),
+        // Only measures that name their size. A bare cup or spoon differs between countries.
+        mapOf(
+            "ml" to 1.0, "l" to 1000.0, "US tsp" to 4.92892, "US tbsp" to 14.7868, "US cup" to 236.588, "US fl oz" to 29.5735,
+            "UK tsp" to 5.0, "UK tbsp" to 15.0, "metric tsp" to 5.0, "metric tbsp" to 15.0, "metric cup" to 250.0,
+            "imperial cup" to 284.131, "imperial fl oz" to 28.4131,
+        ),
+        // Bare spoons and cups add up among themselves: 1 tbsp is 3 tsp and 1 cup is 16 tbsp.
         mapOf("tsp" to 1.0, "tbsp" to 3.0, "cup" to 48.0),
     )
+
+    private val METRIC = setOf("mg", "g", "kg", "ml", "l")
+
+    private val NUMBER_WORDS: Map<String, Double> = listOf(
+        "एक" to 1.0, "दो" to 2.0, "तीन" to 3.0, "चार" to 4.0, "पाँच" to 5.0, "पांच" to 5.0, "आधा" to 0.5, "आधी" to 0.5,
+        "सवा" to 1.25, "डेढ़" to 1.5, "ढाई" to 2.5, "अढ़ाई" to 2.5, "पौना" to 0.75, "पौन" to 0.75,
+        "এক" to 1.0, "দুই" to 2.0, "দু" to 2.0, "তিন" to 3.0, "চার" to 4.0, "পাঁচ" to 5.0, "আধ" to 0.5, "আধা" to 0.5,
+        "সোয়া" to 1.25, "দেড়" to 1.5, "আড়াই" to 2.5, "পৌনে" to 0.75,
+    ).associate { nfc(it.first) to it.second }
+
+    /** "साढ़े तीन" is three and a half, "পৌনে দুই" a quarter less than two. */
+    private val SHIFTS: Map<String, Double> = listOf(
+        "सवा" to 0.25, "साढ़े" to 0.5, "पौने" to -0.25, "সোয়া" to 0.25, "সাড়ে" to 0.5, "পৌনে" to -0.25,
+    ).associate { nfc(it.first) to it.second }
+
+    private val SPOKEN = Regex(
+        "^(?:(${words(SHIFTS.keys)}) )?(${words(NUMBER_WORDS.keys)}|\\d{1,4}(?:\\.\\d{1,2})?)(?: ?(${words(listOf("सौ", "শো"))}))?(?= |$)",
+    )
+
+    /** "पाव किलो" is a quarter kilo. "पाव" elsewhere may be 250 g or a bread roll, so it stays a word. */
+    private val QUARTER = Regex(
+        nfc(
+            "(?i)^(?:पाव|পোয়া|pav|pao|paav) (?=(?:kgs?|kilos?|किलो|কেজি|কিলো|लीटर|লিটার|litres?|liters?|cups?|कप|কাপ)(?![\\p{L}\\p{M}]))",
+        ),
+    )
+
+    /** Hindi and Bengali numerals and number words become digits; the rest of the line is left alone. */
+    private fun digits(text: String): String {
+        val ascii = String(
+            CharArray(text.length) { i ->
+                text[i].let { if (it in '०'..'९' || it in '০'..'৯') '0' + Character.digit(it, 10) else it }
+            },
+        )
+        val line = QUARTER.replaceFirst(ascii, "0.25 ")
+        val match = SPOKEN.find(line) ?: return line
+        val (shift, number, hundred) = match.destructured
+        if (shift.isEmpty() && hundred.isEmpty() && number !in NUMBER_WORDS) return line
+        var value = (NUMBER_WORDS[number] ?: number.toDouble()) + (SHIFTS[shift] ?: 0.0)
+        if (hundred.isNotEmpty()) value *= 100
+        return BigDecimal.valueOf(value).stripTrailingZeros().toPlainString() + line.substring(match.range.last + 1)
+    }
 
     private val EQUIVALENT = Regex("\\([^)]*\\d ?(?:g|kg|ml|l|oz|lb)\\b[^)]*\\)")
 
     private fun measured(unit: String) = FAMILIES.any { unit in it }
 
-    private fun weighed(unit: String) = measured(unit) || unit == "oz" || unit == "lb"
-
     /** Another weight or volume later in the line, as in "1 kg 500 g": neither one is the amount. */
     private val SECOND = Regex(
-        "(?i)(?:\\d|$F) ?(?:${UNITS.filterValues(::weighed).keys.joinToString("|")})(?![\\p{L}\\d])",
+        "(?i)(?:\\d|$F) ?(?:${words(UNITS.filterValues(::measured).keys)})(?![\\p{L}\\p{M}\\d])",
     )
     private val BRACKETED = Regex("\\([^)]*\\)")
     private val PACKAGES = setOf("can", "tin", "packet", "bunch")
     private val JOINED = Regex("(?i)\\b(?:and|plus|with)\\b|[+&]")
 
+    private fun clean(line: String) =
+        nfc(line.replace(MARKER, "").replace('⁄', '/').replace(Regex("\\s+"), " ").trim().take(MAX_LINE))
+
+    private val TO = Regex("(?i)^ ?(?:[-–—]|to |से |থেকে ) ?")
+
+    /** "1-2 onions" or "२ से ३ कप": the lower amount, and the line read with the higher one. */
+    fun range(line: String): Pair<Double, Ingredient>? {
+        val text = digits(clean(line))
+        val low = NUMBER.find(text) ?: return null
+        val from = value(low.groupValues)?.takeIf { it > 0 } ?: return null
+        val rest = text.substring(low.range.last + 1)
+        val to = TO.find(rest) ?: return null
+        val high = parse(rest.substring(to.value.length)) ?: return null
+        return high.quantity?.takeIf { it > from }?.let { from to high }
+    }
+
     /** Null for a blank line or a sub-heading such as "For the sauce:". */
     fun parse(line: String): Ingredient? {
-        val text = line.replace(MARKER, "").replace('⁄', '/').replace(Regex("\\s+"), " ").trim().take(MAX_LINE)
-        if (text.isEmpty() || text.startsWith("#") || text.endsWith(":")) return null
-        val asWritten = Ingredient(null, "", text)
+        val written = clean(line)
+        if (written.isEmpty() || written.startsWith("#") || written.endsWith(":")) return null
+        val asWritten = Ingredient(null, "", written)
+        val text = digits(written)
         val number = NUMBER.find(text) ?: return asWritten
         val quantity = value(number.groupValues)?.takeIf { it > 0 } ?: return asWritten
         var rest = text.substring(number.range.last + 1)
         if (MORE.containsMatchIn(rest)) return asWritten
-        val word = Regex("^ ?([A-Za-z]+)\\.?(?=[ (,]|$)").find(rest)
+        val word = UNIT.find(rest)
         var unit = word?.let { UNITS[it.groupValues[1].lowercase()] }.orEmpty()
         // "2nd", "2%" or "1/2-inch" are not amounts of anything.
         if (unit.isEmpty() && rest.isNotEmpty() && rest[0] != ' ' && rest[0] != '(') return asWritten
@@ -130,16 +223,34 @@ object Ingredients {
         }
     }
 
+    private val VAGUE_WRITTEN = Regex(
+        nfc(
+            "(?i)(?:(?:\\d|$F|\\ba|\\ban) ?(?:${words(UNITS.filterValues { it in VAGUE }.keys)})|चुटकी|চিমটি)(?![\\p{L}\\p{M}])",
+        ),
+    )
+
+    private class Sum(var name: String, val family: Map<String, Double>) {
+        /** The least and most needed, in the family's first unit; they differ only for a range. */
+        var low: Double? = null
+        var high = 0.0
+        val units = LinkedHashSet<String>()
+    }
+
+    private fun familyOf(unit: String) = FAMILIES.find { unit in it } ?: mapOf(unit to 1.0)
+
+    private fun kindOf(read: Ingredient) = if (read.quantity == null) "?" else familyOf(read.unit).keys.first()
+
     /** One line for each distinct ingredient and kind of unit, in the order first met. */
-    fun combine(recipes: List<RecipeLines>): List<String> {
-        class Sum(var name: String, val family: Map<String, Double>) {
-            var total: Double? = null
-            val units = LinkedHashSet<String>()
-        }
+    fun combine(recipes: List<RecipeLines>): List<String> = shop(recipes).lines
+
+    /** [combine] less what [pantry] lines say is already there. Names must match; nothing is guessed. */
+    fun shop(recipes: List<RecipeLines>, pantry: List<String> = emptyList()): Shopping {
         val sums = LinkedHashMap<Pair<String, String>, Sum>()
         for (recipe in recipes) {
             for (line in recipe.lines.take(MAX_LINES)) {
-                var read = parse(line) ?: continue
+                // A range is added up only at the recipe's own size; scaled, it stays as written.
+                val range = if (recipe.factor == 1.0) range(line) else null
+                var read = range?.second ?: parse(line) ?: continue
                 // "1 cup flour (120 g)": the bracketed amount would be wrong once scaled.
                 if (recipe.factor != 1.0 && measured(read.unit)) {
                     read = read.copy(name = read.name.replace(EQUIVALENT, "").trim())
@@ -147,30 +258,68 @@ object Ingredients {
                 if (read.quantity == null && recipe.factor != 1.0 && read.name.any { it.isDigit() || it in FRACTIONS }) {
                     read = read.copy(name = "${read.name} (not scaled)")
                 }
-                val family = FAMILIES.find { read.unit in it } ?: mapOf(read.unit to 1.0)
-                val kind = if (read.quantity == null) "?" else family.keys.first()
-                val sum = sums.getOrPut(key(read.name) to kind) { Sum(read.name, family) }
+                val sum = sums.getOrPut(key(read.name) to kindOf(read)) { Sum(read.name, familyOf(read.unit)) }
                 // Of "tomato" and "tomatoes", the total reads as the plural.
                 if (read.name.length > sum.name.length) sum.name = read.name
                 read.quantity?.let {
-                    sum.total = (sum.total ?: 0.0) + it * recipe.factor * sum.family.getValue(read.unit)
+                    val each = recipe.factor * sum.family.getValue(read.unit)
+                    sum.low = (sum.low ?: 0.0) + (range?.first ?: it) * each
+                    sum.high += it * each
                     sum.units += read.unit
                 }
             }
         }
-        return sums.values.map { sum ->
-            val total = sum.total ?: return@map sum.name
-            val unit = displayUnit(total, sum.units, sum.family)
-            val amount = total / sum.family.getValue(unit)
-            listOf(number(amount, decimal = sum.family.keys.first() in listOf("g", "ml")), plural(unit, amount), sum.name)
-                .filter { it.isNotEmpty() }.joinToString(" ")
+        val stocked = pantry.mapNotNull(::parse)
+        val named = stocked.map { key(it.name) }.toSet()
+        val amounts = stocked.filter { it.quantity != null }.groupBy { key(it.name) to kindOf(it) }
+            .mapValues { (_, same) -> same.sumOf { it.quantity!! * familyOf(it.unit).getValue(it.unit) } }
+        val lines = mutableListOf<String>()
+        val covered = mutableListOf<String>()
+        for ((id, sum) in sums) {
+            var low = sum.low
+            if (low == null) {
+                if (id.first in named) covered += sum.name
+                else lines += sum.name + if (VAGUE_WRITTEN.containsMatchIn(sum.name)) " (not converted)" else ""
+                continue
+            }
+            var high = sum.high
+            val have = amounts[id] ?: 0.0
+            if (have >= high - 1e-6) {
+                covered += sum.name
+                continue
+            }
+            low = (low - have).coerceAtLeast(0.0)
+            high -= have
+            val unit = displayUnit(high, sum.units, sum.family)
+            val size = sum.family.getValue(unit)
+            fun shown(amount: Double) = number(amount / size, decimal = unit in METRIC)
+            val amount = when {
+                high - low < 1e-6 -> shown(high)
+                low == 0.0 -> "up to ${shown(high)}"
+                else -> "${shown(low)}-${shown(high)}"
+            }
+            var line = listOf(amount, plural(unit, high / size), sum.name).filter { it.isNotEmpty() }.joinToString(" ")
+            if (unit in VAGUE) line += " ($unit size varies, not converted)"
+            if (have > 0) {
+                val held = displayUnit(have, sum.units, sum.family)
+                val much = have / sum.family.getValue(held)
+                line += " (" + listOf(number(much, decimal = held in METRIC), plural(held, much)).filter { it.isNotEmpty() }
+                    .joinToString(" ") + " already in the pantry)"
+            } else if (id.first in named) {
+                line += " (also in the pantry, check how much)"
+            }
+            lines += line
         }
+        return Shopping(lines, covered)
     }
 
     private fun displayUnit(total: Double, used: Set<String>, family: Map<String, Double>): String {
         used.singleOrNull()?.let { return it }
         val base = family.keys.first()
-        if (base == "g") return if (total >= 1000) "kg" else "g"
+        if (base == "g") {
+            if (used.all { it == "oz" || it == "lb" }) return if (total >= family.getValue("lb")) "lb" else "oz"
+            return if (total >= 1000) "kg" else "g"
+        }
         if (base == "ml") return if (total >= 1000) "l" else "ml"
         // Spoons: the largest unit used that gives quarters, otherwise the smallest.
         val largest = used.sortedByDescending { family.getValue(it) }
@@ -182,8 +331,8 @@ object Ingredients {
 
     private fun plural(unit: String, amount: Double) = when {
         amount <= 1.005 -> unit
-        unit in listOf("pinch", "bunch", "dash") -> "${unit}es"
-        unit in listOf("cup", "clove", "can", "tin", "slice", "sprig", "packet", "stick", "piece", "handful") -> "${unit}s"
+        unit in listOf("pinch", "bunch", "dash", "glass") -> "${unit}es"
+        unit.endsWith("cup") || unit in listOf("clove", "can", "tin", "slice", "sprig", "packet", "stick", "piece", "handful", "spoon") -> "${unit}s"
         else -> unit
     }
 
