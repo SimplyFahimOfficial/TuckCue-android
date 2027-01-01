@@ -92,7 +92,7 @@ class App : Application() {
                     linkSaved = { if (online.retriever.captured(it)) online.kick() },
                 )
                 reminders = ReminderScheduler(this@App, repository.reminders, quiet = repository.items::isQuiet)
-                pipeline = AnalysisPipeline(repository, ContentExtractor(repository.attachments, ocr))
+                pipeline = AnalysisPipeline(repository, ContentExtractor(repository.attachments, ocr, repository))
                 backup = Backup(repository, pending = MediaTemp.pending(this@App))
                 ready.complete(Unit)
             } catch (e: Throwable) {

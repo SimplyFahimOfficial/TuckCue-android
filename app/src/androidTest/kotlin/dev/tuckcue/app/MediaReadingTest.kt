@@ -265,6 +265,14 @@ class MediaReadingTest {
     }
 
     @Test
+    fun anImportedPdfKeepsItsPagesWithoutBeingAsked() = test {
+        val item = repository.media(pdf("Alpha chapter", "Bravo appendix"), Kind.PDF, "application/pdf")
+        repository.requestReading(item.id)
+        AnalysisPipeline(repository, ContentExtractor(repository.attachments, ocr, repository)).analyze(item.id)
+        assertEquals(listOf(1, 2), repository.knowledge.segments(item.id).map { it.page })
+    }
+
+    @Test
     fun readingARecordingAgainKeepsItsTranscript() = test {
         val item = repository.media(wav(1), Kind.AUDIO, "audio/wav")
         repository.knowledge.insert(

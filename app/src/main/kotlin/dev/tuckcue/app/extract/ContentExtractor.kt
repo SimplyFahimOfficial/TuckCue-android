@@ -7,13 +7,17 @@ import android.graphics.pdf.PdfRenderer
 import android.os.Build
 import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.storage.AttachmentStore
+import dev.tuckcue.app.storage.ContentSegment
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
+import dev.tuckcue.app.storage.Repository
+import dev.tuckcue.app.storage.SegmentKind
+import dev.tuckcue.app.storage.putReading
+import dev.tuckcue.app.ui.clock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
-import java.util.zip.ZipInputStream
 import kotlin.coroutines.coroutineContext
 
 data class Extraction(
@@ -24,7 +28,12 @@ data class Extraction(
 )
 
 /** Reads what the saved copy actually contains. A URL is never treated as the page or video behind it. */
-class ContentExtractor(private val attachments: AttachmentStore, private val ocr: Ocr) {
+class ContentExtractor(
+    private val attachments: AttachmentStore,
+    private val ocr: Ocr,
+    /** Where pages and areas of pictures are kept as they are read; null keeps only the running text. */
+    private val repository: Repository? = null,
+) {
 
     suspend fun extract(item: Item): Extraction = withContext(Dispatchers.IO) {
         val name = item.attachment
@@ -32,23 +41,44 @@ class ContentExtractor(private val attachments: AttachmentStore, private val ocr
             name == null && item.kind == Kind.URL ->
                 Extraction(note = "Link saved.")
             name == null -> Extraction()
-            item.kind == Kind.IMAGE -> image(name, item.sizeBytes)
-            item.kind == Kind.PDF -> pdf(name, item.sizeBytes)
+            !attachments.exists(name) -> Extraction(status = AnalysisStatus.FAILED, note = "The stored file is missing.")
+            item.kind == Kind.IMAGE -> image(item, name)
+            item.kind == Kind.PDF -> pdf(item, name)
+            isSubtitles(item) -> attachments.read(name).bufferedReader().use { reader ->
+                val raw = reader.readUpTo(MAX_XML)
+                val text = Documents.subtitles(raw.toString())
+                document(Documents.Text(text.take(MAX_TEXT), raw.length >= MAX_XML || text.length > MAX_TEXT))
+            }
             item.mime?.startsWith("text/") == true -> Extraction(
                 attachments.read(name).bufferedReader().use { it.readUpTo(MAX_TEXT) },
                 status = if (item.sizeBytes > MAX_TEXT) AnalysisStatus.PARTIAL else AnalysisStatus.LOCAL_COMPLETE,
             )
-            item.mime in OFFICE -> office(name, OFFICE.getValue(item.mime!!))
+            item.mime == PPTX -> document(Documents.pptx(attachments.read(name)))
+            item.mime in OFFICE -> document(Documents.office(attachments.read(name), OFFICE.getValue(item.mime!!)))
             item.mime == EPUB -> document(Documents.epub(attachments.read(name)))
             item.mime == XLSX -> document(Documents.xlsx(attachments.read(name)))
             // A recording has no words until the owner asks for a transcript.
-            item.kind == Kind.AUDIO || item.kind == Kind.VIDEO -> Extraction()
+            item.kind == Kind.AUDIO || item.kind == Kind.VIDEO -> Extraction(meta = length(item, name))
             else -> Extraction(status = AnalysisStatus.UNSUPPORTED, note = "File saved. Its text cannot be read yet.")
         }
     }
 
-    private suspend fun image(name: String, size: Long): Extraction {
-        if (size > MAX_IMAGE_BYTES) {
+    private fun isSubtitles(item: Item) = item.mime?.lowercase() in SUBTITLE_TYPES ||
+        item.title.substringAfterLast('.', "").lowercase() in setOf("srt", "vtt")
+
+    /** How long a recording or video plays, or "" if the phone cannot tell. */
+    private fun length(item: Item, name: String): String = try {
+        clock(durationMs(attachments, MediaFile(item.id, 0, name, item.title, item.mime, item.sizeBytes, item.kind)))
+    } catch (e: MediaProblem) {
+        ""
+    }
+
+    /** Which of the item's files [name] is; 0 is its own. */
+    private suspend fun attachmentId(item: Item, name: String): Long =
+        repository?.library?.attachments(item.id)?.find { it.file == name }?.id ?: 0
+
+    private suspend fun image(item: Item, name: String): Extraction {
+        if (item.sizeBytes > MAX_IMAGE_BYTES) {
             return Extraction(status = AnalysisStatus.UNSUPPORTED, note = "Image is too large to read.")
         }
         val bytes = attachments.read(name).use { it.readBytes() }
@@ -68,6 +98,19 @@ class ContentExtractor(private val attachments: AttachmentStore, private val ocr
             decoded.copy(Bitmap.Config.ARGB_8888, false).also { decoded.recycle() }
         }
         val read = try { ocr.recognize(bitmap) } finally { bitmap.recycle() }
+        // Where on the picture each paragraph is, so that a search result can show it.
+        if (repository != null && read.blocks.isNotEmpty()) {
+            val attachmentId = attachmentId(item, name)
+            for (block in read.blocks.take(MAX_REGIONS)) {
+                repository.putReading(
+                    ContentSegment(
+                        itemId = item.id, attachmentId = attachmentId, kind = SegmentKind.REGION,
+                        region = block.region.toString(), text = block.text, source = "On this phone",
+                        uncertain = read.hardToRead, createdAt = System.currentTimeMillis(),
+                    ),
+                )
+            }
+        }
         val note = when {
             read.text.isEmpty() -> "No text found in the image."
             read.hardToRead -> LocalFacts.HARD_TO_READ
@@ -76,71 +119,81 @@ class ContentExtractor(private val attachments: AttachmentStore, private val ocr
         return Extraction(read.text, dimensions, note = note)
     }
 
-    private fun document(read: Documents.Text) = Extraction(
-        read.text,
-        status = if (read.cut) AnalysisStatus.PARTIAL else AnalysisStatus.LOCAL_COMPLETE,
-        note = if (read.cut) "Only the start of this document was read." else "",
-    )
-
-    /** Word, PowerPoint and OpenDocument files are ZIP archives of XML; only their text is read. */
-    private fun office(name: String, parts: Regex): Extraction {
-        val text = StringBuilder()
-        var cut = false
-        ZipInputStream(attachments.read(name)).use { zip ->
-            while (text.length < MAX_TEXT) {
-                val entry = zip.nextEntry ?: break
-                if (!parts.matches(entry.name)) continue
-                // Bounded, so a crafted archive cannot expand without limit.
-                val reader = zip.reader()
-                val xml = reader.readUpTo(MAX_XML)
-                cut = cut || xml.length >= MAX_XML
-                text.appendLine(plainText(xml))
-            }
-        }
-        cut = cut || text.length > MAX_TEXT
-        return Extraction(
-            text.toString().trim().take(MAX_TEXT),
-            status = if (cut) AnalysisStatus.PARTIAL else AnalysisStatus.LOCAL_COMPLETE,
-            note = if (cut) "Only the start of this document was read." else "",
+    /** A document with no words is not "ready": the owner is told why there are none. */
+    private fun document(read: Documents.Text) = when {
+        read.problem != null -> Extraction(status = AnalysisStatus.UNSUPPORTED, note = read.problem)
+        read.text.isEmpty() && !read.cut ->
+            Extraction(status = AnalysisStatus.UNSUPPORTED, note = "No text was found in this file. The original is saved.")
+        else -> Extraction(
+            read.text,
+            status = if (read.cut) AnalysisStatus.PARTIAL else AnalysisStatus.LOCAL_COMPLETE,
+            note = if (read.cut) "Only the start of this document was read." else "",
         )
     }
 
-    private suspend fun pdf(name: String, size: Long): Extraction {
-        val descriptor = attachments.openSeekable(name, size)
+    /** Stores each page it reads as a PAGE segment, and reads none of those again after a restart. */
+    private suspend fun pdf(item: Item, name: String): Extraction {
+        val descriptor = attachments.openSeekable(name, item.sizeBytes)
         val renderer = try {
             PdfRenderer(descriptor)
         } catch (e: Exception) {
             descriptor.close()
-            if (e !is SecurityException) throw e
-            return Extraction(status = AnalysisStatus.UNSUPPORTED, note = "Password-protected PDF.")
+            val why = if (e is SecurityException) "Password-protected PDF." else "This PDF cannot be opened; it may be damaged."
+            return Extraction(status = AnalysisStatus.UNSUPPORTED, note = why)
         }
+        val attachmentId = attachmentId(item, name)
+        val known = repository?.knowledge?.segments(item.id).orEmpty()
+            .filter { it.kind == SegmentKind.PAGE && it.attachmentId == attachmentId }
+            .mapNotNull { segment -> segment.page?.let { it to segment.text } }.toMap()
         renderer.use { pdf ->
             val pages = minOf(pdf.pageCount, MAX_PAGES)
             val text = StringBuilder()
             for (index in 0 until pages) {
                 coroutineContext.ensureActive()
-                pdf.openPage(index).use { page ->
+                val stored = known[index + 1]
+                if (stored != null) {
+                    text.appendLine(stored)
+                    continue
+                }
+                var hard = false
+                val page = pdf.openPage(index).use { page ->
                     // Text layer extraction exists from Android 15; scans and older phones use OCR.
                     val layer = if (Build.VERSION.SDK_INT >= 35) page.textContents.joinToString("\n") { it.text } else ""
-                    text.appendLine(layer.ifBlank { ocr.recognize(page) })
+                    layer.ifBlank { ocr.recognize(page).also { hard = it.hardToRead }.text }
+                }.trim()
+                text.appendLine(page)
+                if (page.isNotEmpty()) {
+                    repository?.putReading(
+                        ContentSegment(
+                            itemId = item.id, attachmentId = attachmentId, kind = SegmentKind.PAGE, page = index + 1,
+                            text = page.take(50_000), source = "On this phone", uncertain = hard,
+                            createdAt = System.currentTimeMillis(),
+                        ),
+                    )
                 }
             }
             val partial = pdf.pageCount > pages
-            return Extraction(
-                text.toString().trim().take(MAX_TEXT),
-                "${pdf.pageCount} pages",
-                if (partial) AnalysisStatus.PARTIAL else AnalysisStatus.LOCAL_COMPLETE,
-                if (partial) "Only the first $pages pages were read." else "",
-            )
+            val words = text.toString().trim().take(MAX_TEXT)
+            val note = when {
+                partial -> "Only the first $pages pages were read."
+                words.isEmpty() -> "No text was found in this PDF."
+                else -> ""
+            }
+            val status = when {
+                partial -> AnalysisStatus.PARTIAL
+                words.isEmpty() -> AnalysisStatus.UNSUPPORTED
+                else -> AnalysisStatus.LOCAL_COMPLETE
+            }
+            return Extraction(words, "${pdf.pageCount} pages", status, note)
         }
     }
 
-    private suspend fun Ocr.recognize(page: PdfRenderer.Page): String {
+    private suspend fun Ocr.recognize(page: PdfRenderer.Page): Ocr.Result {
         val scale = minOf(2f, MAX_SIDE.toFloat() / maxOf(page.width, page.height))
         val bitmap = Bitmap.createBitmap((page.width * scale).toInt(), (page.height * scale).toInt(), Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(Color.WHITE)
         page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-        return try { recognize(bitmap).text } finally { bitmap.recycle() }
+        return try { recognize(bitmap) } finally { bitmap.recycle() }
     }
 
     private fun java.io.Reader.readUpTo(limit: Int): String {
@@ -155,9 +208,11 @@ class ContentExtractor(private val attachments: AttachmentStore, private val ocr
     }
 
     companion object {
+        private const val PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        private val SUBTITLE_TYPES = setOf("application/x-subrip", "application/srt", "text/srt", "text/vtt")
+        private const val MAX_REGIONS = 40
         private val OFFICE = mapOf(
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document" to Regex("word/document\\.xml"),
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation" to Regex("ppt/slides/slide\\d+\\.xml"),
             "application/vnd.oasis.opendocument.text" to Regex("content\\.xml"),
             "application/vnd.oasis.opendocument.presentation" to Regex("content\\.xml"),
         )

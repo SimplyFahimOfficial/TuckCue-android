@@ -83,4 +83,66 @@ class DocumentsTest {
         assertEquals("2026-01-05\t2026-01-05 12:00\t06:00\t46027\t46027\t1.5", read())
         assertTrue(read("""<workbook><workbookPr date1904="1"/></workbook>""").startsWith("2030-01-06"))
     }
+
+    private fun slide(vararg paragraphs: String) =
+        "<p:sld><p:txBody>" + paragraphs.joinToString("") { "<a:p><a:r><a:t>$it</a:t></a:r></a:p>" } + "</p:txBody></p:sld>"
+
+    private fun relation(id: String, type: String, target: String) =
+        "<Relationship Id=\"$id\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/$type\" Target=\"$target\"/>"
+
+    @Test
+    fun slidesComeInShownOrderWithNumbersAndNotes() {
+        val read = Documents.pptx(
+            zip(
+                "ppt/slides/slide1.xml" to slide("Second shown"),
+                "ppt/slides/slide2.xml" to slide("First &amp; foremost"),
+                "ppt/presentation.xml" to """<p:presentation><p:sldIdLst><p:sldId id="256" r:id="rId3"/><p:sldId id="257" r:id="rId2"/>
+                    </p:sldIdLst></p:presentation>""",
+                "ppt/_rels/presentation.xml.rels" to
+                    "<Relationships>" + relation("rId2", "slide", "slides/slide1.xml") + relation("rId3", "slide", "/ppt/slides/slide2.xml") +
+                    "</Relationships>",
+                "ppt/slides/_rels/slide2.xml.rels" to
+                    "<Relationships>" + relation("rId1", "notesSlide", "../notesSlides/notesSlide1.xml") + "</Relationships>",
+                "ppt/notesSlides/notesSlide1.xml" to
+                    "<p:notes><a:p><a:r><a:t>Say hello</a:t></a:r></a:p><a:p><a:fld type=\"slidenum\"><a:t>1</a:t></a:fld></a:p></p:notes>",
+            ),
+        )
+        assertEquals("Slide 1\nFirst & foremost\nNotes: Say hello\n\nSlide 2\nSecond shown", read.text)
+        assertEquals("", Documents.pptx(zip("ppt/slides/slide1.xml" to "<p:sld/>")).text)
+    }
+
+    @Test
+    fun lockedAndDamagedDocumentsSayWhy() {
+        val ole = byteArrayOf(-48, -49, 17, -32, -95, -79, 26, -31, 0, 0).inputStream()
+        assertTrue(Documents.xlsx(ole).problem!!.contains("password"))
+        for (damaged in listOf(
+            Documents.epub("not an archive".byteInputStream()),
+            Documents.office(zip("unrelated.txt" to "x"), Regex("word/document\\.xml")),
+            Documents.pptx("".byteInputStream()),
+        )) {
+            assertTrue(damaged.problem!!.contains("cannot be opened"))
+        }
+        val odt = Documents.office(
+            zip("META-INF/manifest.xml" to "<manifest:encryption-data/>", "content.xml" to "garbage"), Regex("content\\.xml"),
+        )
+        assertEquals(Documents.LOCKED, odt.problem)
+        fun book(uri: String) = Documents.epub(
+            zip(
+                "META-INF/encryption.xml" to "<encryption><EncryptedData><CipherData><CipherReference URI=\"$uri\"/></CipherData></EncryptedData></encryption>",
+                "a.xhtml" to "<html><body><p>Words</p></body></html>",
+            ),
+        )
+        assertEquals(Documents.LOCKED, book("a.xhtml").problem)
+        // Obfuscated fonts are not a lock.
+        assertEquals("Words", book("fonts/a.otf").text)
+    }
+
+    @Test
+    fun subtitlesBecomeTimedLines() {
+        val srt = "\uFEFF1\r\n00:00:01,500 --> 00:00:03,000\r\n<i>Hello</i> there\r\n\r\n2\r\n01:00:05,000 --> 01:00:07,000\r\n{\\an8}Good &amp; bye\r\n"
+        assertEquals("0:01 Hello there\n60:05 Good & bye", Documents.subtitles(srt))
+        val vtt = "WEBVTT\n\nNOTE ignored\n\n00:02.000 --> 00:04.000 align:start\none\n\n00:04.000 --> 00:06.000\none\n\n00:06.000 --> 00:07.000\ntwo"
+        assertEquals("0:02 one\n0:06 two", Documents.subtitles(vtt))
+        assertEquals("", Documents.subtitles("just words"))
+    }
 }
