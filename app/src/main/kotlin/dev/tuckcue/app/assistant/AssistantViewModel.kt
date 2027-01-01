@@ -217,10 +217,21 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun dismissPick(itemId: Long) = viewModelScope.launch {
-        app.repository.knowledge.put(Resurfaced(itemId, System.currentTimeMillis(), dismissed = true))
+    /** [offerUndo] is handed the way back once the dismissal is stored. */
+    fun dismissPick(itemId: Long, offerUndo: (() -> Unit) -> Unit = {}) = viewModelScope.launch {
+        val knowledge = app.repository.knowledge
+        // Never shown reads the same as no row at all.
+        val before = knowledge.resurfaced().find { it.itemId == itemId } ?: Resurfaced(itemId, 0)
+        knowledge.put(Resurfaced(itemId, System.currentTimeMillis(), dismissed = true))
         picks.update { list -> list.filterNot { it.id == itemId } }
         refreshPicks()
+        offerUndo {
+            viewModelScope.launch {
+                // The item may have been deleted since, and its row with it.
+                if (app.repository.items.get(itemId) != null) knowledge.put(before)
+                refreshPicks()
+            }
+        }
     }
 
     companion object {

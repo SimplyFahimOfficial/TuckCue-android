@@ -78,6 +78,7 @@ import dev.tuckcue.app.storage.ReminderState
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import androidx.compose.ui.semantics.contentDescription
 
 private val inline = Regex("\\*\\*(.+?)\\*\\*|(?<![\\p{L}\\p{N}])_(.+?)_(?![\\p{L}\\p{N}])|(https?://[^\\s<>\"]+[^\\s<>\".,;:!?)\\]])")
 
@@ -152,14 +153,19 @@ private fun privacyMeaning(privacy: Privacy) = when (privacy) {
 @Composable
 fun DetailScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long, pickers: Pickers) {
     val current by viewModel.detail.collectAsStateWithLifecycle()
-    val state = current?.takeIf { it.item.id == id }
+    val loaded = current?.takeIf { it.first == id }
+    val state = loaded?.second
     TopBar("Saved item", onBack = viewModel::back) {
         val item = state?.item ?: return@TopBar
         if (item.deletedAt == null && item.captureStatus != CaptureStatus.COPYING) {
             ActionIcon(R.drawable.ic_edit, "Edit") { viewModel.open(Route.edit(item.id)) }
         }
     }
-    if (state == null) Loading() else Detail(viewModel, online, state, pickers)
+    when {
+        loaded == null -> Loading()
+        state == null -> EmptyState(R.drawable.ic_file, "This item is gone", "It was deleted, or merged into another item.")
+        else -> Detail(viewModel, online, state, pickers)
+    }
 }
 
 @Composable
@@ -169,6 +175,7 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     var moving by rememberSaveable { mutableStateOf(false) }
     var collecting by rememberSaveable { mutableStateOf(false) }
+    var removing by rememberSaveable { mutableStateOf<Long?>(null) }
     val folders by viewModel.folders.collectAsStateWithLifecycle()
     val collections by viewModel.collections.collectAsStateWithLifecycle()
     val trashed = item.deletedAt != null
@@ -237,7 +244,12 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
                         )
                         if (!trashed && !reading) TextButton(onClick = { viewModel.retryAnalysis(item.id) }) { Text("Read this item's files again") }
                         Preview(file.file, file.mime, Kind.FILE, file.sizeBytes, file.name)
-                        if (!trashed) TextButton(onClick = { viewModel.detach(file.id) }) { Text("Remove") }
+                        if (!trashed) {
+                            TextButton(
+                                onClick = { removing = file.id },
+                                modifier = Modifier.semantics { contentDescription = "Remove ${file.name}" },
+                            ) { Text("Remove") }
+                        }
                     }
                 }
             }
@@ -372,6 +384,14 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
             "Delete",
             onDismiss = { confirmDelete = false },
         ) { viewModel.delete(item.id) }
+    }
+    state.attachments.find { it.id == removing }?.let { file ->
+        ConfirmDialog(
+            "Remove ${file.name}?",
+            "The file and what was read from it are removed from this item, with any AI result you asked for.",
+            "Remove",
+            onDismiss = { removing = null },
+        ) { viewModel.detach(file.id) }
     }
     if (moving) {
         ChoiceDialog("Move to folder", onDismiss = { moving = false }) {

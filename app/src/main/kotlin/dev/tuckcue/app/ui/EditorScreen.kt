@@ -112,7 +112,8 @@ private fun ColumnScope.Editor(viewModel: MainViewModel, state: EditorState, pic
     }
 
     state.conflict?.let { current ->
-        ChoiceDialog("This item changed while you were editing", onDismiss = {}) {
+        // Closing goes back to the typed text; Done asks again.
+        ChoiceDialog("This item changed while you were editing", onDismiss = { state.conflict = null }) {
             Text("Saved now: " + current.body.take(300).ifEmpty { current.title })
             Text("Yours: " + body.text.toString().take(300).ifEmpty { title.text.toString() })
             TextButton(onClick = { viewModel.resolveConflict(state, MainViewModel.Resolution.MINE) }) { Text("Keep mine") }

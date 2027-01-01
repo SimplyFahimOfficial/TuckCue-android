@@ -326,7 +326,9 @@ private fun PickRow(viewModel: MainViewModel, assistant: AssistantViewModel, pic
                 )
             }
             TextButton(
-                onClick = { assistant.dismissPick(pick.id) },
+                onClick = {
+                    assistant.dismissPick(pick.id) { undo -> viewModel.undoable.value = "Will not suggest it again." to undo }
+                },
                 modifier = Modifier.semantics { contentDescription = "Do not suggest ${pick.title} again" },
             ) { Text("Not again") }
         }

@@ -233,9 +233,16 @@ private fun SegmentRow(segment: ContentSegment, playback: Playback?, showArea: (
         }
         // Every line has these buttons, so a screen reader is told which line each belongs to.
         fun Modifier.named(action: String) = semantics { contentDescription = "$action: ${segment.text.take(40)}" }
+        var removing by rememberSaveable { mutableStateOf(false) }
+        if (removing) {
+            ConfirmDialog(
+                "Remove this text?", "“${segment.text.take(80)}” is removed and no longer searchable. The file stays.", "Remove",
+                onDismiss = { removing = false },
+            ) { media.delete(segment.id) }
+        }
         FlowRow {
             TextButton(onClick = { onEdit(segment.id) }, modifier = Modifier.named("Correct")) { Text("Correct") }
-            TextButton(onClick = { media.delete(segment.id) }, modifier = Modifier.named("Remove")) { Text("Remove") }
+            TextButton(onClick = { removing = true }, modifier = Modifier.named("Remove")) { Text("Remove") }
         }
     }
 }

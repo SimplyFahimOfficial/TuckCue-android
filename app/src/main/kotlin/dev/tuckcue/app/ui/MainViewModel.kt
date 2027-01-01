@@ -56,7 +56,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -427,30 +427,30 @@ class MainViewModel @JvmOverloads constructor(
         tab(Route.TASKS)
     }
 
-    val detail: StateFlow<DetailState?> = ready.flatMapLatest { stack }
-        .map { routes -> Route.id(routes.last(), Route.ITEM) }
+    /**
+     * The id of the item screen last shown, with its state or null if there is no such item. Kept
+     * while a screen opened from it is in front, so coming back does not start from nothing.
+     */
+    val detail: StateFlow<Pair<Long, DetailState?>?> = ready.flatMapLatest { stack }
+        .mapNotNull { routes -> Route.id(routes.last(), Route.ITEM) }
         .distinctUntilChanged()
         .flatMapLatest { id ->
-            if (id == null) {
-                flowOf(null)
-            } else {
-                val stored = combine(
-                    app.repository.items.observe(id),
-                    app.repository.reminders.observeFor(id),
-                    app.repository.library.observeAttachments(id),
-                    app.repository.library.observeCollectionsOf(id),
-                    app.repository.library.observeFolders(),
-                ) { item, reminders, attachments, collections, folders ->
-                    item?.let {
-                        DetailState(
-                            it, reminders, emptyList(), SearchQuery.parse(query.value).terms,
-                            attachments, collections, folders.find { folder -> folder.id == it.folderId },
-                        )
-                    }
+            val stored = combine(
+                app.repository.items.observe(id),
+                app.repository.reminders.observeFor(id),
+                app.repository.library.observeAttachments(id),
+                app.repository.library.observeCollectionsOf(id),
+                app.repository.library.observeFolders(),
+            ) { item, reminders, attachments, collections, folders ->
+                item?.let {
+                    DetailState(
+                        it, reminders, emptyList(), SearchQuery.parse(query.value).terms,
+                        attachments, collections, folders.find { folder -> folder.id == it.folderId },
+                    )
                 }
-                combine(stored, app.repository.items.observeFacts(id)) { state, facts ->
-                    state?.copy(facts = facts.filter { it.state != FactState.DISMISSED })
-                }
+            }
+            combine(stored, app.repository.items.observeFacts(id)) { state, facts ->
+                id to state?.copy(facts = facts.filter { it.state != FactState.DISMISSED })
             }
         }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
@@ -474,7 +474,13 @@ class MainViewModel @JvmOverloads constructor(
         message.value = "Added $added task(s). No reminders were set."
     }
 
-    fun dismiss(factId: Long) = run { app.repository.decide(factId, FactState.DISMISSED) }
+    fun dismiss(factId: Long) = run {
+        val before = app.repository.items.fact(factId) ?: return@run
+        app.repository.decide(factId, FactState.DISMISSED)
+        undoable.value = (if (before.type == FactType.ACTION) "Suggestion ignored." else "Removed.") to {
+            run { app.repository.undismiss(before) }
+        }
+    }
 
     fun correct(fact: Fact, value: Long, text: String) = run {
         app.repository.decide(fact.id, FactState.CORRECTED) { it.copy(value = value, text = text.trim().take(200)) }

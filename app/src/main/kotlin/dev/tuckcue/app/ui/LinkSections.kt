@@ -97,6 +97,13 @@ fun LinkSection(viewModel: MainViewModel, online: OnlineViewModel, item: Item) {
     val mode = remember(version) { online.online.settings.mode }
     val private = item.privacy == dev.tuckcue.app.storage.Privacy.PRIVATE
     val current = source
+    var removing by rememberSaveable(item.id) { mutableStateOf(false) }
+    if (removing) {
+        ConfirmDialog(
+            "Remove downloaded content?", "The saved page text, details and picture are removed. The link stays.", "Remove",
+            onDismiss = { removing = false },
+        ) { online.removeContent(item.id) }
+    }
     Panel(onClick = null, Modifier.animateContentSize()) {
         current?.imageFile?.let { PagePicture(it) }
         Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
@@ -146,7 +153,7 @@ fun LinkSection(viewModel: MainViewModel, online: OnlineViewModel, item: Item) {
                     }
                     TextButton(onClick = { openLink(context, url) }) { Text("Open original") }
                     if (current?.hasContent == true) {
-                        TextButton(onClick = { online.removeContent(item.id) }) { Text("Remove downloaded content") }
+                        TextButton(onClick = { removing = true }) { Text("Remove downloaded content") }
                     }
                     if (mode == NetworkMode.OFFLINE) {
                         TextButton(onClick = { viewModel.open(Route.INTELLIGENCE) }) { Text("Network settings") }
@@ -210,6 +217,13 @@ fun AiSection(viewModel: MainViewModel, online: OnlineViewModel, item: Item, rea
     val version by online.settingsVersion.collectAsStateWithLifecycle()
     val mode = remember(version) { online.online.settings.mode }
     var menu by remember { mutableStateOf(false) }
+    var removing by rememberSaveable(item.id) { mutableStateOf(false) }
+    if (removing) {
+        ConfirmDialog(
+            "Remove AI results?", "The AI summary and details are removed. The item itself stays.", "Remove",
+            onDismiss = { removing = false },
+        ) { online.act { ai.removeResult(item.id); null } }
+    }
 
     SectionHeader("Intelligence") {
         Box {
@@ -223,7 +237,7 @@ fun AiSection(viewModel: MainViewModel, online: OnlineViewModel, item: Item, rea
                     )
                 }
                 if (result != null) {
-                    DropdownMenuItem({ Text("Remove AI results") }, onClick = { menu = false; online.act { ai.removeResult(item.id); null } })
+                    DropdownMenuItem({ Text("Remove AI results") }, onClick = { menu = false; removing = true })
                 }
                 DropdownMenuItem({ Text("Intelligence settings") }, onClick = { menu = false; viewModel.open(Route.INTELLIGENCE) })
             }

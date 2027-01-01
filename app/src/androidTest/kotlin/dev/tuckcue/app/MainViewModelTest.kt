@@ -23,6 +23,13 @@ import org.junit.runner.RunWith
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
+import dev.tuckcue.app.storage.Fact
+import dev.tuckcue.app.storage.FactState
+import dev.tuckcue.app.storage.FactType
+import dev.tuckcue.app.storage.NO_DAY
+import dev.tuckcue.app.ui.Route
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @RunWith(AndroidJUnit4::class)
 class MainViewModelTest {
@@ -199,5 +206,43 @@ class MainViewModelTest {
         assertEquals(60, rows.size)
         assertTrue(rows.all { it.captureStatus == CaptureStatus.SAVED })
         assertEquals("Saved 60 of 60.", model.message.value)
+    }
+
+    private suspend fun myNote() = app.repository.insert(Item(kind = Kind.NOTE, title = "item $run", body = "item $run", createdAt = 1))
+
+    @Test
+    fun theItemIsStillThereWhileAScreenOpenedFromItIsInFront(): Unit = runBlocking {
+        app.ready.await()
+        val item = myNote()
+        val model = model()
+        val watching = launch(Dispatchers.Default) { model.detail.collect {} }
+        try {
+            model.open(Route.item(item.id))
+            eventually { model.detail.value?.second?.item?.id == item.id }
+            model.open(Route.edit(item.id))
+            // Long enough for an emptied state to arrive.
+            delay(500)
+            assertEquals(item.id, model.detail.value?.second?.item?.id)
+        } finally {
+            watching.cancel()
+        }
+    }
+
+    @Test
+    fun anIgnoredSuggestionCanBeBroughtBack(): Unit = runBlocking {
+        app.ready.await()
+        val item = myNote()
+        app.repository.items.addFacts(
+            listOf(Fact(itemId = item.id, type = FactType.ACTION, value = NO_DAY, quote = "call", text = "call", low = true)),
+        )
+        val before = app.repository.items.facts(item.id).single { it.quote == "call" }
+        suspend fun now() = app.repository.items.fact(before.id)
+        val model = model()
+        model.dismiss(before.id)
+        settle()
+        assertEquals(FactState.DISMISSED, now()?.state)
+        model.undoable.value!!.second()
+        settle()
+        assertEquals(before, now())
     }
 }

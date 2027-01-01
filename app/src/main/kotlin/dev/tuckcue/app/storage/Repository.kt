@@ -390,6 +390,11 @@ class Repository(
         items.fact(factId)?.let { items.update(change(it).copy(state = state, low = false)) }
     }
 
+    /** Puts back a dismissed fact as it was, unless it was decided or replaced since. */
+    suspend fun undismiss(before: Fact) = db.withWriteTransaction {
+        if (items.fact(before.id)?.state == FactState.DISMISSED) items.update(before)
+    }
+
     /** Turns a suggestion into a task that points back at its source. Null if already decided or gone. */
     suspend fun accept(factId: Long, title: String, due: Long?, now: Long): Item? = db.withWriteTransaction {
         val fact = items.fact(factId)?.takeIf { it.state == FactState.FOUND } ?: return@withWriteTransaction null
