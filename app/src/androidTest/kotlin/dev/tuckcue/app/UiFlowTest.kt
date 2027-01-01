@@ -90,14 +90,14 @@ class UiFlowTest {
         onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())
         waitFor("scheduled")
         assertTrue(runBlocking { app.repository.reminders.all().single { marker in it.text }.text.startsWith("Pay") })
+        // The "Reminder set" message can cover the new reminder's buttons until it times out.
+        compose.waitUntil(30_000) {
+            compose.onAllNodesWithText("Reminder set", substring = true).fetchSemanticsNodes().isEmpty()
+        }
         compose.onNodeWithText("Cancel reminder").performScrollTo().performClick()
         waitFor("cancelled")
 
         // Recoverable: the item goes to the trash rather than away.
-        // The "Reminder set" message covers the bottom buttons until it times out.
-        compose.waitUntil(30_000) {
-            compose.onAllNodesWithText("Reminder set", substring = true).fetchSemanticsNodes().isEmpty()
-        }
         compose.onNodeWithText("Move to trash").performScrollTo().performClick()
         compose.waitUntil(30_000) {
             runBlocking { app.repository.items.all().single { marker in it.body }.deletedAt != null }

@@ -18,10 +18,6 @@ import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.runtime.LaunchedEffect
-import kotlinx.coroutines.delay
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.HorizontalDivider
@@ -553,27 +549,15 @@ private fun Reminders(viewModel: MainViewModel, state: DetailState) {
 
     val suggested = state.facts.filter { it.type == FactType.ACTION && it.state == FactState.FOUND }.take(10)
     val set = state.reminders.size
-    val newest = state.reminders.maxOfOrNull { it.id }
     Section(
         "Reminders",
         summary = if (set == 0) "None set" else "$set set",
         initiallyOpen = set > 0 || suggested.isNotEmpty(),
         action = { TextButton(onClick = { pickDateTime(context, null, null) { confirm(state.item.title, it) } }) { Text("Add reminder") } },
     ) {
-        // A reminder just added can be below the fold, so it is brought into view as its confirmation.
-        val added = remember { BringIntoViewRequester() }
-        var seen by rememberSaveable { mutableIntStateOf(set) }
-        LaunchedEffect(set) {
-            if (set > seen) {
-                // After the section has finished opening.
-                delay(Motion.MEDIUM * 2L)
-                added.bringIntoView()
-            }
-            seen = set
-        }
         if (set > 0) ReminderPermissions()
         state.reminders.forEach { reminder ->
-            Panel(onClick = null, modifier = if (reminder.id == newest) Modifier.bringIntoViewRequester(added) else Modifier) {
+            Panel(onClick = null) {
                 Column(Modifier.padding(Space.m)) {
                     Text(reminder.text)
                     Text(

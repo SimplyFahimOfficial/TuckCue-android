@@ -212,27 +212,26 @@ fun Section(
     val turn by animateFloatAsState(if (open) 180f else 0f, label = "chevron")
     Column(Modifier.fillMaxWidth()) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                Modifier.weight(1f).clip(MaterialTheme.shapes.small)
-                    .clickable(onClickLabel = if (open) "Collapse" else "Expand") { chosen = !open }
-                    .semantics(mergeDescendants = true) {
-                        heading()
-                        stateDescription = if (open) "Expanded" else "Collapsed"
-                    }
-                    .heightIn(min = 56.dp).padding(vertical = Space.s),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Space.s),
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                    if (summary != null) {
-                        Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+        Row(
+            Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
+                .clickable(onClickLabel = if (open) "Collapse" else "Expand") { chosen = !open }
+                .semantics(mergeDescendants = true) {
+                    heading()
+                    stateDescription = if (open) "Expanded" else "Collapsed"
                 }
-                Icon(painterResource(R.drawable.ic_expand), null, Modifier.rotate(turn))
+                .heightIn(min = 56.dp).padding(vertical = Space.s),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space.s),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                if (summary != null) {
+                    Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
+            // A button keeps its own target and is not part of the heading.
             action()
+            Icon(painterResource(R.drawable.ic_expand), null, Modifier.rotate(turn))
         }
         AnimatedVisibility(open, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             Column(Modifier.padding(bottom = Space.s), verticalArrangement = Arrangement.spacedBy(Space.s), content = content)

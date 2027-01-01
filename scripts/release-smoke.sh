@@ -161,7 +161,8 @@ ui tap 'SMOKETEXT'
 ui tap 'Add reminder'
 ui tap 'OK'
 ui tap 'OK'
-ui wait '.* none · scheduled'
+# The reminder can be below the fold, and only a tap scrolls to it; tapping the line does nothing.
+ui tap '.* none · scheduled'
 say "reminder confirmed"
 
 open_app
