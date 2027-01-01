@@ -35,6 +35,9 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.lazy.rememberLazyListState
 
 private val typeFilters = listOf("Notes" to "type:note", "Tasks" to "type:task", "Links" to "type:url", "Images" to "type:image", "PDFs" to "type:pdf", "Files" to "type:file")
 
@@ -56,14 +59,26 @@ fun LibraryScreen(viewModel: MainViewModel) {
     BackHandler(enabled = selection.isNotEmpty()) { selection = emptyList() }
     if (selection.isEmpty()) {
         TopBar("Library") {
+            SearchAction(viewModel)
             ActionIcon(R.drawable.ic_delete, "Trash") { viewModel.open(Route.TRASH) }
             SettingsAction(viewModel)
         }
     } else {
         SelectionBar(viewModel, selection, state.items) { selection = emptyList() }
     }
-    Page {
+    val focusSearch by viewModel.focusSearch.collectAsStateWithLifecycle()
+    val field = remember { FocusRequester() }
+    val scroll = rememberLazyListState()
+    LaunchedEffect(focusSearch) { if (focusSearch) scroll.scrollToItem(0) }
+    Page(state = scroll) {
         item(key = "search") {
+            // Inside the item, so the field exists by the time it is asked to take focus.
+            LaunchedEffect(focusSearch) {
+                if (focusSearch) {
+                    field.requestFocus()
+                    viewModel.focusSearch.value = false
+                }
+            }
             OutlinedTextField(
                 query,
                 viewModel::search,
@@ -71,7 +86,7 @@ fun LibraryScreen(viewModel: MainViewModel) {
                 leadingIcon = { Icon(painterResource(R.drawable.ic_search), null) },
                 supportingText = { Text(state.filters.ifEmpty { "Try: type:url amount<1000 tag:home" }) },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().focusRequester(field),
             )
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                 AssistChip(onClick = { filtering = true }, label = { Text("Filter and sort") })

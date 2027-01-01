@@ -63,6 +63,7 @@ import java.time.LocalDate
 @RunWith(AndroidJUnit4::class)
 class ScreenshotTest {
     @get:Rule val compose = createEmptyComposeRule()
+    @get:Rule val welcomed = Welcomed()
 
     private val directory = File(InstrumentationRegistry.getArguments().getString("additionalTestOutputDir")!!).apply {
         // Android 9 does not let a test create the app's external directory until the app has asked for it.

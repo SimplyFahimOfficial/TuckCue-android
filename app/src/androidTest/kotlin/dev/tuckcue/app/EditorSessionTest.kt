@@ -31,7 +31,8 @@ import androidx.compose.ui.test.performClick
 /** Draft writes and editor loads in chosen orders, plus the editor screen itself. */
 @RunWith(AndroidJUnit4::class)
 class EditorSessionTest {
-    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 0) val welcomed = Welcomed()
+    @get:Rule(order = 1) val compose = createAndroidComposeRule<MainActivity>()
 
     private val run = UUID.randomUUID().toString().take(8)
     private val job = Job()

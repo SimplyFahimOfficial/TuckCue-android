@@ -44,7 +44,10 @@ fun PlanScreen(viewModel: MainViewModel) {
     var deletingPlan by rememberSaveable { mutableStateOf<String?>(null) }
     val all = rows.orEmpty()
 
-    TopBar("Plan")
+    TopBar("Plan") {
+        SearchAction(viewModel)
+        SettingsAction(viewModel)
+    }
     Page {
         item(key = "actions") {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {

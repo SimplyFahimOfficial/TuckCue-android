@@ -114,6 +114,8 @@ allow_alerts
 adb logcat -c
 
 open_app
+# The first-launch screen of a fresh install.
+ui tap 'Skip'
 adb shell am start -W -a android.intent.action.SEND -t text/plain -n "$APP/.capture.ShareActivity" \
     --es android.intent.extra.TEXT "SMOKETEXT" >/dev/null
 ui wait 'Done' 90
@@ -179,6 +181,7 @@ say "backup saved as $(basename "$new")"
 adb shell pm clear "$APP" >/dev/null
 allow_alerts
 open_app
+ui tap 'Skip'
 ui wait 'Nothing saved yet\.'
 ui tap 'Settings'
 ui tap 'Restore backup'

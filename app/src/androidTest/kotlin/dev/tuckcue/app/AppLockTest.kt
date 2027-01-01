@@ -16,7 +16,8 @@ import org.junit.runner.RunWith
 /** The gate itself. Real biometric and credential prompts need a phone. */
 @RunWith(AndroidJUnit4::class)
 class AppLockTest {
-    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 0) val welcomed = Welcomed()
+    @get:Rule(order = 1) val compose = createAndroidComposeRule<MainActivity>()
 
     @After
     fun unlock() {

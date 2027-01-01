@@ -150,6 +150,7 @@ private const val DRAFT_TEXT = "draftText"
 private const val DRAFT_REVISION = "draftRevision"
 private const val STACK = "stack"
 private const val LAST_BACKUP = "lastBackup"
+private const val WELCOMED = "welcomed"
 /** The quick-capture box's draft, apart from editor drafts, which use item ids. */
 private const val COMPOSER = -1L
 
@@ -418,6 +419,36 @@ class MainViewModel @JvmOverloads constructor(
 
     val tasksTab = MutableStateFlow(TasksTab.LIST)
 
+    /** Set by a Search button until the Library's search field has taken the keyboard. */
+    val focusSearch = MutableStateFlow(false)
+
+    fun openSearch() {
+        focusSearch.value = true
+        tab(Route.LIBRARY)
+    }
+
+    /** Saves a link typed or pasted into the create menu. */
+    fun saveLink(text: String) = run {
+        val url = SharedText.urls(text).firstOrNull()
+        if (url == null) {
+            message.value = "That is not a web link. It has to start with http:// or https://."
+        } else {
+            app.importer.saveText(url, kind = Kind.URL)
+            message.value = "Saved."
+        }
+    }
+
+    /** A reminder with nothing behind it yet: a task is made to hold it. */
+    fun remindNew(text: String, at: LocalDateTime) = run {
+        if (at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() <= System.currentTimeMillis()) {
+            message.value = "That time has passed. Pick a later one."
+            return@run
+        }
+        val task = app.importer.saveText(text, kind = Kind.TASK).item
+        app.repository.modify(task.id) { it.copy(dueDay = at.toLocalDate().toEpochDay()) }
+        schedule(task.id, task.title, at, Recurrence.NONE, 1)
+    }
+
     /** Set by the New task shortcut until the task field has taken the keyboard. */
     val focusNewTask = MutableStateFlow(false)
 
@@ -606,6 +637,17 @@ class MainViewModel @JvmOverloads constructor(
     val restored = MutableStateFlow<RestoreResult?>(null)
 
     private val prefs = application.getSharedPreferences("app", Context.MODE_PRIVATE)
+
+    /** Only on a fresh install: an update means the owner has been here before. */
+    val welcome = MutableStateFlow(
+        !prefs.getBoolean(WELCOMED, false) &&
+            application.packageManager.getPackageInfo(application.packageName, 0).let { it.firstInstallTime == it.lastUpdateTime },
+    )
+
+    fun welcomed() {
+        welcome.value = false
+        prefs.edit().putBoolean(WELCOMED, true).apply()
+    }
     val lastBackup = MutableStateFlow(prefs.getLong(LAST_BACKUP, 0))
 
     /** An unencrypted copy, offered only after the warning in Settings. */

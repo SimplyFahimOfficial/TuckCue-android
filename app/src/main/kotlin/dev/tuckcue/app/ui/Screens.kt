@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -160,7 +159,14 @@ fun TuckCueScreen(viewModel: MainViewModel) {
         if (lock.locked) {
             LockScreen(lock, activity)
         } else {
-            screens.SaveableStateProvider("screens") { Shell(viewModel, online, pickers, activity) }
+            // Never over a screen a notification or shortcut asked for; the share sheet is a separate activity.
+            val welcome by viewModel.welcome.collectAsStateWithLifecycle()
+            val stack by viewModel.stack.collectAsStateWithLifecycle()
+            if (welcome && stack == listOf(Route.HOME)) {
+                WelcomeScreen(viewModel, pickers)
+            } else {
+                screens.SaveableStateProvider("screens") { Shell(viewModel, online, pickers, activity) }
+            }
             if (exporting) {
                 PassphraseDialog(exporting = true, onDismiss = { exporting = false }) { passphrase ->
                     exporting = false
@@ -262,11 +268,7 @@ private fun Shell(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pi
                     }
                 },
                 floatingActionButton = {
-                    if (route == Route.HOME || route == Route.LIBRARY) {
-                        FloatingActionButton(onClick = { viewModel.open(Route.edit(0)) }) {
-                            Icon(painterResource(R.drawable.ic_add), "New note")
-                        }
-                    }
+                    if (route == Route.HOME || route == Route.LIBRARY) CreateMenu(viewModel, pickers)
                 },
             ) { padding ->
                 val modifier = Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding()
@@ -327,7 +329,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.Destination(
         Route.PLAN -> PlanScreen(viewModel)
         Route.STUDY -> StudyScreen(viewModel)
         Route.ASSISTANT -> AssistantScreen(viewModel)
-        else -> HomeScreen(viewModel, pickers)
+        else -> HomeScreen(viewModel)
     }
 }
 
@@ -340,6 +342,10 @@ fun TopBar(title: String, onBack: (() -> Unit)? = null, actions: @Composable () 
         actions = { actions() },
     )
 }
+
+@Composable
+fun SearchAction(viewModel: MainViewModel) =
+    ActionIcon(R.drawable.ic_search, "Search") { viewModel.openSearch() }
 
 @Composable
 fun SettingsAction(viewModel: MainViewModel) =

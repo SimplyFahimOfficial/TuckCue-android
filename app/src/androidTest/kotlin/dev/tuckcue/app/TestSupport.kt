@@ -63,3 +63,10 @@ fun shell(command: String): String {
     val descriptor = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
     return android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).bufferedReader().use { it.readText() }
 }
+
+/** Marks the first-launch screen as seen before a test's activity starts, so it opens on Home. */
+class Welcomed : org.junit.rules.ExternalResource() {
+    override fun before() {
+        targetContext.getSharedPreferences("app", Context.MODE_PRIVATE).edit().putBoolean("welcomed", true).commit()
+    }
+}
