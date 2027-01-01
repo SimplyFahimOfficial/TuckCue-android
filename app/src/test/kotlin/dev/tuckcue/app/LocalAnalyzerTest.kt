@@ -1,5 +1,9 @@
 package dev.tuckcue.app
 
+import dev.tuckcue.app.storage.Kind
+import dev.tuckcue.app.storage.Item
+import dev.tuckcue.app.storage.FactType
+import dev.tuckcue.app.extract.LocalFacts
 import dev.tuckcue.app.extract.LocalAnalyzer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -64,7 +68,7 @@ class LocalAnalyzerTest {
         assertEquals(tuesday, hindi.actions.single().due?.date)
         val bengali = LocalAnalyzer.analyze("আগামীকাল ৫০০ টাকা জমা দিন।", tuesday)
         assertEquals(tuesday.plusDays(1), bengali.dates.single().date)
-        assertEquals(50_000L to "BDT", bengali.amounts.single().let { it.minor to it.currency })
+        assertEquals(50_000L to "INR", bengali.amounts.single().let { it.minor to it.currency })
         // "कल" is both yesterday and tomorrow.
         assertNull(LocalAnalyzer.analyze("कल फीस जमा करें", tuesday).actions.single().due!!.date)
     }
@@ -114,5 +118,40 @@ class LocalAnalyzerTest {
     fun normalizationMakesVariantsComparable() {
         assertEquals("2500 1500 100000", LocalAnalyzer.normalize("२,५०० ১৫০০ 1,00,000"))
         assertEquals("क्ष", LocalAnalyzer.normalize("क्\u200Dष"))
+    }
+
+    private fun stored(text: String) = LocalFacts.of(Item(kind = Kind.NOTE, title = "", body = text, createdAt = 0))
+        .filter { it.type == FactType.AMOUNT }.map { it.value to it.low }
+
+    @Test
+    fun aBankCreditSuffixIsNotCrore() {
+        assertEquals(listOf(500_000L to "INR"), amounts("INR 5,000.00 Cr credited to your account"))
+        assertEquals(listOf(500_000L to true), stored("INR 5,000.00 Cr credited"))
+        assertEquals(listOf(2_500_000_000L to false), stored("Budget Rs 2.5 Cr"))
+        assertEquals(listOf(1_000_000_000_000L to "INR"), amounts("Rs 1000 crore"))
+    }
+
+    @Test
+    fun takaWrittenInBengaliIsReadAsRupees() {
+        assertEquals(listOf(50_000L to "INR"), amounts("৫০০ টাকা"))
+        assertEquals(listOf(50_000L to "BDT"), amounts("৳500"))
+        assertEquals(listOf(50_000L to "BDT"), amounts("BDT 500"))
+    }
+
+    @Test
+    fun twoDigitYearsAreThisCentury() {
+        assertEquals(listOf("2025-01-05"), dates("Debited on 05-Jan-25"))
+        assertEquals(listOf("2025-01-05"), dates("Party on 5 Jan '25"))
+        assertEquals(listOf("2027-01-05"), dates("Meet 5 Jan 10 am"))
+        assertEquals(listOf("2027-01-05"), dates("Sale Jan 5-10"))
+    }
+
+    @Test
+    fun theVerbMayIsNotTheMonth() {
+        assertEquals(emptyList<String>(), dates("Only 5 may attend"))
+        assertEquals(emptyList<String>(), dates("You may 2 times retry"))
+        assertEquals(listOf("2027-05-05"), dates("Due 5 May"))
+        assertEquals(listOf("2027-05-05"), dates("due 5 may 2027"))
+        assertEquals(listOf("2027-05-05"), dates("May 5"))
     }
 }

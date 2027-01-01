@@ -58,7 +58,7 @@ object LocalFacts {
         return analysis.dates.mapNotNull { hit ->
             hit.date?.let { fact(FactType.DATE, it.toEpochDay(), hit.dateText, hit.quote.ifEmpty { hit.dateText }, hit.note != null) }
         } + analysis.amounts.map {
-            fact(FactType.AMOUNT, it.minor, it.text, it.quote, false, currency = it.currency)
+            fact(FactType.AMOUNT, it.minor, it.text, it.quote, it.unsure, currency = it.currency)
         } + analysis.times.map {
             fact(FactType.TIME, (it.time.hour * 60 + it.time.minute).toLong(), it.text, it.quote, false)
         } + analysis.contacts.map {
