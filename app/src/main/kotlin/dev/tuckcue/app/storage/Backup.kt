@@ -9,6 +9,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import dev.tuckcue.app.extract.MediaTemp
+import dev.tuckcue.app.tasks.Dependencies
 import dev.tuckcue.app.tasks.Schedule
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
@@ -40,7 +41,22 @@ private data class LibraryRecord(
     val collections: List<ItemCollection>,
     /** Item uuid to collection uuid. */
     val memberships: List<Pair<String, String>>,
+    /** Item uuid, collection uuid and the owner's place in it, for those arranged by hand. */
+    val positions: List<Triple<String, String, Int>> = emptyList(),
 )
+
+/**
+ * Whether a private folder or collection in the backup held the item. The phone's own folder of the same
+ * identity is kept as it is, so that protection has to move onto a restored item itself.
+ */
+internal fun privateInBackup(
+    folders: List<Folder>, collections: List<ItemCollection>, memberships: List<Pair<String, String>>, uuid: String, folderId: Long?,
+): Boolean {
+    val mine = memberships.filter { it.first == uuid }.mapTo(HashSet()) { it.second }
+    if (collections.any { it.isPrivate && it.uuid in mine }) return true
+    val byId = folders.associateBy { it.id }
+    return generateSequence(byId[folderId]) { byId[it.parentId] }.take(folders.size).any { it.isPrivate }
+}
 
 /** One row of what the owner built on top of items. Exactly one field is set. */
 @Serializable
@@ -61,8 +77,8 @@ data class ExportReport(val unreadableFiles: Int, val addedSinceStart: Int, val 
 
 /**
  * Portable archive: header, then a Tink streaming-AEAD ciphertext of a ZIP holding the version, one
- * entry per item followed by its file, retrieved pages, AI results, what the owner built on top
- * (details, links, saved searches, cards, plans, transcripts and assistant history) and the reminders.
+ * entry per item followed by its file and cover, retrieved pages, AI results, what the owner built on top
+ * (details, links and blockers, saved searches, cards, plans, transcripts and assistant history) and the reminders.
  * Items are streamed one at a time, so the archive size is not bounded by memory. Provider keys, queued
  * requests, imports and preview pictures are never included. The key comes from the passphrase (PBKDF2-HMAC-SHA256),
  * never from the phone's Keystore. The header is authenticated.
@@ -99,7 +115,18 @@ class Backup(
             DataInputStream(spoolAead.newDecryptingStream(spool.inputStream(), MAGIC)).use { records ->
                 ZipOutputStream(aead.newEncryptingStream(output, header)).use { zip ->
                     zip.entry(MANIFEST, Json.encodeToString(Int.serializer(), VERSION), "")
-                    zip.entry(LIBRARY, records.record(), "There are too many folders and collections to back up.")
+                    val library = Json.decodeFromString(LibraryRecord.serializer(), records.record())
+                    val collections = library.collections.map { collection ->
+                        if (collection.cover == null || readable(collection.cover)) return@map collection
+                        if (repository.library.collection(collection.id)?.cover != null) unreadable++
+                        collection.copy(cover = null)
+                    }
+                    zip.entry(
+                        LIBRARY,
+                        Json.encodeToString(LibraryRecord.serializer(), library.copy(collections = collections)),
+                        "There are too many folders and collections to back up.",
+                    )
+                    collections.forEach { collection -> collection.cover?.let { zip.file("$COLLECTION_COVER${collection.id}", it) } }
                     repeat(count) {
                         var item = Json.decodeFromString(Item.serializer(), records.record())
                         val added = Json.decodeFromString(ListSerializer(Attachment.serializer()), records.record())
@@ -114,16 +141,17 @@ class Backup(
                                 analysisNote = "The file could not be read when this backup was made.",
                             )
                         }
+                        if (item.cover != null && !readable(item.cover!!)) {
+                            if (repository.items.get(item.id)?.cover != null) unreadable++
+                            item = item.copy(cover = null)
+                        }
                         zip.entry(
                             "$ITEM${item.id}",
                             Json.encodeToString(Item.serializer(), item),
                             "“${item.title.take(60)}” has too much text to back up. Shorten it, then export again.",
                         )
-                        item.attachment?.let { name ->
-                            zip.putNextEntry(ZipEntry(FILES + name))
-                            repository.attachments.read(name).use { it.copyTo(zip) }
-                            zip.closeEntry()
-                        }
+                        item.attachment?.let { zip.file(FILES + it, it) }
+                        item.cover?.let { zip.file("$COVER${item.id}", it) }
                         for (file in added) {
                             if (!readable(file.file)) {
                                 // Removed since the snapshot is not a loss; anything else is.
@@ -131,9 +159,7 @@ class Backup(
                                 continue
                             }
                             zip.entry("$ADDED${file.id}", Json.encodeToString(Attachment.serializer(), file), "An added file has too much text to back up.")
-                            zip.putNextEntry(ZipEntry(FILES + file.file))
-                            repository.attachments.read(file.file).use { it.copyTo(zip) }
-                            zip.closeEntry()
+                            zip.file(FILES + file.file, file.file)
                         }
                     }
                     zip.entry(FACTS, records.record(), "There are too many corrected details to back up.")
@@ -179,7 +205,16 @@ class Backup(
             val uuid = repository.items.get(id)?.uuid ?: continue
             repository.library.collectionsOf(id).forEach { memberships += uuid to it.uuid }
         }
-        out.record(Json.encodeToString(LibraryRecord.serializer(), LibraryRecord(repository.library.folders(), collections, memberships)))
+        val uuids = collections.associate { it.id to it.uuid }
+        val positions = repository.library.memberships().filter { it.position > 0 && it.itemId in included }.mapNotNull {
+            val item = repository.items.get(it.itemId)?.uuid ?: return@mapNotNull null
+            uuids[it.collectionId]?.let { collection -> Triple(item, collection, it.position) }
+        }
+        out.record(
+            Json.encodeToString(
+                LibraryRecord.serializer(), LibraryRecord(repository.library.folders(), collections, memberships, positions),
+            ),
+        )
         var count = 0
         for (id in ids) {
             val item = repository.items.get(id) ?: continue
@@ -261,7 +296,13 @@ class Backup(
             record.relation?.let { relation ->
                 val from = all[relation.fromId]
                 val to = all[relation.toId]
-                if (from != null && to != null) knowledge.insert(relation.copy(id = 0, fromId = from, toId = to))
+                if (from == null || to == null) return@let
+                // A task already here keeps its own blockers, and nothing may end up waiting on itself.
+                if (relation.kind == RelationKind.BLOCKED_BY) {
+                    val waiting = knowledge.dependencies().map { it.fromId to it.toId }
+                    if (relation.fromId !in added || from == to || Dependencies.waitsFor(waiting, to, from)) return@let
+                }
+                knowledge.insert(relation.copy(id = 0, fromId = from, toId = to))
             }
             record.search?.let { if (searches.add(it.uuid)) knowledge.insert(it.copy(id = 0)) }
             record.plan?.let { plan ->
@@ -349,13 +390,20 @@ class Backup(
         if (version !in 1..VERSION) throw BackupException("Backup version $version is not supported.")
 
         var library = LibraryRecord(emptyList(), emptyList(), emptyList())
+        val covers = mutableMapOf<String, String>()
         var entry = zip.nextEntry
         if (entry?.name == LIBRARY) {
             library = zip.decode(LibraryRecord.serializer())
+            val here = repository.library.collections().mapTo(HashSet()) { it.uuid }
+            for (collection in library.collections.filter { it.cover != null }) {
+                if (zip.nextEntry?.name != "$COLLECTION_COVER${collection.id}") throw BackupException("Backup is missing files.")
+                // A collection already here keeps its own cover.
+                if (collection.uuid !in here) covers[collection.uuid] = stageCover(zip, staged)
+            }
             entry = zip.nextEntry
         }
         val folderIds = restoreFolders(library.folders)
-        val collectionIds = restoreCollections(library.collections)
+        val collectionIds = restoreCollections(library.collections, covers)
 
         var added = 0
         var present = 0
@@ -392,11 +440,19 @@ class Backup(
                 if (zip.nextEntry?.name != FILES + name) throw BackupException("Backup is missing files.")
                 if (existing == null) item = item.copy(attachment = stage(zip, item.sha256, staged).name)
             }
+            if (item.cover != null) {
+                if (zip.nextEntry?.name != "$COVER${item.id}") throw BackupException("Backup is missing files.")
+                if (existing == null) item = item.copy(cover = stageCover(zip, staged))
+            }
             kept = existing?.let { found -> found.title to repository.library.attachments(found.id).map { it.sha256 }.toSet() }
             if (existing != null) {
                 owner = null
                 all[item.id] = existing.id
-                if (existing.title != item.title || existing.body != item.body) conflicts += existing.title
+                if (existing.title != item.title || existing.body != item.body ||
+                    existing.custom != item.custom || existing.startDay != item.startDay
+                ) {
+                    conflicts += existing.title
+                }
                 if (existing.deletedAt != null && item.deletedAt == null) {
                     // Restoring is how the owner gets a deleted item back.
                     repository.restoreFromTrash(existing.id)
@@ -424,6 +480,15 @@ class Backup(
                 all[item.id] = owner
                 library.memberships.filter { it.first == item.uuid }.forEach { (_, uuid) ->
                     collectionIds[uuid]?.let { repository.library.join(it, ids.getValue(item.id)) }
+                }
+                library.positions.filter { it.first == item.uuid }.forEach { (_, uuid, position) ->
+                    collectionIds[uuid]?.let { repository.library.setPosition(it, ids.getValue(item.id), position) }
+                }
+                val inserted = repository.items.get(ids.getValue(item.id))!!
+                if (privateInBackup(library.folders, library.collections, library.memberships, item.uuid, item.folderId) &&
+                    repository.effectivePrivacy(inserted) != Privacy.PRIVATE
+                ) {
+                    repository.items.update(inserted.copy(privacy = Privacy.PRIVATE))
                 }
                 added++
             }
@@ -475,6 +540,9 @@ class Backup(
         return stored
     }
 
+    private fun stageCover(zip: InputStream, staged: MutableList<String>): String =
+        repository.attachments.write(zip).name.also { staged += it }
+
     /** Folders already here are kept as they are. Returns backup ids mapped to ids on this phone. */
     private suspend fun restoreFolders(folders: List<Folder>): Map<Long, Long> {
         val byUuid = repository.library.folders().associateBy { it.uuid }
@@ -488,9 +556,17 @@ class Backup(
         return ids
     }
 
-    private suspend fun restoreCollections(collections: List<ItemCollection>): Map<String, Long> {
+    private suspend fun restoreCollections(collections: List<ItemCollection>, covers: Map<String, String>): Map<String, Long> {
         val byUuid = repository.library.collections().associateBy { it.uuid }
-        return collections.associate { it.uuid to (byUuid[it.uuid]?.id ?: repository.library.insert(it.copy(id = 0))) }
+        return collections.associate {
+            it.uuid to (byUuid[it.uuid]?.id ?: repository.library.insert(it.copy(id = 0, cover = covers[it.uuid])))
+        }
+    }
+
+    private fun ZipOutputStream.file(entry: String, stored: String) {
+        putNextEntry(ZipEntry(entry))
+        repository.attachments.read(stored).use { it.copyTo(this) }
+        closeEntry()
     }
 
     /** Restore reads each record whole and refuses larger ones, so export must not write them. */
@@ -540,8 +616,11 @@ class Backup(
         const val MIN_PASSPHRASE = 10
         // 3 added the owner's corrections, and tags, favourites and repeating tasks on items. 4 added
         // retrieved pages and AI results. 5 added structured details, links, saved searches, study
-        // cards, plans, transcripts and assistant history.
-        private const val VERSION = 5
+        // cards, plans, transcripts and assistant history. 6 added start days, custom fields, covers,
+        // blockers and the order within collections.
+        private const val VERSION = 6
+        private const val COVER = "cover/item/"
+        private const val COLLECTION_COVER = "cover/collection/"
         private const val KNOWLEDGE = "knowledge/"
         private const val SOURCE = "source/"
         private const val RESULT = "ai/"

@@ -8,8 +8,12 @@ object TaskGroups {
         OVERDUE("Overdue"), TODAY("Today"), UPCOMING("Upcoming"), UNDATED("No date"), DONE("Completed")
     }
 
+    /** Not started yet. A start day is never after the due day, so such a task is not due or overdue either. */
+    fun waiting(task: Listed, today: Long) = task.startDay.let { it != null && it > today }
+
     fun of(task: Listed, today: Long): Group = when {
         task.completedAt != null -> Group.DONE
+        waiting(task, today) -> Group.UPCOMING
         task.dueDay == null -> Group.UNDATED
         task.dueDay!! < today -> Group.OVERDUE
         task.dueDay == today -> Group.TODAY

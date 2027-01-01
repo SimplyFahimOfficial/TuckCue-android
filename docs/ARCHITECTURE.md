@@ -99,6 +99,10 @@ Example of a candidate before user confirmation
 - One daily usage meter covers text, media and assistant requests, rechecked inside the write that reserves it.
 - A recording is written as `*.part` in `noBackupFilesDir/pending`, renamed when finished, and deleted only once an item holds it.
 - Backup format 5 adds the schema 7 tables and reads formats 1 to 4.
+- Schema 8, auto-migrated from 7: `items.startDay`, `items.custom` (JSON name and value pairs, indexed for search, never sent to a provider), `items.cover`, `collections.cover` and `memberships.position`. A blocker is a `relations` row of kind `BLOCKED_BY`; cycles are refused when adding, merging and restoring. A start day is never after the due day.
+- A cover is a downscaled JPEG without the original's metadata, encrypted in the attachment store and counted by `attachmentUses`.
+- A manual merge cannot be undone. Before it, the app runs the merge in a transaction it rolls back and lists what is combined and what is lost.
+- Backup format 6 adds the schema 8 data and reads formats 1 to 5. A restored item that a private folder or collection covered in the backup becomes private itself if the phone's copy of that folder or collection no longer is. A task already on the phone keeps its own blockers.
 
 ## Failure cases to preserve
 

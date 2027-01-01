@@ -8,16 +8,22 @@ import dev.tuckcue.app.search.Multilingual
 import dev.tuckcue.app.search.SearchQuery
 import dev.tuckcue.app.search.Search
 import dev.tuckcue.app.search.Snippet
+import dev.tuckcue.app.tasks.Dependencies
 import dev.tuckcue.app.tasks.Schedule
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 /** How a finished file copy was recorded: as the item itself, or folded into an identical one. */
 data class Completed(val item: Item, val duplicate: Boolean)
+
+/** What merging would bring together and what it would drop, or why it cannot be done. */
+data class MergePreview(val combined: List<String> = emptyList(), val lost: List<String> = emptyList(), val refusal: String? = null)
 
 /** Every write keeps the item row, its facts and its search entry in one transaction. */
 class Repository(
@@ -144,6 +150,10 @@ class Repository(
             userTags = Tags.store(Tags.list(twin.userTags) + Tags.list(row.userTags)),
             archivedAt = twin.archivedAt.takeIf { row.archivedAt != null },
             dueDay = twin.dueDay ?: row.dueDay,
+            startDay = twin.startDay ?: row.startDay,
+            custom = (EntryFields.read(row.custom) + EntryFields.read(twin.custom))
+                .let { if (it.isEmpty()) "" else EntryFields.write(it) },
+            cover = twin.cover ?: row.cover,
             priority = maxOf(twin.priority, row.priority),
             recurrence = if (twin.recurrence == Recurrence.NONE) row.recurrence else twin.recurrence,
             repeatFrom = twin.repeatFrom ?: row.repeatFrom,
@@ -172,7 +182,7 @@ class Repository(
             // Search finds AI results through these columns, so they move with the result.
             kept = kept.copy(summary = row.summary, tags = row.tags, aiRevision = kept.revision)
         }
-        library.collectionsOf(row.id).forEach { library.join(it.id, twin.id) }
+        library.moveMemberships(row.id, twin.id)
         if (kept.folderId == null) kept = kept.copy(folderId = row.folderId)
         val decided = items.decisions(row.id)
         items.repointSource(row.uuid, twin.uuid)
@@ -235,6 +245,9 @@ class Repository(
 
     private class MergeRefused(reason: String) : Exception(reason)
 
+    /** Thrown to roll a trial merge back, carrying what it showed. */
+    private class Previewed(val preview: MergePreview) : Exception()
+
     suspend fun merge(keepId: Long, otherId: Long, now: Long): Boolean = merge(listOf(keepId, otherId), now) == null
 
     /**
@@ -243,50 +256,133 @@ class Repository(
      * All of them merge or none does. Returns why not, or null when merged.
      */
     suspend fun merge(ids: List<Long>, now: Long): String? {
-        fun refuse(reason: String): Nothing = throw MergeRefused(reason)
-        val dropped: List<String> = try {
-            db.withWriteTransaction {
-                val rows = ids.distinct().mapNotNull { items.get(it) }
-                    .filter { it.captureStatus == CaptureStatus.SAVED && it.deletedAt == null }
-                if (rows.size < 2 || rows.size != ids.size) refuse("One of them is gone, in the trash or not fully saved.")
-                // Typing on either side would be lost, or land on text it did not start from.
-                if (rows.any { library.draft(it.id) != null }) refuse("One of them has unsaved edits. Finish or discard them first.")
-                val keep = rows.first()
-                val others = rows.drop(1)
-                others.forEach { other -> mismatch(keep, other)?.let(::refuse) }
-                if (rows.mapNotNull { it.folderId }.distinct().size > 1) {
-                    refuse("They are in different folders. Move them into one folder first.")
-                }
-                val details = rows.mapNotNull { knowledge.entry(it.id) }
-                if (details.distinctBy { Triple(it.type, it.status, EntryFields.read(it.fields)) }.size > 1) {
-                    refuse("They have different details, such as type or status. Make the details match first.")
-                }
-                val decisions = rows.flatMap { items.decisions(it.id) }
-                val conflicting = decisions.filter { it.type != FactType.ACTION }.groupBy { it.key }.values.any { same ->
-                    same.distinctBy { listOf(it.state, it.value, it.minutes, it.currency, it.text) }.size > 1
-                }
-                if (conflicting) refuse("They correct the same detail differently. Make the corrections match first.")
-
-                var kept = keep.copy(
-                    privacy = minOf(
-                        minOf(keep.privacy, wantedPrivacy[keep.id] ?: keep.privacy),
-                        others.minOf { minOf(effectivePrivacy(it), wantedPrivacy[it.id] ?: Privacy.PUBLIC) },
-                    ),
-                )
-                others.forEach { kept = fold(it, kept, null, now) }
-                val survived = items.decisions(keep.id).mapTo(HashSet()) { it.key }
-                // Thrown inside the transaction, so everything above is undone.
-                if (!survived.containsAll(decisions.map { it.key })) {
-                    refuse("A correction or ignored suggestion would be lost, because the words it came from would not be kept.")
-                }
-                others.mapNotNull { it.attachment }
-            }
+        val dropped = try {
+            mergeRows(ids, now, preview = false)
         } catch (e: MergeRefused) {
             return e.message
         }
         dropped.forEach { discardIfUnused(it) }
         return null
     }
+
+    /** Runs [merge] and rolls it back, so what the owner is told is what would happen. */
+    suspend fun previewMerge(ids: List<Long>, now: Long): MergePreview = try {
+        mergeRows(ids, now, preview = true)
+        error("A trial merge was not rolled back")
+    } catch (e: Previewed) {
+        e.preview
+    } catch (e: MergeRefused) {
+        MergePreview(refusal = e.message)
+    }
+
+    /** Returns the files the dropped rows held. */
+    private suspend fun mergeRows(ids: List<Long>, now: Long, preview: Boolean): List<String> {
+        fun refuse(reason: String): Nothing = throw MergeRefused(reason)
+        return db.withWriteTransaction {
+            val rows = ids.distinct().mapNotNull { items.get(it) }
+                .filter { it.captureStatus == CaptureStatus.SAVED && it.deletedAt == null }
+            if (rows.size < 2 || rows.size != ids.size) refuse("One of them is gone, in the trash or not fully saved.")
+            // Typing on either side would be lost, or land on text it did not start from.
+            if (rows.any { library.draft(it.id) != null }) refuse("One of them has unsaved edits. Finish or discard them first.")
+            val keep = rows.first()
+            val others = rows.drop(1)
+            others.forEach { other -> mismatch(keep, other)?.let(::refuse) }
+            if (rows.mapNotNull { it.folderId }.distinct().size > 1) {
+                refuse("They are in different folders. Move them into one folder first.")
+            }
+            val details = rows.mapNotNull { knowledge.entry(it.id) }
+            if (details.distinctBy { Triple(it.type, it.status, EntryFields.read(it.fields)) }.size > 1) {
+                refuse("They have different details, such as type or status. Make the details match first.")
+            }
+            val decisions = rows.flatMap { items.decisions(it.id) }
+            val conflicting = decisions.filter { it.type != FactType.ACTION }.groupBy { it.key }.values.any { same ->
+                same.distinctBy { listOf(it.state, it.value, it.minutes, it.currency, it.text) }.size > 1
+            }
+            if (conflicting) refuse("They correct the same detail differently. Make the corrections match first.")
+            val custom = rows.flatMap { EntryFields.read(it.custom).entries }.groupBy { it.key }
+            if (custom.values.any { same -> same.distinctBy { it.value }.size > 1 }) {
+                refuse("They have different values for a custom field. Make the values match first.")
+            }
+            val before = if (preview) holdings(rows) else emptyMap()
+            val own = if (preview) holdings(listOf(keep)) else emptyMap()
+
+            var kept = keep.copy(
+                privacy = minOf(
+                    minOf(keep.privacy, wantedPrivacy[keep.id] ?: keep.privacy),
+                    others.minOf { minOf(effectivePrivacy(it), wantedPrivacy[it.id] ?: Privacy.PUBLIC) },
+                ),
+            )
+            others.forEach { kept = fold(it, kept, null, now) }
+            val survived = items.decisions(keep.id).mapTo(HashSet()) { it.key }
+            // Thrown inside the transaction, so everything above is undone.
+            if (!survived.containsAll(decisions.map { it.key })) {
+                refuse("A correction or ignored suggestion would be lost, because the words it came from would not be kept.")
+            }
+            val waiting = knowledge.dependencies().map { it.fromId to it.toId }
+            if (Dependencies.waitsFor(waiting, keep.id, keep.id)) {
+                refuse("One of them is waiting on the other through another task. Remove a blocker first.")
+            }
+            if (preview) throw Previewed(describe(keep, kept, others.size, own, before, holdings(listOf(kept))))
+            others.flatMap { listOfNotNull(it.attachment, it.cover) }
+        }
+    }
+
+    /** What [rows] hold between them, by name; shared things count once. */
+    private suspend fun holdings(rows: List<Item>): Map<String, Set<Any>> {
+        val ids = rows.mapTo(HashSet()) { it.id }
+        val held = LinkedHashMap<String, MutableSet<Any>>()
+        fun add(name: String, values: Collection<Any>) = held.getOrPut(name) { mutableSetOf() }.addAll(values)
+        for (row in rows) {
+            add("reminder", reminders.forItem(row.id).map { it.id })
+            add("added file", library.attachments(row.id).map { it.id })
+            add("collection", library.collectionsOf(row.id).map { it.id })
+            add("tag", Tags.list(row.userTags))
+            add("custom field", EntryFields.read(row.custom).keys)
+            add(
+                "link to another item",
+                knowledge.relationsOf(row.id).mapNotNull { link ->
+                    val other = if (link.fromId in ids) link.toId else link.fromId
+                    // One between the merged rows themselves has nothing left to join.
+                    Triple(link.kind, link.toId in ids, other).takeIf { link.fromId !in ids || link.toId !in ids }
+                },
+            )
+            add("study card", knowledge.cards(row.id).map { it.id })
+            add("plan line", knowledge.planEntries().filter { it.itemId == row.id }.map { it.id })
+            add("transcript or located text", knowledge.segments(row.id).map { it.id })
+            add("AI result", listOfNotNull(online.result(row.id)?.let { row.id }))
+            add("downloaded page", listOfNotNull(online.source(row.id)?.let { row.id }))
+            add("cover picture", listOfNotNull(row.cover))
+        }
+        return held
+    }
+
+    private fun describe(
+        keep: Item, kept: Item, others: Int,
+        own: Map<String, Set<Any>>, before: Map<String, Set<Any>>, after: Map<String, Set<Any>>,
+    ): MergePreview {
+        fun count(n: Int, name: String) = "$n $name" + if (n == 1) "" else "s"
+        // A result or page that moves is counted under the kept item's id, so only sizes are compared.
+        val gained = before.keys.mapNotNull { name ->
+            val more = after[name].orEmpty().size - own[name].orEmpty().size
+            if (more > 0) count(more, name) + " added to the kept item" else null
+        }
+        val combined = listOfNotNull(
+            "Their notes are added to its text".takeIf { kept.body != keep.body },
+            "Its title becomes “${kept.title}”".takeIf { kept.title != keep.title },
+            "It becomes ${kept.privacy.name.lowercase()}".takeIf { kept.privacy != keep.privacy },
+            "It becomes a favourite".takeIf { kept.favorite && !keep.favorite },
+        ) + gained
+        val dropped = before.keys.mapNotNull { name ->
+            val less = before[name].orEmpty().size - after[name].orEmpty().size
+            if (less > 0) count(less, name) else null
+        }
+        val lost = listOfNotNull(
+            (if (others == 1) "1 other copy" else "$others other copies") + ", with the date each was saved",
+            "The kept item's AI summary, because its text changes".takeIf { keep.summary.isNotEmpty() && kept.summary.isEmpty() },
+        ) + dropped
+        return MergePreview(combined, lost)
+    }
+
 
     /** Why [other] cannot be folded into [keep] as they are now, or null if it can. */
     private fun mismatch(keep: Item, other: Item): String? {
@@ -302,6 +398,7 @@ class Repository(
             !same -> "They are no longer the same; one changed after they were found."
             keep.completedAt != other.completedAt -> "One is completed and the other is not, or they were completed separately."
             keep.dueDay != other.dueDay -> "They have different due dates."
+            keep.startDay != other.startDay -> "They have different start dates."
             keep.recurrence != other.recurrence || keep.recurrence != Recurrence.NONE && anchor(keep) != anchor(other) ->
                 "They repeat differently."
             else -> null
@@ -449,7 +546,7 @@ class Repository(
         // Read inside the transaction so a file attached a moment ago is not left behind.
         val files = db.withWriteTransaction {
             val item = items.get(id)?.takeIf(eligible) ?: return@withWriteTransaction null
-            val files = listOfNotNull(item.attachment, online.source(id)?.imageFile) + library.attachments(id).map { it.file }
+            val files = listOfNotNull(item.attachment, item.cover, online.source(id)?.imageFile) + library.attachments(id).map { it.file }
             library.dropDraft(id)
             online.dropEntries(id)
             // An assistant answer may name or quote what is being deleted.
@@ -479,12 +576,14 @@ class Repository(
     suspend fun setDone(id: Long, done: Boolean, now: Long, today: LocalDate = LocalDate.now()) = db.withWriteTransaction {
         val task = items.get(id) ?: return@withWriteTransaction null
         if (done && task.recurrence != Recurrence.NONE && task.completedAt == null) {
-            insert(
+            val finished = insert(
                 task.copy(
                     id = 0, uuid = UUID.randomUUID().toString(), completedAt = now, recurrence = Recurrence.NONE, repeatFrom = null,
-                    attachment = null, sha256 = null, sizeBytes = 0, sourceUuid = task.uuid, createdAt = now, updatedAt = now,
+                    attachment = null, sha256 = null, sizeBytes = 0, cover = null, sourceUuid = task.uuid, createdAt = now, updatedAt = now,
                 ),
             )
+            // This occurrence is done, so what waited on it is free; the next one blocks nothing.
+            knowledge.moveWaiting(id, finished.id)
             val from = LocalDate.ofEpochDay(task.repeatFrom ?: task.dueDay ?: today.toEpochDay())
             // The next one after this, and not already in the past.
             val after = maxOf(task.dueDay ?: today.toEpochDay(), today.toEpochDay() - 1)
@@ -494,10 +593,92 @@ class Repository(
             while (next.toEpochDay() <= after) {
                 next = Schedule.occurrence(from.atStartOfDay(), task.recurrence, n++).toLocalDate()
             }
-            modify(id) { it.copy(dueDay = next.toEpochDay(), repeatFrom = from.toEpochDay()) }
+            // The start day keeps its distance from the due day, and never passes it.
+            val moved = next.toEpochDay() - (task.dueDay ?: from.toEpochDay())
+            modify(id) { it.copy(dueDay = next.toEpochDay(), repeatFrom = from.toEpochDay(), startDay = it.startDay?.let { s -> minOf(s + moved, next.toEpochDay()) }) }
         } else {
             modify(id) { it.copy(completedAt = now.takeIf { _ -> done }) }
         }
+    }
+
+    /** Why the due day was not changed, or null. A day chosen by hand is the new anchor of a repeating task. */
+    suspend fun setDue(id: Long, day: Long?): String? = db.withWriteTransaction {
+        val start = items.get(id)?.startDay
+        if (day != null && start != null && day < start) return@withWriteTransaction "That is before the start date. Change the start date first."
+        modify(id) { it.copy(dueDay = day, repeatFrom = null) }
+        null
+    }
+
+    /** Why the start day was not changed, or null. Due days and reminders are left as they are. */
+    suspend fun setStart(id: Long, day: Long?): String? = db.withWriteTransaction {
+        val due = items.get(id)?.dueDay
+        if (day != null && due != null && day > due) return@withWriteTransaction "That is after the due date. Change the due date first."
+        modify(id) { it.copy(startDay = day) }
+        null
+    }
+
+    /** Makes [taskId] wait for [blockerId]. Returns why not, or null when done. */
+    suspend fun block(taskId: Long, blockerId: Long, now: Long): String? = db.withWriteTransaction {
+        val tasks = listOf(taskId, blockerId).mapNotNull { items.get(it) }.filter { it.kind == Kind.TASK && it.deletedAt == null }
+        val waiting = knowledge.dependencies().map { it.fromId to it.toId }
+        when {
+            taskId == blockerId || Dependencies.waitsFor(waiting, blockerId, taskId) ->
+                "Not added: these tasks would be waiting on each other."
+            tasks.size != 2 -> "Only tasks that are not in the trash can block each other."
+            else -> {
+                knowledge.insert(Relation(fromId = taskId, toId = blockerId, kind = RelationKind.BLOCKED_BY, createdAt = now))
+                null
+            }
+        }
+    }
+
+    /** Sets one of the owner's own fields; a blank [value] removes it. Returns why not, or null. */
+    suspend fun setCustom(id: Long, name: String, value: String): String? = db.withWriteTransaction {
+        val key = name.trim().take(MAX_FIELD_NAME)
+        if (key.isEmpty()) return@withWriteTransaction "Give the field a name."
+        val fields = EntryFields.read(items.get(id)?.custom ?: return@withWriteTransaction null).toMutableMap()
+        if (key !in fields && value.isNotBlank() && fields.size >= MAX_FIELDS) {
+            return@withWriteTransaction "An item holds at most $MAX_FIELDS custom fields."
+        }
+        if (value.isBlank()) fields.remove(key) else fields[key] = value
+        modify(id) { it.copy(custom = if (fields.isEmpty()) "" else EntryFields.write(fields)) }
+        null
+    }
+
+    /** Keeps [ids], the collection's members as arranged, in that order. */
+    suspend fun reorder(collectionId: Long, ids: List<Long>) = db.withWriteTransaction {
+        ids.forEachIndexed { index, id -> library.setPosition(collectionId, id, index + 1) }
+    }
+
+    /** Replaces an item's cover with [picture], or removes it. False if the item is gone. */
+    suspend fun setCover(itemId: Long, picture: ByteArray?): Boolean = swapCover(picture) { name ->
+        val item = items.get(itemId) ?: return@swapCover null
+        items.update(item.copy(cover = name))
+        listOfNotNull(item.cover)
+    }
+
+    suspend fun setCollectionCover(collectionId: Long, picture: ByteArray?): Boolean = swapCover(picture) { name ->
+        val collection = library.collection(collectionId) ?: return@swapCover null
+        library.update(collection.copy(cover = name))
+        listOfNotNull(collection.cover)
+    }
+
+    suspend fun deleteCollection(id: Long) {
+        val cover = db.withWriteTransaction { library.collection(id)?.cover.also { library.deleteCollection(id) } }
+        cover?.let { discardIfUnused(it) }
+    }
+
+    /** Stores [picture] and has [put] record its name, returning the replaced files, or null if the row is gone. */
+    private suspend fun swapCover(picture: ByteArray?, put: suspend (String?) -> List<String>?): Boolean {
+        val name = picture?.let { withContext(Dispatchers.IO) { attachments.write(it.inputStream()).name } }
+        var replaced: List<String>? = null
+        try {
+            replaced = db.withWriteTransaction { put(name) }
+        } finally {
+            if (replaced == null) name?.let(attachments::delete)
+        }
+        replaced?.forEach { discardIfUnused(it) }
+        return replaced != null
     }
 
     /** Deletes a folder but nothing in it: items and subfolders move up one level. */
@@ -613,7 +794,8 @@ class Repository(
         if (query.matched.isEmpty()) return emptyMap()
         return results.mapNotNull { item ->
             val page = if (item.linkState == null) null else online.source(item.id)
-            val own = listOf(item.body, item.extractedText, item.sourceUrl.orEmpty(), item.summary, page?.description.orEmpty(), page?.article.orEmpty())
+            val own = listOf(item.body, item.extractedText, item.sourceUrl.orEmpty(), item.summary, page?.description.orEmpty(), page?.article.orEmpty()) +
+                EntryFields.read(item.custom).map { "${it.key}: ${it.value}" }
             val segments = knowledge.segments(item.id)
             val snippet = Snippet.of(listOf(item.body), query.matched)
                 // Before the extracted text, which repeats transcripts and pages without saying where they are.
@@ -662,9 +844,15 @@ class Repository(
         }.orEmpty()
         val read = knowledge.segments(item.id).map { it.text }
         val details = knowledge.entry(item.id)?.let { EntryFields.values(it.fields) + it.type.label }.orEmpty()
+        val custom = EntryFields.read(item.custom).flatMap { listOf(it.key, it.value) }
         val text = listOf(item.title, item.body, item.sourceUrl.orEmpty(), item.extractedText, item.summary, item.tags, item.userTags) +
-            added + page + read + details
+            added + page + read + details + custom
         val normal = LocalAnalyzer.normalize(text.joinToString("\n"))
         items.index(item.id, normal + "\n" + Multilingual.indexForms(normal))
+    }
+
+    private companion object {
+        const val MAX_FIELDS = 50
+        const val MAX_FIELD_NAME = 80
     }
 }
