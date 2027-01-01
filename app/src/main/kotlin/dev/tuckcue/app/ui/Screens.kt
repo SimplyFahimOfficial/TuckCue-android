@@ -73,6 +73,8 @@ class Pickers(
     val exportReadable: () -> Unit,
     val importFile: () -> Unit,
     val photo: () -> Unit,
+    /** An unencrypted copy of the chosen items only. */
+    val exportSelected: (List<Long>) -> Unit,
 )
 
 private data class Tab(val route: String, val label: String, val icon: Int)
@@ -101,6 +103,10 @@ fun TuckCueScreen(viewModel: MainViewModel) {
     }
     val createReadable = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {
         if (it != null) viewModel.exportReadable(it)
+    }
+    var exportIds by rememberSaveable { mutableStateOf(longArrayOf()) }
+    val createSelected = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {
+        if (it != null && exportIds.isNotEmpty()) viewModel.exportReadable(it, exportIds.toSet())
     }
     val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { restoreFrom = it }
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) {
@@ -132,6 +138,10 @@ fun TuckCueScreen(viewModel: MainViewModel) {
         exportBackup = { exporting = true },
         restoreBackup = { openBackup.launch(arrayOf("*/*")) },
         exportReadable = { createReadable.launch("tuckcue-readable-${LocalDate.now()}.zip") },
+        exportSelected = {
+            exportIds = it.toLongArray()
+            createSelected.launch("tuckcue-selected-${LocalDate.now()}.zip")
+        },
         importFile = { pickImport.launch(arrayOf("text/html", "text/plain", "application/xhtml+xml", "application/octet-stream")) },
         photo = {
             val (name, uri) = media.newCapture()
@@ -314,10 +324,10 @@ private fun androidx.compose.foundation.layout.ColumnScope.Destination(
     Route.id(route, Route.SEND_MEDIA)?.let { SendMediaScreen(viewModel, online, it); return }
     if (route.startsWith(Route.TYPE)) return TypeScreen(viewModel, route.removePrefix(Route.TYPE))
     Route.id(route, Route.EDIT)?.let { EditorScreen(viewModel, it, pickers); return }
-    Route.id(route, Route.FOLDER)?.let { FolderScreen(viewModel, it); return }
-    Route.id(route, Route.COLLECTION)?.let { CollectionScreen(viewModel, it); return }
+    Route.id(route, Route.FOLDER)?.let { FolderScreen(viewModel, pickers, it); return }
+    Route.id(route, Route.COLLECTION)?.let { CollectionScreen(viewModel, pickers, it); return }
     when (route) {
-        Route.LIBRARY -> LibraryScreen(viewModel)
+        Route.LIBRARY -> LibraryScreen(viewModel, pickers)
         Route.TASKS -> TasksScreen(viewModel)
         Route.SETTINGS -> SettingsScreen(viewModel, pickers, activity)
         Route.TRASH -> TrashScreen(viewModel)

@@ -532,15 +532,34 @@ class MainViewModel @JvmOverloads constructor(
         app.repository.modify(id) { it.copy(userTags = Tags.store(text.split(',', ' '))) }
     }
 
-    fun setFavorite(ids: Collection<Long>, on: Boolean) = run {
-        ids.forEach { id -> app.repository.modify(id) { it.copy(favorite = on) } }
+    /**
+     * Applies [change] to those of [ids] it would alter, and offers to put exactly those back as they
+     * were, so undoing never touches an item that was already that way.
+     */
+    private fun <T> undoably(ids: Collection<Long>, done: String, read: (Item) -> T, write: (Item, T) -> Item, change: (T) -> T) = run {
+        val before = LinkedHashMap<Long, T>()
+        suspend fun putBack() = before.forEach { (id, value) -> app.repository.modify(id) { write(it, value) } }
+        try {
+            ids.forEach { id ->
+                app.repository.modify(id) { item ->
+                    val old = read(item)
+                    val new = change(old)
+                    if (new == old) item else write(item, new).also { before[id] = old }
+                }
+            }
+        } finally {
+            if (before.isNotEmpty()) undoable.value = "$done ${before.size}." to { run { putBack() }; Unit }
+        }
     }
 
-    fun setArchived(ids: Collection<Long>, on: Boolean) {
-        run {
-            val now = System.currentTimeMillis()
-            ids.forEach { id -> app.repository.modify(id) { it.copy(archivedAt = now.takeIf { _ -> on }) } }
-            undoable.value = (if (on) "Archived ${ids.size}." else "Unarchived ${ids.size}.") to { setArchived(ids, !on) }
+    fun setFavorite(ids: Collection<Long>, on: Boolean) =
+        undoably(ids, if (on) "Added to favourites:" else "Removed from favourites:", { it.favorite }, { item, v -> item.copy(favorite = v) }) { on }
+
+    fun setArchived(ids: Collection<Long>, on: Boolean): Job {
+        val now = System.currentTimeMillis()
+        return undoably(ids, if (on) "Archived" else "Unarchived", { it.archivedAt }, { item, v -> item.copy(archivedAt = v) }) {
+            // An item already archived keeps the time it was.
+            if (on) it ?: now else null
         }
     }
 
@@ -563,14 +582,32 @@ class MainViewModel @JvmOverloads constructor(
     fun trashAll(ids: Collection<Long>) {
         run {
             val now = System.currentTimeMillis()
-            ids.forEach { id ->
-                app.reminders.deleteItem(id) {
-                    app.repository.trash(id, now)
-                    true
+            val trashed = ArrayList<Long>()
+            try {
+                ids.forEach { id ->
+                    val moved = app.reminders.deleteItem(id) {
+                        val there = app.repository.items.get(id)?.deletedAt == null
+                        if (there) app.repository.trash(id, now)
+                        there
+                    }
+                    if (moved) {
+                        app.importer.stop(id)
+                        trashed += id
+                    }
                 }
-                app.importer.stop(id)
+            } finally {
+                // Offered even if a later one failed, for those already moved.
+                if (trashed.isNotEmpty()) undoable.value = "Moved ${trashed.size} to trash." to { trashed.forEach(::restoreFromTrash) }
             }
-            undoable.value = "Moved ${ids.size} to trash." to { ids.forEach(::restoreFromTrash) }
+        }
+    }
+
+    fun removeFromCollection(ids: Collection<Long>, collectionId: Long) = run {
+        val members = ids.filter { id -> app.repository.library.collectionsOf(id).any { it.id == collectionId } }
+        members.forEach { app.repository.library.leave(collectionId, it) }
+        app.repository.dropChangedJobs()
+        if (members.isNotEmpty()) {
+            undoable.value = "Removed ${members.size} from the collection." to { addToCollection(members, collectionId); Unit }
         }
     }
 
@@ -692,14 +729,15 @@ class MainViewModel @JvmOverloads constructor(
     }
     val lastBackup = MutableStateFlow(prefs.getLong(LAST_BACKUP, 0))
 
-    /** An unencrypted copy, offered only after the warning in Settings. */
-    fun exportReadable(uri: Uri) = run {
+    /** An unencrypted copy of everything, or of [only] those items, offered only after a warning. */
+    fun exportReadable(uri: Uri, only: Set<Long>? = null) = run {
         try {
             val missing = withContext(Dispatchers.IO) {
                 val output = app.contentResolver.openOutputStream(uri, "wt") ?: error("No output")
-                output.use { ReadableExport(app.repository).export(it) }
+                output.use { ReadableExport(app.repository).export(it, only) }
             }
-            message.value = "Readable copy written. It is not encrypted." +
+            val what = only?.let { " of ${it.size} item(s)" }.orEmpty()
+            message.value = "Readable copy$what written. It is not encrypted." +
                 if (missing > 0) " $missing file(s) could not be read." else ""
         } catch (e: Exception) {
             discard(uri)
