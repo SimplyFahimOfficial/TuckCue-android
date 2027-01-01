@@ -68,6 +68,10 @@ data class HttpReply(val status: Int, val body: String, val retryAfterSeconds: L
 
 fun interface HttpTransport {
     suspend fun post(url: String, apiKey: String, body: String): HttpReply
+
+    /** For media: bytes already encoded, as base64 JSON or a multipart upload. */
+    suspend fun post(url: String, apiKey: String, body: ByteArray, contentType: String): HttpReply =
+        throw UnsupportedOperationException("This transport cannot upload")
 }
 
 class GateClosedException(val gate: Gate) : IOException("Network is off")
@@ -75,9 +79,52 @@ class GateClosedException(val gate: Gate) : IOException("Network is off")
 /** Asks the network policy immediately before every request, whoever the caller is. */
 class GatedTransport(private val inner: HttpTransport, private val gate: () -> Gate) : HttpTransport {
     override suspend fun post(url: String, apiKey: String, body: String): HttpReply {
+        check()
+        return inner.post(url, apiKey, body)
+    }
+
+    override suspend fun post(url: String, apiKey: String, body: ByteArray, contentType: String): HttpReply {
+        check()
+        return inner.post(url, apiKey, body, contentType)
+    }
+
+    private fun check() {
         val open = gate()
         if (open != Gate.OPEN) throw GateClosedException(open)
-        return inner.post(url, apiKey, body)
+    }
+}
+
+/** What a reply's status means, the same for every request TuckCue makes. Null for a 200. */
+internal fun failureOf(reply: HttpReply, now: () -> Long): AiOutcome? {
+    val day = 86_400_000L
+    val detail = reply.body.take(4_000)
+    fun code(value: Int) = Regex("\"code\"\\s*:\\s*\"?$value\\b").containsMatchIn(detail)
+    return when (reply.status) {
+        200 -> null
+        401 -> AiOutcome.AuthFailed
+        // Cloudflare 5035: the model needs a paid plan. That is not a bad key.
+        403 -> when {
+            code(5035) -> AiOutcome.ModelUnavailable("This model needs a paid plan, which TuckCue never enables.")
+            code(5016) || code(5018) || code(3041) -> AiOutcome.ModelUnavailable("Your account may not use this model.")
+            else -> AiOutcome.AuthFailed
+        }
+        404, 410 -> when {
+            // Cloudflare 7003: the account ID in the address is wrong.
+            code(7003) || code(7000) -> AiOutcome.AuthFailed
+            else -> AiOutcome.ModelUnavailable("The model is no longer offered. Choose another.")
+        }
+        // Cloudflare 3036: the daily free allocation is spent until 00:00 UTC.
+        429 -> AiOutcome.RateLimited(
+            if (code(3036)) (now() / day + 1) * day else reply.retryAfterSeconds?.let { now() + it.coerceIn(0, 7 * day / 1000) * 1000 },
+        )
+        408, in 500..599 -> AiOutcome.Retryable("Provider error ${reply.status}")
+        413 -> AiOutcome.Rejected("The request was too large for the provider.")
+        400 -> if (code(5007) || "model_decommissioned" in detail || "model_not_found" in detail) {
+            AiOutcome.ModelUnavailable("The model is no longer offered. Choose another.")
+        } else {
+            AiOutcome.Rejected("Request refused with status 400")
+        }
+        else -> AiOutcome.Rejected("Request refused with status ${reply.status}")
     }
 }
 
@@ -104,35 +151,7 @@ class ChatCompletionsProvider(
         } catch (e: IOException) {
             return AiOutcome.Retryable("Network error (${e.javaClass.simpleName})")
         }
-        val detail = reply.body.take(4_000)
-        fun code(value: Int) = Regex("\"code\"\\s*:\\s*\"?$value\\b").containsMatchIn(detail)
-        return when (reply.status) {
-            200 -> parse(reply.body, content)
-            401 -> AiOutcome.AuthFailed
-            // Cloudflare 5035: the model needs a paid plan. That is not a bad key.
-            403 -> when {
-                code(5035) -> AiOutcome.ModelUnavailable("This model needs a paid plan, which TuckCue never enables.")
-                code(5016) || code(5018) || code(3041) -> AiOutcome.ModelUnavailable("Your account may not use this model.")
-                else -> AiOutcome.AuthFailed
-            }
-            404, 410 -> when {
-                // Cloudflare 7003: the account ID in the address is wrong.
-                code(7003) || code(7000) -> AiOutcome.AuthFailed
-                else -> AiOutcome.ModelUnavailable("The model is no longer offered. Choose another.")
-            }
-            // Cloudflare 3036: the daily free allocation is spent until 00:00 UTC.
-            429 -> AiOutcome.RateLimited(
-                if (code(3036)) (now() / DAY + 1) * DAY else reply.retryAfterSeconds?.let { now() + it.coerceIn(0, 7 * DAY / 1000) * 1000 },
-            )
-            408, in 500..599 -> AiOutcome.Retryable("Provider error ${reply.status}")
-            413 -> AiOutcome.Rejected("The request was too large for the provider.")
-            400 -> if (code(5007) || "model_decommissioned" in detail || "model_not_found" in detail) {
-                AiOutcome.ModelUnavailable("The model is no longer offered. Choose another.")
-            } else {
-                AiOutcome.Rejected("Request refused with status 400")
-            }
-            else -> AiOutcome.Rejected("Request refused with status ${reply.status}")
-        }
+        return failureOf(reply, now) ?: parse(reply.body, content)
     }
 
     private fun parse(body: String, content: String): AiOutcome {
@@ -185,7 +204,6 @@ class ChatCompletionsProvider(
 
     companion object {
         const val MAX_OUTPUT_TOKENS = 3_000
-        private const val DAY = 86_400_000L
 
         /** Instructions and schema, which every request carries besides the content. */
         const val PROMPT_TOKENS = 700L
@@ -255,6 +273,15 @@ class UrlConnectionTransport(
 ) : HttpTransport {
 
     override suspend fun post(url: String, apiKey: String, body: String): HttpReply =
+        send(url, apiKey, body.toByteArray(), "application/json", MAX_RESPONSE, 60_000)
+
+    /** Transcripts are longer than extractions and take longer to make. */
+    override suspend fun post(url: String, apiKey: String, body: ByteArray, contentType: String): HttpReply =
+        send(url, apiKey, body, contentType, MAX_MEDIA_RESPONSE, 180_000)
+
+    private suspend fun send(
+        url: String, apiKey: String, body: ByteArray, contentType: String, limit: Int, timeout: Int,
+    ): HttpReply =
         suspendCancellableCoroutine { continuation ->
             val target = URL(url)
             require(target.protocol == "https" || target.host == "127.0.0.1") { "HTTPS is required" }
@@ -267,27 +294,29 @@ class UrlConnectionTransport(
                             connection.requestMethod = "POST"
                             connection.instanceFollowRedirects = false
                             connection.connectTimeout = 15_000
-                            connection.readTimeout = 60_000
+                            connection.readTimeout = timeout
                             connection.useCaches = false
                             connection.doOutput = true
                             connection.setRequestProperty("Authorization", "Bearer $apiKey")
-                            connection.setRequestProperty("Content-Type", "application/json")
+                            connection.setRequestProperty("Content-Type", contentType)
+                            // Streamed, so a large upload is not held in memory a second time.
+                            connection.setFixedLengthStreamingMode(body.size)
                             // disconnect() does nothing before a connection exists, so a request cancelled
                             // while waiting for this thread must not be opened at all.
                             if (!continuation.isActive) throw IOException("Cancelled before sending")
-                            connection.outputStream.use { it.write(body.toByteArray()) }
+                            connection.outputStream.use { it.write(body) }
                             val status = connection.responseCode
                             val stream = if (status < 400) connection.inputStream else connection.errorStream
                             val reply = stream?.use { input ->
-                                val bytes = ByteArray(MAX_RESPONSE + 1)
-                                var size = 0
-                                while (size < bytes.size) {
-                                    val read = input.read(bytes, size, bytes.size - size)
+                                val out = java.io.ByteArrayOutputStream()
+                                val buffer = ByteArray(1 shl 16)
+                                while (true) {
+                                    val read = input.read(buffer)
                                     if (read < 0) break
-                                    size += read
+                                    out.write(buffer, 0, read)
+                                    if (out.size() > limit) throw IOException("Response too large")
                                 }
-                                if (size > MAX_RESPONSE) throw IOException("Response too large")
-                                String(bytes, 0, size)
+                                out.toString("UTF-8")
                             }.orEmpty()
                             HttpReply(status, reply, connection.getHeaderField("Retry-After")?.toLongOrNull())
                         } finally {
@@ -300,5 +329,6 @@ class UrlConnectionTransport(
 
     private companion object {
         const val MAX_RESPONSE = 1 shl 20
+        const val MAX_MEDIA_RESPONSE = 4 shl 20
     }
 }
