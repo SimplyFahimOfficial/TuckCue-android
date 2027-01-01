@@ -18,6 +18,12 @@
 - Restore into staging, verify schema and files, report conflicts, then commit atomically. Rebuild search and reconcile future alarms. Test wrong password, tampered archive, interrupted restore, clean reinstall and key loss. Keep cloud disabled after restore until explicitly configured.
 - Provider ZDR limits storage. It cannot prevent processing, disclosure of request metadata or all breach risks. Check the account's Data Controls manually before activation. If uncertain, use local mode. Do not describe a setting in the app as proof that ZDR is enabled remotely.
 
+## What M9 adds
+
+- Assistant history is kept in the encrypted database and can be deleted. Permanently deleting an item also deletes the answers drawn from it.
+- Resurfacing is off by default. Its notifications, and the daily briefing while resurfacing is on, name items only while app lock is off; turning app lock on removes a posted summary. This replaces the 0.3.0 statement that the briefing only shows counts.
+- The home-screen widget has buttons only and reads nothing from the library.
+
 ## What 0.2.0 enforces
 
 - Still no `INTERNET` permission.
@@ -44,9 +50,10 @@ TuckCue now declares `INTERNET`. Offline is the default, and nothing is requeste
 - Signed, secret-bearing or private-looking links (tokens, reset and confirmation pages, shared documents, meetings, chats) are not fetched unless the owner asks for that one link. This is a heuristic and can miss some.
 - A link just shared waits 30 seconds, so marking it private in the share sheet comes first. A share sheet left open longer than that can be overtaken.
 
-**AI requests.** A request exists only in two ways:
+**AI requests.** A request exists only in three ways:
 1. The owner reads the exact outgoing text on the review screen and sends it. For a private item this is a separate excerpt: redacted, without title, links or file names, and sent only after ticking that every line was read. The item stays private.
 2. Automatic analysis, off by default. It needs consent naming the provider and applies only to links saved afterwards, marked public, with a retrieved page in an approved category. It sends the public page's text, never the owner's notes. Pages with detected card, account, ID, one-time-code, key or coordinate patterns are skipped; emails and phone numbers are removed. It waits 60 seconds after saving. Imports and restored items are never sent this way.
+3. A cloud answer in Ask. The owner opens the preview, reads the redacted question and excerpts with the provider and model, and presses Send. Private items are unticked; ticking one sends a redacted excerpt without its title, links or file names. History is never sent. Mode, key, provider, model, privacy and item content are checked again before sending and before the reply is shown. The reply is shown as plain text and may cite only the ids that were sent.
 
 Privacy, content revision, consent, provider, model, budget and network are checked immediately before sending and again before a reply is kept. A change cancels the request or discards the reply. Text already sent cannot be recalled.
 
