@@ -14,7 +14,10 @@ import androidx.work.workDataOf
 import dev.tuckcue.app.analysis.AiQueue
 import dev.tuckcue.app.analysis.ChatCompletionsProvider
 import dev.tuckcue.app.analysis.GatedTransport
+import dev.tuckcue.app.extract.MediaTemp
 import dev.tuckcue.app.analysis.HttpTransport
+import dev.tuckcue.app.analysis.MediaClient
+import dev.tuckcue.app.analysis.MediaQueue
 import dev.tuckcue.app.analysis.UrlConnectionTransport
 import dev.tuckcue.app.network.Connection
 import dev.tuckcue.app.network.Credentials
@@ -62,6 +65,14 @@ class Online(
         now = now,
     )
 
+    val media = MediaQueue(
+        repository, settings, credentials, { gate(Purpose.AI) },
+        clientFor = { provider, credential ->
+            MediaClient(provider, credential.accountId, credential.key, GatedTransport(transport) { gate(Purpose.AI) }, now)
+        },
+        tmp = MediaTemp.tracks(context), now = now,
+    )
+
     val retriever = Retriever(
         repository, settings, fetcher ?: SourceClient(::gate), ::thumbnail, { gate(Purpose.PAGE) },
         retrieved = { ai.considerAuto(it) }, now = now,
@@ -79,10 +90,11 @@ class Online(
             return
         }
         // Approved requests are not held behind a long retrieval queue.
-        val next = listOfNotNull(retriever.run { ai.run() }, ai.run()).minOrNull()
+        val next = listOfNotNull(retriever.run { ai.run() }, ai.run(), media.run()).minOrNull()
         if (!schedule) return
         val open = gate(Purpose.PAGE)
-        val waiting = repository.online.pendingSources().isNotEmpty() || repository.online.jobs().isNotEmpty()
+        val waiting = repository.online.pendingSources().isNotEmpty() || repository.online.jobs().isNotEmpty() ||
+            repository.knowledge.mediaJobs().isNotEmpty()
         if ((open == Gate.NO_NETWORK || open == Gate.METERED) && waiting) {
             // Runs when the connection Android reports meets the constraint; the delay keeps a disagreement from spinning.
             later(TimeUnit.MINUTES.toMillis(1))
@@ -123,6 +135,8 @@ class Online(
     suspend fun setMode(mode: NetworkMode) {
         stop()
         settings.mode = mode
+        // A recording or picture approved under Protected cloud is approved again after leaving it.
+        if (mode != NetworkMode.CLOUD) media.clear()
         // Offline forgets the queue; approved AI requests wait until Protected cloud is on again.
         if (mode == NetworkMode.OFFLINE) retriever.stopAll() else kick()
     }
@@ -137,6 +151,15 @@ class Online(
     suspend fun revoke() {
         stop()
         ai.revoke()
+        media.clear()
+        kick()
+    }
+
+    /** Cancels everything waiting to be sent, including a request in flight. Consent stays. */
+    suspend fun clearPending() {
+        stop()
+        ai.clear()
+        media.clear()
         kick()
     }
 
@@ -146,6 +169,7 @@ class Online(
         settings.pause(provider, null)
         if (settings.consent == provider) settings.revokeAutomatic()
         repository.online.jobs().filter { it.provider == provider.name }.forEach { ai.cancel(it.itemId, it.requestId) }
+        repository.knowledge.mediaJobs().filter { it.provider == provider.name }.forEach { media.cancel(it.itemId, it.requestId) }
         kick()
     }
 
@@ -160,7 +184,11 @@ class Online(
     /** At start: resume anything a restart interrupted. Cheap when there is nothing. */
     suspend fun resume() {
         if (repository.online.pendingEntries(1).isNotEmpty()) startImport()
-        if (repository.online.pendingSources().isNotEmpty() || repository.online.jobs().isNotEmpty()) kick()
+        if (repository.online.pendingSources().isNotEmpty() || repository.online.jobs().isNotEmpty() ||
+            repository.knowledge.mediaJobs().isNotEmpty()
+        ) {
+            kick()
+        }
     }
 
     companion object {

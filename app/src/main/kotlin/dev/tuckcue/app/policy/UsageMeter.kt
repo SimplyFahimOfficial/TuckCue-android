@@ -28,8 +28,14 @@ class UsageMeter(private val repository: Repository, private val settings: Onlin
         )
     }
 
-    /** Replaces a reservation with what was [spent]. [sent] is false when the request never left. */
-    suspend fun settle(day: Long, provider: ProviderId, estimate: Long, spent: AiUsage, sent: Boolean = true, audioSeconds: Long = 0) =
+    /**
+     * Replaces a reservation with what was [spent]. [sent] is false when the request never left;
+     * [processed] is false when the provider refused it, so its audio was never worked on.
+     */
+    suspend fun settle(
+        day: Long, provider: ProviderId, estimate: Long, spent: AiUsage, sent: Boolean = true, audioSeconds: Long = 0,
+        processed: Boolean = sent,
+    ) =
         repository.db.withWriteTransaction {
             val used = used(day, provider)
             repository.online.put(
@@ -37,7 +43,7 @@ class UsageMeter(private val repository: Repository, private val settings: Onlin
                     requests = (used.requests - if (sent) 0 else 1).coerceAtLeast(0),
                     inputTokens = (used.inputTokens - estimate + spent.inputTokens).coerceAtLeast(0),
                     outputTokens = used.outputTokens + spent.outputTokens,
-                    audioSeconds = (used.audioSeconds - if (sent) 0 else audioSeconds).coerceAtLeast(0),
+                    audioSeconds = (used.audioSeconds - if (processed) 0 else audioSeconds).coerceAtLeast(0),
                 ),
             )
         }
