@@ -63,7 +63,8 @@ class AnalysisPipeline(
             val current = updateAttachment(file.id) { it.copy(status = AnalysisStatus.RUNNING, attempts = it.attempts + 1) }
                 ?: continue
             val asItem = item.copy(
-                kind = Importer.kindFor(file.mime, file.name), attachment = file.file, mime = file.mime, sizeBytes = file.sizeBytes,
+                kind = Importer.kindFor(file.mime, file.name), title = file.name, attachment = file.file, mime = file.mime,
+                sizeBytes = file.sizeBytes,
             )
             try {
                 // A transcript is what is known about a recording; reading the file again cannot replace it.
@@ -161,7 +162,12 @@ class AnalysisPipeline(
         /** What the file's newest transcript says is missing from it; empty for nothing. */
         fun transcriptNote(segments: List<ContentSegment>, attachmentId: Long): String {
             val newest = segments.filter { it.kind == SegmentKind.TRANSCRIPT && it.attachmentId == attachmentId }.maxByOrNull { it.createdAt }
-            return if (newest?.source?.endsWith(MediaQueue.PARTIAL_SOURCE) == true) MediaQueue.PARTIAL else ""
+            return when {
+                newest == null -> ""
+                newest.source.endsWith(MediaQueue.UNFINISHED_SOURCE) -> MediaQueue.UNFINISHED
+                newest.source.endsWith(MediaQueue.PARTIAL_SOURCE) -> MediaQueue.PARTIAL
+                else -> ""
+            }
         }
 
         fun placeholderTitle(kind: Kind) = kind.name.lowercase().replaceFirstChar { it.uppercase() }

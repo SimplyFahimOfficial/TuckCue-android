@@ -10,6 +10,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import com.googlecode.tesseract.android.TessBaseAPI
+import dev.tuckcue.app.analysis.Region
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
@@ -23,7 +24,13 @@ class Ocr(private val context: Context) {
     private val mutex = Mutex()
 
     /** [confidence] is the engine's own estimate out of 100, not a measured accuracy. */
-    data class Result(val text: String, val hardToRead: Boolean = false, val confidence: Int = 0)
+    data class Result(
+        val text: String, val hardToRead: Boolean = false, val confidence: Int = 0,
+        /** Paragraphs and where they are. Empty when the picture had to be turned to be read. */
+        val blocks: List<Block> = emptyList(),
+    )
+
+    data class Block(val region: Region, val text: String)
 
     /**
      * Reads the picture as it is. Only if that reads badly are a cleaned-up copy and the three other
@@ -44,16 +51,19 @@ class Ocr(private val context: Context) {
                     coroutineContext.ensureActive()
                     val copy = enhanced(bitmap, degrees)
                     val next = try { read(tesseract, copy) } finally { copy.recycle() }
-                    if (next.score > best.score) best = next
+                    if (next.score > best.score) best = if (degrees == 0) next else Pass(next.text, next.confidence)
                 }
-                Result(best.text, hardToRead = best.text.isNotEmpty() && best.confidence < GOOD, confidence = best.confidence)
+                Result(
+                    best.text, hardToRead = best.text.isNotEmpty() && best.confidence < GOOD, confidence = best.confidence,
+                    blocks = best.blocks,
+                )
             } finally {
                 tesseract.recycle()
             }
         }
     }
 
-    private class Pass(val text: String, val confidence: Int) {
+    private class Pass(val text: String, val confidence: Int, val blocks: List<Block> = emptyList()) {
         /** Confidence alone would prefer two sure characters over a page read fairly well. */
         val score = confidence.toLong() * confidence * text.count { it.isLetterOrDigit() }
     }
@@ -61,7 +71,32 @@ class Ocr(private val context: Context) {
     private fun read(tesseract: TessBaseAPI, bitmap: Bitmap): Pass {
         tesseract.setImage(bitmap)
         val text = tesseract.utF8Text.orEmpty().trim()
-        return Pass(text, tesseract.meanConfidence())
+        return Pass(text, tesseract.meanConfidence(), if (text.isEmpty()) emptyList() else blocks(tesseract, bitmap))
+    }
+
+    private fun blocks(tesseract: TessBaseAPI, bitmap: Bitmap): List<Block> {
+        val iterator = tesseract.resultIterator ?: return emptyList()
+        val level = TessBaseAPI.PageIteratorLevel.RIL_PARA
+        try {
+            iterator.begin()
+            return buildList {
+                do {
+                    val text = iterator.getUTF8Text(level)?.trim().orEmpty()
+                    val box = iterator.getBoundingRect(level)
+                    if (text.isEmpty() || box == null) continue
+                    // One line of a tall screenshot can be thinner than the smallest selectable area.
+                    fun span(from: Int, to: Int, size: Int): Pair<Float, Float> {
+                        val start = (from.toFloat() / size).coerceIn(0f, 1f - 2 * Region.MIN)
+                        return start to (to.toFloat() / size).coerceIn(start + 1.5f * Region.MIN, 1f)
+                    }
+                    val across = span(box.left, box.right, bitmap.width)
+                    val down = span(box.top, box.bottom, bitmap.height)
+                    Region.between(across.first, down.first, across.second, down.second)?.let { add(Block(it, text)) }
+                } while (iterator.next(level))
+            }
+        } finally {
+            iterator.delete()
+        }
     }
 
     /** Brightness of a grid of pixels. */

@@ -82,9 +82,11 @@ An encrypted backup being written when the app is killed stays in the cache unti
 
 ## What M7 adds
 
-**Local by default.** Text in pictures, video frames (one at a time, or six spread through a video) and PDF pages is read on the phone. Recording, playing and page viewing use no network.
+**Local by default.** Text in pictures, video frames (one at a time, or six spread through a video) and PDF pages is read on the phone. The first 20 pages of an imported PDF, and the paragraphs of a picture with where they are, are kept as located text, so a search can open that place. Recording, playing and page viewing use no network.
 
 **Recordings and pictures leave only from the review screen.** It shows the picture, crop or frame that will be sent (or the recording, which can be played there), the provider, model and size. Nothing is sent until Send is pressed; a private item also needs a ticked confirmation. A whole video is never uploaded: only a chosen frame, or its sound track. File names are not sent. Nothing is redacted from a picture or a recording. An imported MP4 or AAC recording is rewritten with its sound alone, and an MP3 is sent without its ID3v1, ID3v2 and APE tags. Any other format, or MP4 or AAC that the phone cannot rewrite, is sent as stored, and the review screen says that tags inside it, such as title or place, go with it.
+
+A recording longer than 10 minutes, or larger than one request may be, is sent in parts if its sound is AAC. Each part repeats 2 seconds of the one before. The review screen states the number of requests and minutes, and that approval covers exactly those parts: the request keeps each part's boundaries and hash, sends one at a time, and checks both again before each. Parts can be paused or cancelled, wait for a later day when the audio budget is used, and resume after a restart. A recording in another format that is too large is refused.
 
 The request keeps a hash of what was approved. Mode, network, provider, model, key, trash, revision, privacy and that hash are checked before sending and again before the reply is kept. Withdrawing consent, leaving Protected cloud, removing the key or *Clear pending requests* cancels it. Replies are stored as marked, correctable text and never create records.
 

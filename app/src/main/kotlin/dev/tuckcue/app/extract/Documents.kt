@@ -8,20 +8,39 @@ import java.net.URLDecoder
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.zip.ZipException
 import java.util.zip.ZipInputStream
 import kotlin.math.roundToLong
 
 /**
- * Text of EPUB books and Excel workbooks: both are ZIP archives of XML. Every size is bounded, including
+ * Text of Office, OpenDocument and EPUB files: all are ZIP archives of XML. Every size is bounded, including
  * what has to be decompressed only to be skipped, so a crafted archive cannot expand without limit.
  */
 object Documents {
-    data class Text(val text: String, val cut: Boolean)
+    /** [problem] says why there is no text, for a file that cannot be opened. */
+    data class Text(val text: String, val cut: Boolean, val problem: String? = null)
+
+    const val LOCKED = "Password-protected document. The original is saved."
+    private const val LOCKED_OR_OLD = "This document is password-protected or in an old format. The original is saved."
+    private const val DAMAGED = "This document cannot be opened; it may be damaged. The original is saved."
+
+    private class Unreadable(reason: String) : Exception(reason)
+
+    /** Runs [read], turning a file that cannot be opened into a [Text] that says so. */
+    private fun opening(read: () -> Text): Text = try {
+        read()
+    } catch (e: Unreadable) {
+        Text("", false, e.message)
+    } catch (e: ZipException) {
+        // Also what a ZIP password gives.
+        Text("", false, DAMAGED)
+    }
 
     private const val MAX_TOTAL = 64L shl 20
     private const val MAX_KEPT = 12 shl 20
     private const val MAX_PART = 4 shl 20
     private const val MAX_ENTRIES = 10_000
+    private const val ENCRYPTION = "META-INF/encryption.xml"
 
     /** The wanted parts by name, and whether anything was left out. */
     private fun parts(input: InputStream, wanted: (String) -> Boolean): Pair<Map<String, String>, Boolean> {
@@ -31,7 +50,15 @@ object Documents {
         var entries = 0
         var cut = false
         val buffer = ByteArray(1 shl 16)
-        ZipInputStream(input).use { zip ->
+        val source = input.buffered()
+        source.mark(OLE.size)
+        val head = ByteArray(OLE.size)
+        var got = 0
+        while (got < head.size) got += source.read(head, got, head.size - got).takeIf { it > 0 } ?: break
+        source.reset()
+        // An encrypted Office file is not a ZIP but an OLE container, as the pre-2007 formats are.
+        if (head.contentEquals(OLE)) throw Unreadable(LOCKED_OR_OLD)
+        ZipInputStream(source).use { zip ->
             while (total <= MAX_TOTAL) {
                 val entry = zip.nextEntry ?: break
                 if (++entries > MAX_ENTRIES) {
@@ -55,19 +82,110 @@ object Documents {
                 }
             }
         }
+        if (entries == 0) throw Unreadable(DAMAGED)
+        // OpenDocument marks each encrypted part in its manifest.
+        if (kept["META-INF/manifest.xml"]?.contains("encryption-data") == true) throw Unreadable(LOCKED)
         return kept to (cut || total > MAX_TOTAL)
     }
+
+    private val OLE = intArrayOf(0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1).map(Int::toByte).toByteArray()
 
     private fun xml(text: String) = Jsoup.parse(text, "", Parser.xmlParser())
 
     private fun bounded(text: String, cut: Boolean) =
         Text(text.trim().take(ContentExtractor.MAX_TEXT), cut || text.length > ContentExtractor.MAX_TEXT)
 
+    /** Word and OpenDocument: the text of the parts that match, in the archive's order. */
+    fun office(input: InputStream, wanted: Regex): Text = opening {
+        val (parts, cut) = parts(input) { wanted.matches(it) || it == "META-INF/manifest.xml" }
+        val found = parts.filterKeys(wanted::matches)
+        if (found.isEmpty()) throw Unreadable(DAMAGED)
+        bounded(found.values.joinToString("\n") { ContentExtractor.plainText(it) }, cut)
+    }
+
+    /** Slides in the order the presentation gives them, each with its number and speaker notes. */
+    fun pptx(input: InputStream): Text = opening {
+        val slide = Regex("ppt/slides/slide(\\d+)\\.xml")
+        val wanted = Regex("ppt/(presentation\\.xml|_rels/presentation\\.xml\\.rels|(slides|notesSlides)/(_rels/)?\\w+\\.xml(\\.rels)?)")
+        val (parts, cut) = parts(input, wanted::matches)
+        /** Id, kind and target of each link from [part]. */
+        fun links(part: String): List<Triple<String, String, String>> {
+            val dir = part.substringBeforeLast('/')
+            val rels = parts["$dir/_rels/${part.substringAfterLast('/')}.rels"] ?: return emptyList()
+            return xml(rels).getElementsByTag("Relationship").map {
+                val target = it.attr("Target")
+                Triple(it.attr("Id"), it.attr("Type"), if (target.startsWith('/')) target.drop(1) else resolve(dir, target))
+            }
+        }
+        val targets = links("ppt/presentation.xml").associate { it.first to it.third }
+        val listed = parts["ppt/presentation.xml"]?.let { text ->
+            xml(text).getElementsByTag("p:sldId").mapNotNull { targets[it.attr("r:id")] }
+        }.orEmpty()
+        val slides = listed.ifEmpty {
+            parts.keys.mapNotNull { name -> slide.matchEntire(name)?.let { it.groupValues[1].toInt() to name } }
+                .sortedBy { it.first }.map { it.second }
+        }
+        if (slides.isEmpty()) throw Unreadable(DAMAGED)
+        fun paragraphs(part: String?): String {
+            val document = parts[part]?.let(::xml) ?: return ""
+            // Slide numbers and dates are fields the program fills in, not words of the owner's.
+            document.getElementsByTag("a:fld").remove()
+            return document.getElementsByTag("a:p")
+                .map { p -> p.getElementsByTag("a:t").joinToString("") { it.wholeText() }.trim() }
+                .filter { it.isNotEmpty() }.joinToString("\n")
+        }
+        val out = StringBuilder()
+        var words = false
+        for ((index, name) in slides.withIndex()) {
+            if (out.length > ContentExtractor.MAX_TEXT) break
+            val body = paragraphs(name)
+            val notes = paragraphs(links(name).firstOrNull { it.second.endsWith("/notesSlide") }?.third)
+            words = words || body.isNotEmpty() || notes.isNotEmpty()
+            out.appendLine("Slide ${index + 1}")
+            if (body.isNotEmpty()) out.appendLine(body)
+            if (notes.isNotEmpty()) out.appendLine("Notes: $notes")
+            out.appendLine()
+        }
+        // Numbers alone are not text.
+        bounded(if (words) out.toString() else "", cut || slides.any { it !in parts })
+    }
+
+    /** SubRip and WebVTT: each caption on a line, led by the time it appears. */
+    fun subtitles(text: String): String {
+        val time = Regex("(?:(\\d+):)?(\\d{1,2}):(\\d{2})[.,]\\d{1,3}\\s*-->")
+        val out = mutableListOf<String>()
+        var previous = ""
+        for (block in text.removePrefix("\uFEFF").replace("\r", "").split(Regex("\n[ \t]*\n"))) {
+            val lines = block.split('\n')
+            val at = lines.indexOfFirst { time.containsMatchIn(it) }
+            if (at < 0) continue
+            val (hours, minutes, seconds) = time.find(lines[at])!!.destructured
+            val said = lines.drop(at + 1).joinToString(" ") { it.replace(Regex("<[^>]*>|\\{\\\\[^}]*\\}"), "").trim() }
+                .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ").trim()
+            // Rolling captions repeat the line before.
+            if (said.isEmpty() || said == previous) continue
+            previous = said
+            val total = (hours.toIntOrNull() ?: 0) * 3600 + minutes.toInt() * 60 + seconds.toInt()
+            out += "%d:%02d %s".format(Locale.ROOT, total / 60, total % 60, said)
+        }
+        return out.joinToString("\n")
+    }
+
     /** Chapters in the order the book gives them. */
-    fun epub(input: InputStream): Text {
-        val (parts, cut) = parts(input) { it.substringAfterLast('.').lowercase() in setOf("opf", "xhtml", "html", "htm") }
+    fun epub(input: InputStream): Text = opening {
+        val (parts, cut) = parts(input) {
+            it == ENCRYPTION || it.substringAfterLast('.').lowercase() in setOf("opf", "xhtml", "html", "htm")
+        }
+        // Obfuscated fonts are listed too; only an encrypted page or index means the words are locked.
+        if (parts[ENCRYPTION]?.let { xml(it) }?.allElements?.any {
+                it.tagName().endsWith("CipherReference") &&
+                    it.attr("URI").substringAfterLast('.').lowercase() in setOf("opf", "xhtml", "html", "htm")
+            } == true
+        ) {
+            throw Unreadable(LOCKED)
+        }
         val opfName = parts.keys.firstOrNull { it.endsWith(".opf", ignoreCase = true) }
-        val pages = parts.filterKeys { !it.endsWith(".opf", ignoreCase = true) }
+        val pages = parts.filterKeys { it != ENCRYPTION && !it.endsWith(".opf", ignoreCase = true) }
         val spine = opfName?.let { name ->
             val opf = xml(parts.getValue(name))
             val dir = name.substringBeforeLast('/', "")
@@ -83,7 +201,7 @@ object Documents {
             out.appendLine(htmlText(pages.getValue(name))).appendLine()
         }
         // A spine entry that did not fit is missing text.
-        return bounded(out.toString().replace(Regex("\\n{3,}"), "\n\n"), cut || spine.any { it !in pages })
+        bounded(out.toString().replace(Regex("\\n{3,}"), "\n\n"), cut || spine.any { it !in pages })
     }
 
     private fun resolve(dir: String, href: String): String {
@@ -106,7 +224,7 @@ object Documents {
     }
 
     /** One line a row, cells separated by tabs. Formulas are read as their stored result, dates as dates. */
-    fun xlsx(input: InputStream): Text {
+    fun xlsx(input: InputStream): Text = opening {
         val sheet = Regex("xl/worksheets/sheet(\\d+)\\.xml")
         val (parts, cut) = parts(input) {
             it == "xl/sharedStrings.xml" || it == "xl/styles.xml" || it == "xl/workbook.xml" || sheet.matches(it)
@@ -140,7 +258,7 @@ object Documents {
                 if (out.length > ContentExtractor.MAX_TEXT) break
             }
         }
-        return bounded(out.toString(), cut)
+        bounded(out.toString(), cut)
     }
 
     /** How to show a number in this format, or null if it is not a date or a time of day. */

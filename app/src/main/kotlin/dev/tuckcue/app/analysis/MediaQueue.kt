@@ -26,6 +26,7 @@ import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.storage.Repository
 import dev.tuckcue.app.storage.SegmentKind
 import dev.tuckcue.app.storage.syncTranscript
+import dev.tuckcue.app.storage.transcript
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -45,9 +46,14 @@ class MediaPreview(
     val model: String,
     val payload: Payload,
     val private: Boolean,
-    /** Seconds this would take from today's audio budget; 0 for a picture. */
+    /** Seconds this would take from the audio budget, all parts together; 0 for a picture. */
     val billedSeconds: Long,
-)
+    /** Seconds of today's audio budget not yet used. */
+    val secondsLeft: Long,
+) {
+    /** Requests this approval covers. */
+    val parts get() = payload.ends.size.coerceAtLeast(1)
+}
 
 /**
  * Approved requests to read a recording or a picture, with [AiQueue]'s rules: a request exists only
@@ -86,9 +92,12 @@ class MediaQueue(
         val task = task(selection)
         val model = model(task, provider) ?: throw MediaProblem(VISION_PROVIDER)
         val built = build(file, selection, provider)
+        val used = ProviderId.entries.sumOf { meter.used(Budget.day(now()), it).audioSeconds }
         return MediaPreview(
             file, selection, task, provider, model, built,
-            repository.privacyToSend(item) == Privacy.PRIVATE, billed(task, provider, built),
+            repository.privacyToSend(item) == Privacy.PRIVATE,
+            if (built.ends.isEmpty()) billed(task, provider, built) else AudioParts.seconds(provider, built.ends).sum(),
+            (audioLimit() - used).coerceAtLeast(0),
         )
     }
 
@@ -105,7 +114,8 @@ class MediaQueue(
         val shown = sendable(itemId)?.let { file(it, selection) } ?: return "That file is no longer there."
         val built = try { build(shown, selection, provider) } catch (e: MediaProblem) { return e.message }
         if (built.hash != hash) return "The content changed. Check it again before sending."
-        val seconds = billed(task, provider, built)
+        // Parts are sent one at a time, over later days if need be, so only the longest must fit a day.
+        val seconds = if (built.ends.isEmpty()) billed(task, provider, built) else AudioParts.seconds(provider, built.ends).max()
         return repository.db.withWriteTransaction {
             val item = sendable(itemId) ?: return@withWriteTransaction "This item cannot be sent."
             val privacy = repository.privacyToSend(item)
@@ -113,12 +123,13 @@ class MediaQueue(
                 file(item, selection)?.file != shown.file -> "That file is no longer there."
                 settings.mode != NetworkMode.CLOUD || settings.provider != provider -> "Settings changed. Review it again."
                 privacy == Privacy.PRIVATE && !reviewed -> "Confirm that you have checked what will be sent."
-                seconds > audioLimit() -> "This is longer than the daily audio budget of ${settings.audioMinutes} minutes."
+                seconds > audioLimit() -> (if (built.ends.isEmpty()) "This is" else "One part is") +
+                    " longer than the daily audio budget of ${settings.audioMinutes} minutes."
                 else -> {
                     knowledge.put(
                         MediaJob(
                             itemId, UUID.randomUUID().toString(), task, provider.name, model, item.revision, privacy,
-                            shown.file, selection.encode(), hash, createdAt = now(),
+                            shown.file, selection.copy(ends = built.ends, done = 0).encode(), hash, createdAt = now(),
                         ),
                     )
                     null
@@ -135,6 +146,16 @@ class MediaQueue(
     suspend fun clear() {
         SendCheck.changed()
         knowledge.clearMediaJobs()
+    }
+
+    /** Holds [requestId] until [retry]. The parts already transcribed are kept. */
+    suspend fun pause(itemId: Long, requestId: String) {
+        SendCheck.changed()
+        repository.db.withWriteTransaction {
+            knowledge.mediaJob(itemId)?.takeIf { it.requestId == requestId }?.let {
+                knowledge.put(it.copy(note = PAUSED, nextAttemptAt = AiQueue.NEVER))
+            }
+        }
     }
 
     /** Lets [requestId] be tried again if it is still waiting. */
@@ -189,7 +210,9 @@ class MediaQueue(
         } catch (e: MediaProblem) {
             return giveUp(job, e.message.orEmpty())
         }
-        if (content.hash != job.payloadHash) {
+        if (content.hash != approvedHash(job, selection)) {
+            // Part of a recording is already transcribed, so the rest does not vanish without a word.
+            if (selection.ends.isNotEmpty()) return giveUp(job, "This part differs from what you approved, so it was not sent.")
             drop(job)
             return null
         }
@@ -281,13 +304,16 @@ class MediaQueue(
         return Current(item, provider, selection, file)
     }
 
+    /** The hash the owner approved for what is next to be sent. */
+    private fun approvedHash(job: MediaJob, selection: Selection) =
+        if (selection.ends.isEmpty()) job.payloadHash else job.payloadHash.split(',').getOrNull(selection.done)
+
     private suspend fun apply(job: MediaJob, provider: ProviderId, outcome: MediaOutcome): Long? {
         // Cancelled, replaced or revoked while in flight: the reply is thrown away.
-        if (knowledge.mediaJob(job.itemId)?.requestId != job.requestId) return null
-        if (outcome !is MediaOutcome.Failed) {
-            store(job, provider, outcome)
-            return null
-        }
+        val stored = knowledge.mediaJob(job.itemId)?.takeIf { it.requestId == job.requestId } ?: return null
+        if (outcome !is MediaOutcome.Failed) return store(job, provider, outcome)
+        // Paused while in flight: a failure must not set it going again.
+        if (stored.nextAttemptAt == AiQueue.NEVER) return null
         return when (val why = outcome.why) {
             is AiOutcome.RateLimited -> {
                 val at = (why.retryAtMillis ?: (now() + backoff(job.attempts))) + (random() * 5_000).toLong()
@@ -313,51 +339,109 @@ class MediaQueue(
         }
     }
 
-    private suspend fun store(job: MediaJob, provider: ProviderId, outcome: MediaOutcome) {
+    /** Returns when the next part is due, or null if nothing of this request is left to send. */
+    private suspend fun store(job: MediaJob, provider: ProviderId, outcome: MediaOutcome): Long? {
         // The bytes are made again, so a reply is never attached to content that changed meanwhile.
         val before = current(job)
         val unchanged = before != null && try {
-            build(before.file, before.selection, provider).hash == job.payloadHash
+            build(before.file, before.selection, provider).hash == approvedHash(job, before.selection)
         } catch (e: MediaProblem) {
             false
         }
-        if (!unchanged) return drop(job)
-        if (outcome is MediaOutcome.Heard && outcome.transcript.lines.isEmpty()) {
-            giveUp(job, "No speech was found. Nothing was saved.")
-            return
+        if (!unchanged) {
+            drop(job)
+            return null
         }
-        repository.db.withWriteTransaction {
-            val current = current(job)
+        // A silent part of a long recording is not a failure.
+        if (outcome is MediaOutcome.Heard && outcome.transcript.lines.isEmpty() && before.selection.ends.isEmpty()) {
+            return giveUp(job, "No speech was found. Nothing was saved.")
+        }
+        return repository.db.withWriteTransaction<Long?> {
+            val current = current(job) ?: run {
+                drop(job)
+                return@withWriteTransaction null
+            }
             // Only the request that was sent may be finished by its reply; a replacement is left alone.
-            if (knowledge.dropMediaJob(job.itemId, job.requestId) == 0) return@withWriteTransaction
-            if (current == null || !credentials.has(provider) || settings.mode != NetworkMode.CLOUD) return@withWriteTransaction
+            val stored = knowledge.mediaJob(job.itemId)?.takeIf { it.requestId == job.requestId }
+                ?: return@withWriteTransaction null
+            if (!credentials.has(provider) || settings.mode != NetworkMode.CLOUD) {
+                drop(job)
+                return@withWriteTransaction null
+            }
+            val selection = current.selection
             val source = "${provider.label} · ${job.model.substringAfterLast('/')}"
             when (outcome) {
-                is MediaOutcome.Heard -> storeTranscript(job.itemId, current.selection.attachmentId, outcome.transcript, source)
-                is MediaOutcome.Seen -> storeSight(job.itemId, current.selection, outcome.sight, source)
+                is MediaOutcome.Heard -> storeTranscript(job.itemId, selection, outcome.transcript, source)
+                is MediaOutcome.Seen -> storeSight(job.itemId, selection, outcome.sight, source)
                 is MediaOutcome.Failed -> Unit
+            }
+            if (selection.done + 1 >= selection.ends.size) {
+                if (selection.ends.isNotEmpty() && repository.transcript(job.itemId, selection.attachmentId).isEmpty()) {
+                    giveUp(job, "No speech was found in any part. Nothing was saved.")
+                } else {
+                    drop(job)
+                    null
+                }
+            } else {
+                // Progress is saved with the words, so a process that dies resumes at the next part.
+                val paused = stored.nextAttemptAt == AiQueue.NEVER
+                knowledge.put(
+                    stored.copy(
+                        selection = selection.copy(done = selection.done + 1).encode(), attempts = 0,
+                        nextAttemptAt = if (paused) AiQueue.NEVER else 0, note = if (paused) PAUSED else "",
+                    ),
+                )
+                now().takeUnless { paused }
             }
         }
     }
 
-    /** Replaces the earlier transcript of the file, keeping every line the owner corrected. */
-    private suspend fun storeTranscript(itemId: Long, attachmentId: Long, transcript: Transcript, source: String) {
-        val earlier = knowledge.segments(itemId).filter { it.kind == SegmentKind.TRANSCRIPT && it.attachmentId == attachmentId }
-        val (kept, replaced) = earlier.partition { it.edited }
+    /**
+     * Replaces the earlier transcript of the file, or of the stretch one part owns, keeping every line
+     * the owner corrected.
+     */
+    private suspend fun storeTranscript(itemId: Long, selection: Selection, transcript: Transcript, source: String) {
+        val ends = selection.ends
+        val whole = ends.isEmpty()
+        val last = whole || selection.done == ends.lastIndex
+        val start = if (whole) 0 else AudioParts.start(ends, selection.done)
+        val end = if (last) Long.MAX_VALUE else ends[selection.done]
+        val offset = if (whole) 0 else AudioParts.from(ends, selection.done)
+        val earlier = knowledge.segments(itemId)
+            .filter { it.kind == SegmentKind.TRANSCRIPT && it.attachmentId == selection.attachmentId }
+        val (kept, replaced) = earlier.filter { whole || (it.startMs ?: 0) in start until end }.partition { it.edited }
         replaced.forEach { knowledge.dropSegment(it.id) }
+        val before = earlier.filter { (it.startMs ?: 0) < start }.sortedBy { it.startMs }.takeLast(5).joinToString(" ") { it.text }
+        val lines = AudioParts.stitch(
+            before, transcript.lines.map { it.copy(startMs = it.startMs + offset, endMs = it.endMs + offset) }, start,
+        )
         val time = now()
-        val from = if (transcript.partial) source + PARTIAL_SOURCE else source
+        // Lines of an unfinished transcript are marked, so reading the item again does not call it complete.
+        val from = source + (if (transcript.partial) PARTIAL_SOURCE else "") + (if (last) "" else UNFINISHED_SOURCE)
         knowledge.insertSegments(
-            transcript.lines.filterNot { line ->
+            lines.filterNot { line ->
                 kept.any { line.startMs < (it.endMs ?: 0) && (it.startMs ?: 0) < line.endMs }
             }.map {
                 ContentSegment(
-                    itemId = itemId, attachmentId = attachmentId, kind = SegmentKind.TRANSCRIPT, startMs = it.startMs, endMs = it.endMs,
-                    text = it.text, source = from, uncertain = it.uncertain, createdAt = time,
+                    itemId = itemId, attachmentId = selection.attachmentId, kind = SegmentKind.TRANSCRIPT,
+                    startMs = it.startMs, endMs = it.endMs, text = it.text, source = from, uncertain = it.uncertain,
+                    createdAt = time,
                 )
             },
         )
-        repository.syncTranscript(itemId, attachmentId, if (transcript.partial) PARTIAL else "")
+        val all = knowledge.segments(itemId)
+            .filter { it.kind == SegmentKind.TRANSCRIPT && it.attachmentId == selection.attachmentId }
+        if (last && !whole) {
+            all.filter { it.source.endsWith(UNFINISHED_SOURCE) }
+                .forEach { knowledge.update(it.copy(source = it.source.removeSuffix(UNFINISHED_SOURCE))) }
+        }
+        val note = when {
+            !last -> "Only ${selection.done + 1} of ${ends.size} parts are transcribed."
+            // Any part of this run with an unusable reply leaves the whole transcript partial.
+            transcript.partial || !whole && all.any { !it.edited && it.source.contains(PARTIAL_SOURCE) } -> PARTIAL
+            else -> ""
+        }
+        repository.syncTranscript(itemId, selection.attachmentId, note)
     }
 
     /** Suggestions only: nothing here creates an item, a task or a record. */
@@ -472,11 +556,14 @@ class MediaQueue(
 
     companion object {
         const val MAX_ATTEMPTS = 3
+        const val PAUSED = "Paused by you."
         const val VISION_PROVIDER = "Reading pictures in the cloud works with Cloudflare Workers AI only. " +
             "Choose it in Intelligence settings, or read the text on this phone."
         const val PARTIAL = "The transcript is partial: some of the reply could not be used."
         /** Ends the source of a partial transcript's lines, which is all that outlives "Read again". */
         const val PARTIAL_SOURCE = " · partial"
+        const val UNFINISHED_SOURCE = " · unfinished"
+        const val UNFINISHED = "Only part of this recording is transcribed."
         private const val BUDGET_NOTE = "Today's budget is used"
     }
 }

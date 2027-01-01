@@ -20,6 +20,7 @@ class PdfPages(store: AttachmentStore, file: String, size: Long) : AutoCloseable
     private var closed = false
 
     init {
+        if (!store.exists(file)) throw MediaProblem("The stored file is missing.")
         val descriptor = store.openSeekable(file, size)
         renderer = try {
             PdfRenderer(descriptor)

@@ -36,6 +36,8 @@ data class Draft(
     val text: String,
     val found: Map<String, Int>,
     val truncated: Boolean,
+    /** Characters in the whole text, of which [text] is the start when [truncated]. */
+    val total: Int,
     /** A private item: only a reviewed excerpt may be sent. */
     val excerpt: Boolean,
     val provider: ProviderId,
@@ -73,7 +75,7 @@ class AiQueue(
         val redaction = if (redact || excerpt) Redactor.redact(raw, dropLinks = excerpt) else Redaction(raw, emptyMap(), false)
         val (text, truncated) = Outgoing.fit(redaction.text)
         val provider = settings.provider
-        Draft(text, redaction.found, truncated, excerpt, provider, settings.model(provider), Outgoing.tokens(text))
+        Draft(text, redaction.found, truncated, redaction.text.length, excerpt, provider, settings.model(provider), Outgoing.tokens(text))
     }
 
     /**

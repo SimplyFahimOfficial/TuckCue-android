@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.tuckcue.app.analysis.AudioParts
 import dev.tuckcue.app.analysis.MediaModels
 import dev.tuckcue.app.analysis.MediaPreview
 import dev.tuckcue.app.analysis.Part
@@ -69,7 +70,7 @@ fun SendMediaScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long)
     val hasKey = hasKey(online, preview.provider, version)
     // A new preview has to be confirmed again.
     var reviewed by rememberSaveable(preview.payload.hash) { mutableStateOf(false) }
-    val size = Formatter.formatShortFileSize(LocalContext.current, preview.payload.bytes.size.toLong())
+    val size = Formatter.formatShortFileSize(LocalContext.current, preview.payload.size)
     val picture = remember(preview.payload.hash) {
         if (preview.task == MediaTask.VISION) BitmapFactory.decodeByteArray(preview.payload.bytes, 0, preview.payload.bytes.size) else null
     }
@@ -102,13 +103,34 @@ fun SendMediaScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long)
                 Text(preview.file.name, style = MaterialTheme.typography.bodyLarge)
                 // So the owner can hear what would be sent.
                 PlayerControls(rememberPlayback(preview.file), preview.file.name, video = false)
-                Text(
-                    (if (preview.selection.part == Part.TRACK) "Only the sound of the video" else "The whole recording") +
-                        ": ${clock(preview.payload.durationMs)}, $size. The file name is not sent.",
-                )
+                val sound = if (preview.selection.part == Part.TRACK) "Only the sound of the video" else "The whole recording"
+                val ends = preview.payload.ends
+                if (ends.isEmpty()) {
+                    Text("$sound: ${clock(preview.payload.durationMs)}, $size. The file name is not sent.")
+                } else {
+                    Text(
+                        "$sound, ${clock(ends.last())} long, is sent in ${preview.parts} parts: ${preview.parts} separate " +
+                            "requests, $size and about ${(preview.billedSeconds + 59) / 60} minutes of audio in all. Each part " +
+                            "repeats ${AudioParts.OVERLAP_MS / 1000} seconds of the one before. The file name is not sent.",
+                    )
+                    Text(
+                        "Sending approves exactly these parts. They go one at a time, and you can pause or cancel; " +
+                            "what is already transcribed is kept.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (preview.billedSeconds > preview.secondsLeft) {
+                        Text(
+                            "Today's audio budget has ${preview.secondsLeft / 60} minutes left. The remaining parts wait for " +
+                                "the following days.",
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
                 if (preview.payload.tagged) Text("Tags stored inside the file, such as title or place, are sent too.")
                 Text(
-                    "Counts ${preview.billedSeconds} seconds against today's budget of ${settings.audioMinutes} minutes." +
+                    "Counts ${preview.billedSeconds} seconds against the daily budget of ${settings.audioMinutes} minutes " +
+                        "(${preview.secondsLeft / 60} left today) and ${preview.parts} of " +
+                        "${settings.requestBudget(preview.provider)} daily requests." +
                         if (preview.provider == ProviderId.CLOUDFLARE) {
                             " About ${MediaModels.audioNeurons(preview.billedSeconds)} of the 10,000 free daily neurons."
                         } else {
@@ -157,7 +179,9 @@ fun SendMediaScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long)
                         }
                     }
                 },
-            ) { Text("Send to ${preview.provider.label}") }
+            ) {
+                Text("Send " + (if (preview.parts > 1) "${preview.parts} parts " else "") + "to ${preview.provider.label}")
+            }
         }
     }
 }

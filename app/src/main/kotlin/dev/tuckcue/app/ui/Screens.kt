@@ -326,8 +326,8 @@ private fun androidx.compose.foundation.layout.ColumnScope.Destination(
     Route.id(route, Route.ITEM)?.let { DetailScreen(viewModel, online, it, pickers); return }
     Route.id(route, Route.READER)?.let { ReaderScreen(viewModel, online, it); return }
     Route.id(route, Route.ANALYSE)?.let { AnalyseScreen(viewModel, online, it); return }
-    Route.id(route, Route.MEDIA)?.let { MediaScreen(viewModel, it); return }
-    Route.id(route, Route.PDF)?.let { PdfScreen(viewModel, it); return }
+    Route.id(route, Route.MEDIA)?.let { MediaScreen(viewModel, it, Route.place(route)); return }
+    Route.id(route, Route.PDF)?.let { PdfScreen(viewModel, it, Route.place(route)); return }
     Route.id(route, Route.SEND_MEDIA)?.let { SendMediaScreen(viewModel, online, it); return }
     if (route.startsWith(Route.TYPE)) return TypeScreen(viewModel, route.removePrefix(Route.TYPE))
     Route.id(route, Route.EDIT)?.let { EditorScreen(viewModel, it, pickers); return }
