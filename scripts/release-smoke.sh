@@ -148,9 +148,9 @@ PY
 uri=$(publish "$work/smoke.pdf" "$run.pdf")
 share_file "$uri" application/pdf
 
-search_finds SMOKETEXT 'Image · local complete' 'Pdf · local complete'
+search_finds SMOKETEXT 'Image · ready' 'PDF · ready'
 say "the screenshot was found by a word read from it"
-search_finds QUARTZLANTERN 'Pdf · local complete' 'Image · local complete'
+search_finds QUARTZLANTERN 'PDF · ready' 'Image · ready'
 say "the PDF was found by a word read from it"
 
 # A reminder for tomorrow 09:00, the pickers' default.
@@ -186,7 +186,7 @@ ui tap "$(python3 -c 'import re,sys; print(re.escape(sys.argv[1]))' "$(basename 
 ui form smokepass123 'Restore' 'Passphrase' 1
 ui wait 'Restored 3\. 0 already present\.' 180
 say "restored 3 items into a wiped app"
-search_finds QUARTZLANTERN 'Pdf · local complete' 'Image · local complete'
+search_finds QUARTZLANTERN 'PDF · ready' 'Image · ready'
 
 # Emulator figures for comparison between builds, not a phone's.
 starts=()
@@ -212,8 +212,8 @@ ui tap 'Done'
 sleep 30
 open_app
 ui tap 'Library'
-ui wait 'Url · .*'
-state=$(adb shell cat /sdcard/ui.xml | grep -o 'text="Url · [^"]*"' | head -1 || true)
+ui wait 'Link · .*'
+state=$(adb shell cat /sdcard/ui.xml | grep -o 'text="Link · [^"]*"' | head -1 || true)
 say "retrieval in the release build: ${state:-unknown}"
 
 # Move the clock to just before the restored reminder. Needs a rootable emulator image.

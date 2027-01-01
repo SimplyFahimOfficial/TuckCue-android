@@ -44,7 +44,7 @@ class UiFlowTest {
 
     /** Waits for this item's own row: a status line alone can belong to any other note in the list. */
     private fun waitForRow(title: String) = compose.waitUntil(30_000) {
-        compose.onAllNodes(hasText(title) and hasText("Note · local complete")).fetchSemanticsNodes().isNotEmpty()
+        compose.onAllNodes(hasText(title) and hasText("Note · ready")).fetchSemanticsNodes().isNotEmpty()
     }
 
     @Test
@@ -53,12 +53,12 @@ class UiFlowTest {
         compose.onNodeWithText("Write a note or paste a link").performTextInput(marker)
         compose.onNodeWithText("Save note").performClick()
         waitForRow(marker)
-        compose.onNode(hasText(marker) and hasText("Note · local complete")).performTouchInput { swipeLeft() }
+        compose.onNode(hasText(marker) and hasText("Note · ready")).performTouchInput { swipeLeft() }
         waitFor("Moved to trash.")
         compose.onNodeWithText("Undo").performClick()
         fun trashed() = runBlocking { app.repository.items.all().single { it.body == marker }.deletedAt != null }
         compose.waitUntil(30_000) { !trashed() }
-        waitFor("Note · local complete")
+        waitFor("Note · ready")
         // A row that dismissed itself again would do so at once.
         Thread.sleep(2_000)
         compose.waitForIdle()
@@ -78,7 +78,7 @@ class UiFlowTest {
         // The search box also holds the marker, so wait for the card itself.
         waitForRow("Pay $marker fee tomorrow")
 
-        compose.onNode(hasText("Pay $marker fee tomorrow") and hasText("Note · local complete")).performClick()
+        compose.onNode(hasText("Pay $marker fee tomorrow") and hasText("Note · ready")).performClick()
         waitFor("Suggested: Pay $marker fee tomorrow")
         // The "Saved." message can cover the button on a slow device.
         compose.waitUntil(30_000) { compose.onAllNodesWithText("Saved.").fetchSemanticsNodes().isEmpty() }

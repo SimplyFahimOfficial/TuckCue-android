@@ -236,7 +236,7 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
                         Text(Formatter.formatShortFileSize(context, file.sizeBytes), style = small)
                         val reading = file.status == AnalysisStatus.PENDING || file.status == AnalysisStatus.RUNNING
                         Text(
-                            (if (reading) "waiting to read" else file.status.name.lowercase().replace('_', ' ')) +
+                            (if (reading) "waiting to read" else readingLabel(file.status)) +
                                 if (file.note.isEmpty()) "" else " · ${file.note}",
                             style = small,
                             color = if (file.status == AnalysisStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
