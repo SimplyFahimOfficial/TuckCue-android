@@ -12,6 +12,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
+import dev.tuckcue.app.analysis.AudioParts
 import dev.tuckcue.app.analysis.MediaModels
 import dev.tuckcue.app.analysis.Part
 import dev.tuckcue.app.analysis.ProviderId
@@ -97,6 +98,12 @@ class Payload(
     val height: Int = 0,
     /** The bytes are the stored file as it is, so tags inside it go along. */
     val tagged: Boolean = false,
+    /**
+     * For a recording sent in parts, as planned for review: where each part ends. [bytes] is then
+     * empty, [hash] lists each part's hash and [size] is what they come to together.
+     */
+    val ends: List<Long> = emptyList(),
+    val size: Long = bytes.size.toLong(),
 )
 
 object Pictures {
@@ -105,6 +112,7 @@ object Pictures {
     /** Upright (EXIF applied), software ARGB, no larger than [maxSide]. */
     fun decode(store: AttachmentStore, file: String, size: Long, maxSide: Int): Bitmap {
         if (size > ContentExtractor.MAX_IMAGE_BYTES) throw MediaProblem("The picture is too large to read.")
+        if (!store.exists(file)) throw MediaProblem("The stored file is missing.")
         val bytes = store.read(file).use { it.readBytes() }
         val decoded = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
@@ -145,8 +153,13 @@ fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").dige
 
 private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 
+private fun stored(store: AttachmentStore, file: MediaFile): EncryptedMediaSource {
+    if (!store.exists(file.file)) throw MediaProblem("The stored file is missing.")
+    return store.mediaSource(file.file, file.size)
+}
+
 private fun <T> retrieving(store: AttachmentStore, file: MediaFile, block: (MediaMetadataRetriever) -> T): T =
-    store.mediaSource(file.file, file.size).use { source ->
+    stored(store, file).use { source ->
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(source)
@@ -290,73 +303,162 @@ object MediaTemp {
 
 private const val MAX_SAMPLE = 1 shl 20
 
+/** The first sound track of a file, read from encrypted storage. */
+private class Sound(store: AttachmentStore, file: MediaFile) : AutoCloseable {
+    private val source = stored(store, file)
+    private val extractor = MediaExtractor()
+    val format: MediaFormat
+
+    init {
+        try {
+            extractor.setDataSource(source)
+            val track = (0 until extractor.trackCount).firstOrNull {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+            } ?: throw MediaProblem("This file has no sound.")
+            format = extractor.getTrackFormat(track)
+            extractor.selectTrack(track)
+        } catch (e: Throwable) {
+            close()
+            throw e
+        }
+    }
+
+    /** Only AAC can be cut into files that stand alone. */
+    val splittable get() = format.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_AUDIO_AAC
+
+    /** Each sample from [fromUs] up to [toUs]: its size, time and flags, read into [buffer] if given. */
+    fun samples(fromUs: Long = 0, toUs: Long = Long.MAX_VALUE, buffer: ByteBuffer? = null, each: (Int, Long, Int) -> Unit) {
+        if (fromUs > 0) extractor.seekTo(fromUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        while (true) {
+            val size = if (buffer != null) extractor.readSampleData(buffer, 0) else extractor.sampleSize.toInt()
+            if (size < 0) break
+            val time = extractor.sampleTime.coerceAtLeast(0)
+            if (time >= toUs) break
+            if (time >= fromUs) each(size, time, extractor.sampleFlags)
+            extractor.advance()
+        }
+    }
+
+    override fun close() {
+        extractor.release()
+        source.close()
+    }
+}
+
+/** What one request's sound is identified by: the containers record when they were made, so not those. */
+private class SoundHash {
+    private val digest = MessageDigest.getInstance("SHA-256")
+    private val stamp = ByteBuffer.allocate(8)
+
+    fun add(buffer: ByteBuffer, size: Int, timeUs: Long) {
+        digest.update(buffer.array(), 0, size)
+        digest.update(stamp.putLong(0, timeUs).array())
+    }
+
+    fun hex() = digest.digest().hex()
+}
+
+private fun <T> separating(block: () -> T): T = try {
+    block()
+} catch (e: MediaProblem) {
+    throw e
+} catch (e: IOException) {
+    throw e
+} catch (e: RuntimeException) {
+    throw MediaProblem("The sound of this file could not be separated.")
+}
+
 /**
- * Copies only the sound of a video into a bounded temporary m4a, returns its bytes and deletes it.
- * The container records when it was made, so the hash covers the sound samples instead.
+ * Copies only the sound, or the part of it between [fromMs] and [toMs], into a bounded temporary m4a,
+ * returns its bytes and deletes it. The hash covers the sound samples.
  */
-fun audioTrack(store: AttachmentStore, file: MediaFile, dir: File, maxBytes: Int): Payload {
+fun audioTrack(
+    store: AttachmentStore, file: MediaFile, dir: File, maxBytes: Int, fromMs: Long = 0, toMs: Long = Long.MAX_VALUE,
+): Payload = separating {
     dir.mkdirs()
     val out = File(dir, "${UUID.randomUUID()}.m4a")
-    val extractor = MediaExtractor()
-    var source: EncryptedMediaSource? = null
+    val tooLarge = "The sound of this file is too large to send at once, and only AAC sound can be sent in parts."
+    val whole = fromMs == 0L && toMs == Long.MAX_VALUE
     try {
-        source = store.mediaSource(file.file, file.size)
-        extractor.setDataSource(source)
-        val track = (0 until extractor.trackCount).firstOrNull {
-            extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-        } ?: throw MediaProblem("This video has no sound.")
-        val format = extractor.getTrackFormat(track)
-        extractor.selectTrack(track)
-        val digest = MessageDigest.getInstance("SHA-256")
-        val muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        var written = 0L
-        var first = -1L
-        var last = 0L
-        try {
-            val target = try {
-                muxer.addTrack(format)
-            } catch (e: RuntimeException) {
-                throw MediaProblem("This video's sound is in a format that cannot be separated on this phone.")
+        Sound(store, file).use { sound ->
+            val digest = SoundHash()
+            val muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            var written = 0L
+            var first = -1L
+            var last = 0L
+            try {
+                val target = try {
+                    muxer.addTrack(sound.format)
+                } catch (e: RuntimeException) {
+                    throw MediaProblem("This sound is in a format that cannot be separated on this phone.")
+                }
+                muxer.start()
+                val buffer = ByteBuffer.allocate(MAX_SAMPLE)
+                val info = MediaCodec.BufferInfo()
+                val to = if (toMs == Long.MAX_VALUE) toMs else toMs * 1000
+                sound.samples(fromMs * 1000, to, buffer) { size, time, flags ->
+                    written += size
+                    if (written > maxBytes) throw MediaProblem(tooLarge)
+                    if (first < 0) first = time
+                    last = maxOf(last, time)
+                    val key = if (flags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                    // A later part starts at its own zero, or the file would open with silence.
+                    info.set(0, size, if (whole) time else time - first, key)
+                    muxer.writeSampleData(target, buffer, info)
+                    digest.add(buffer, size, time)
+                }
+                if (written == 0L) throw MediaProblem("This file has no sound.")
+                muxer.stop()
+            } finally {
+                // After a failure release() may itself fail; that must not replace the reason.
+                runCatching { muxer.release() }
             }
-            muxer.start()
-            val buffer = ByteBuffer.allocate(MAX_SAMPLE)
-            val info = MediaCodec.BufferInfo()
-            val stamp = ByteBuffer.allocate(8)
-            while (true) {
-                val size = extractor.readSampleData(buffer, 0)
-                if (size < 0) break
-                written += size
-                if (written > maxBytes) throw MediaProblem("The sound of this video is too large to send.")
-                val time = extractor.sampleTime.coerceAtLeast(0)
-                if (first < 0) first = time
-                last = maxOf(last, time)
-                val key = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-                info.set(0, size, time, key)
-                muxer.writeSampleData(target, buffer, info)
-                digest.update(buffer.array(), 0, size)
-                digest.update(stamp.putLong(0, time).array())
-                extractor.advance()
-            }
-            if (written == 0L) throw MediaProblem("This video has no sound.")
-            muxer.stop()
-        } finally {
-            // After a failure release() may itself fail; that must not replace the reason.
-            runCatching { muxer.release() }
+            val format = sound.format
+            val duration = if (whole && format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else last - first
+            if (out.length() > maxBytes) throw MediaProblem(tooLarge)
+            Payload(out.readBytes(), digest.hex(), "m4a", durationMs = (duration / 1000).coerceAtLeast(1))
         }
-        val duration = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else last - first
-        if (out.length() > maxBytes) throw MediaProblem("The sound of this video is too large to send.")
-        return Payload(out.readBytes(), digest.digest().hex(), "m4a", durationMs = (duration / 1000).coerceAtLeast(1))
-    } catch (e: MediaProblem) {
-        throw e
-    } catch (e: IOException) {
-        throw e
-    } catch (e: RuntimeException) {
-        throw MediaProblem("The sound of this video could not be separated.")
     } finally {
-        extractor.release()
-        source?.close()
         out.delete()
     }
+}
+
+/** Where to cut a long recording and what each part holds. Null if its sound cannot be cut. */
+private fun parts(store: AttachmentStore, file: MediaFile, provider: ProviderId, durationMs: Long): Payload? = separating {
+    // Below the limit by enough for the container around the samples.
+    val planner = AudioParts.Planner(MediaModels.maxAudioBytes(provider) * 9L / 10)
+    Sound(store, file).use { sound ->
+        if (!sound.splittable) return@separating null
+        sound.samples { size, time, _ -> planner.add(time / 1000, size) }
+    }
+    val ends = planner.ends(durationMs)
+    val hashes = List(ends.size) { SoundHash() }
+    var total = 0L
+    Sound(store, file).use { sound ->
+        val buffer = ByteBuffer.allocate(MAX_SAMPLE)
+        var part = 0
+        sound.samples(buffer = buffer) { size, time, _ ->
+            while (part < ends.lastIndex && time >= ends[part] * 1000) part++
+            hashes[part].add(buffer, size, time)
+            total += size
+            // The end of a part is also the overlap of the next.
+            if (part < ends.lastIndex && time >= AudioParts.from(ends, part + 1) * 1000) {
+                hashes[part + 1].add(buffer, size, time)
+                total += size
+            }
+        }
+    }
+    val sent = AudioParts.seconds(provider, ends).sum() * 1000
+    Payload(ByteArray(0), hashes.joinToString(",") { it.hex() }, "m4a", durationMs = sent, ends = ends, size = total)
+}
+
+/** The one approved part of [selection] that is next to be sent. */
+private fun part(store: AttachmentStore, file: MediaFile, selection: Selection, provider: ProviderId, tmp: File): Payload {
+    val ends = selection.ends
+    val from = AudioParts.from(ends, selection.done)
+    val to = if (selection.done == ends.lastIndex) Long.MAX_VALUE else ends[selection.done]
+    val sound = audioTrack(store, file, tmp, MediaModels.maxAudioBytes(provider), from, to)
+    return Payload(sound.bytes, sound.hash, sound.extension, durationMs = ends[selection.done] - from)
 }
 
 /** Builds exactly what [selection] of [file] would send. Nothing here uses the network. */
@@ -382,22 +484,44 @@ fun payload(store: AttachmentStore, file: MediaFile, selection: Selection, provi
         }
         Part.AUDIO -> {
             if (file.kind != Kind.AUDIO) throw MediaProblem("This is not a recording.")
-            val extension = MediaModels.extensionFor(file.mime) ?: file.name.substringAfterLast('.', "").lowercase()
-            if (provider == ProviderId.GROQ && extension !in MediaModels.GROQ_FORMATS) {
-                throw MediaProblem("GroqCloud does not accept this audio format.")
+            if (selection.ends.isNotEmpty()) {
+                part(store, file, selection, provider, tmp)
+            } else {
+                val extension = MediaModels.extensionFor(file.mime) ?: file.name.substringAfterLast('.', "").lowercase()
+                val max = MediaModels.maxAudioBytes(provider)
+                val duration = durationMs(store, file)
+                val long = duration > AudioParts.PART_MS || file.size > max
+                (if (long) parts(store, file, provider, duration) else null) ?: run {
+                    if (file.size > max) {
+                        throw MediaProblem(
+                            "The recording is larger than the ${max / 1_000_000} MB that can be sent at once, and only " +
+                                "AAC sound (m4a, mp4, aac) can be sent in parts.",
+                        )
+                    }
+                    if (provider == ProviderId.GROQ && extension !in MediaModels.GROQ_FORMATS) {
+                        throw MediaProblem("GroqCloud does not accept this audio format.")
+                    }
+                    recording(store, file, extension, max, duration, tmp)
+                }
             }
-            val max = MediaModels.maxAudioBytes(provider)
-            if (file.size > max) throw MediaProblem("The recording is larger than the ${max / 1_000_000} MB that can be sent.")
-            recording(store, file, extension, max, tmp)
         }
         Part.TRACK -> {
             if (file.kind != Kind.VIDEO) throw MediaProblem("This is not a video.")
-            audioTrack(store, file, tmp, MediaModels.maxAudioBytes(provider))
+            if (selection.ends.isNotEmpty()) {
+                part(store, file, selection, provider, tmp)
+            } else {
+                val duration = durationMs(store, file)
+                // A video's size is mostly its pictures, so a large one is measured part by part.
+                val long = duration > AudioParts.PART_MS || file.size > MediaModels.maxAudioBytes(provider)
+                (if (long) parts(store, file, provider, duration) else null)
+                    ?: audioTrack(store, file, tmp, MediaModels.maxAudioBytes(provider))
+            }
         }
     }
 
-private fun recording(store: AttachmentStore, file: MediaFile, extension: String, maxBytes: Int, tmp: File): Payload {
-    val duration = durationMs(store, file)
+private fun recording(
+    store: AttachmentStore, file: MediaFile, extension: String, maxBytes: Int, duration: Long, tmp: File,
+): Payload {
     val original = store.read(file.file).use { it.readBytes() }
     val mp4 = original.size > 8 && String(original, 4, 4, Charsets.ISO_8859_1) == "ftyp"
     // MP4 and AAC are rewritten with the sound samples alone, as a video's sound is.

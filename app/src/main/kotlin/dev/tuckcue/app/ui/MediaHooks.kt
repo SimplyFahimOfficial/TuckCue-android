@@ -20,6 +20,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tuckcue.app.App
 import dev.tuckcue.app.analysis.AiQueue
+import dev.tuckcue.app.analysis.MediaQueue
+import dev.tuckcue.app.analysis.Selection
 import dev.tuckcue.app.analysis.ProviderId
 import dev.tuckcue.app.extract.mediaFiles
 import dev.tuckcue.app.storage.Attachment
@@ -82,15 +84,25 @@ fun MediaJobPanel(job: MediaJob) {
                 style = MaterialTheme.typography.titleSmall,
             )
             Text(job.note.ifEmpty { "Queued." }, style = MaterialTheme.typography.bodySmall)
-            if (job.nextAttemptAt != AiQueue.NEVER) LinearProgressIndicator(Modifier.fillMaxWidth())
+            val selection = Selection.parse(job.selection)
+            val parts = selection?.ends?.size ?: 0
+            if (parts > 0) {
+                Text("${selection!!.done} of $parts parts transcribed.", style = MaterialTheme.typography.bodySmall)
+                LinearProgressIndicator({ selection.done.toFloat() / parts }, Modifier.fillMaxWidth())
+            } else if (job.nextAttemptAt != AiQueue.NEVER) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                 TextButton(onClick = {
                     app.scope.launch {
                         if (app.online.media.retry(job.itemId, job.requestId)) app.online.kick()
                     }
-                }) { Text("Retry now") }
+                }) { Text(if (job.note == MediaQueue.PAUSED) "Resume" else "Retry now") }
+                if (parts > 0 && job.nextAttemptAt != AiQueue.NEVER) {
+                    TextButton(onClick = { app.scope.launch { app.online.media.pause(job.itemId, job.requestId) } }) { Text("Pause") }
+                }
                 TextButton(onClick = { app.scope.launch { app.online.media.cancel(job.itemId, job.requestId) } }) {
-                    Text(if (job.nextAttemptAt == AiQueue.NEVER) "Dismiss" else "Cancel")
+                    Text(if (job.nextAttemptAt == AiQueue.NEVER && job.note != MediaQueue.PAUSED) "Dismiss" else "Cancel")
                 }
             }
         }
