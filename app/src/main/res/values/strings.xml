@@ -9,6 +9,7 @@
     <string name="action_snooze">Snooze 10 min</string>
     <string name="action_later">Pick time</string>
     <string name="channel_briefing">Daily briefing</string>
+    <string name="channel_resurfacing">Weekly summary and suggestions</string>
     <string name="briefing_title">Today in TuckCue</string>
     <string name="weekly_title">Your week in TuckCue</string>
     <string name="action_not_again">Not again: %1$s</string>

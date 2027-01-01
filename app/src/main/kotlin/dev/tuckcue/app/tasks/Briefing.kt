@@ -44,6 +44,8 @@ object Briefing {
     const val ACTION = "dev.tuckcue.app.BRIEFING"
     const val ACTION_DISMISS = "dev.tuckcue.app.DISMISS_SUGGESTION"
     private const val CHANNEL = "briefing"
+    /** The weekly summary and suggestions on their own, so they can be silenced without the daily counts. */
+    private const val RESURFACING = "resurfacing"
     private const val NOTIFICATION = -1
 
     private fun prefs(context: Context) = context.getSharedPreferences("briefing", Context.MODE_PRIVATE)
@@ -158,10 +160,8 @@ object Briefing {
         val picks = if (!resurfacing.on) emptyList() else {
             Resurfacing.load(db, if (weekly) 3 else 1, millis, zone, unseenSince = millis - Resurfacing.REPEAT_DAYS * 86_400_000L)
         }
-        val lines = listOfNotNull(
-            if (daily) counts(db, today, zone).line() else null,
-            if (weekly) weekLine(db, today, zone) else null,
-        ).filter { it.isNotEmpty() }.toMutableList()
+        val due = if (daily) counts(db, today, zone).line() else ""
+        val lines = listOf(due, if (weekly) weekLine(db, today, zone) else "").filter { it.isNotEmpty() }.toMutableList()
         prefs(context).edit().putLong("last", today.toEpochDay())
             .apply { if (weekly) putLong("lastWeekly", today.toEpochDay()) }.apply()
         schedule(context)
@@ -174,20 +174,28 @@ object Briefing {
             if (picks.isNotEmpty()) {
                 lines += if (named) picks.joinToString("\n") { "${it.reason.label}: ${it.title}" } else "${picks.size} to look at again"
             }
-            post(context, if (weekly) R.string.weekly_title else R.string.briefing_title, lines.joinToString("\n"), if (named) picks else emptyList())
+            // Anything with today's counts stays on the briefing's channel.
+            val channel = if (due.isNotEmpty()) CHANNEL else RESURFACING
+            val title = if (weekly) R.string.weekly_title else R.string.briefing_title
+            post(context, channel, title, lines.joinToString("\n"), if (named) picks else emptyList())
         }
     }
 
-    private fun post(context: Context, title: Int, text: String, named: List<Pick>) {
+    private fun post(context: Context, channel: String, title: Int, text: String, named: List<Pick>) {
         val notifications = context.getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(
             NotificationChannel(CHANNEL, context.getString(R.string.channel_briefing), NotificationManager.IMPORTANCE_DEFAULT),
+        )
+        // Whoever had silenced the one channel before it was split keeps both silent.
+        val importance = notifications.getNotificationChannel(CHANNEL).importance
+        notifications.createNotificationChannel(
+            NotificationChannel(RESURFACING, context.getString(R.string.channel_resurfacing), importance),
         )
         val open = PendingIntent.getActivity(
             context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        fun base() = Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_notification)
+        fun base() = Notification.Builder(context, channel).setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(context.getString(title)).setContentIntent(open)
         val notification = base().setContentText(text.replace("\n", " · ")).setStyle(Notification.BigTextStyle().bigText(text))
             .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(base().build()).setAutoCancel(true)
