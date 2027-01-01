@@ -49,7 +49,7 @@ object Multilingual {
         word.all { it in 'a'..'z' } && word.length > 3 -> listOfNotNull(
             when {
                 word.endsWith("ies") -> word.dropLast(3) + "y"
-                word.endsWith("oes") -> word.dropLast(2)
+                listOf("oes", "ches", "shes", "sses", "xes").any(word::endsWith) -> word.dropLast(2)
                 word.endsWith("s") && !word.endsWith("ss") -> word.dropLast(1)
                 else -> null
             },
@@ -59,7 +59,7 @@ object Multilingual {
     }
 
     /** True if [word], written in an Indic script, has a sound key that starts with [key]. */
-    fun sounds(word: String, key: String): Boolean = key(word).let { if (key.length <= 2) it == key else it.startsWith(key) }
+    fun sounds(word: String, key: String): Boolean = key(word).let { if (key.length <= 3) it == key else it.startsWith(key) }
 
     /** The folded form two spellings of the same sound share: "aloo", "alu", "आलू" and "আলু" are all "alu". */
     fun key(word: String): String {

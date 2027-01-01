@@ -44,7 +44,8 @@ class InvalidResponseException(reason: String) : Exception(reason)
 /**
  * Model output is untrusted data. A reply with the wrong shape, types or lengths is rejected whole. A
  * fact whose quoted words, name or number are not in the content is left out, so every fact shown can
- * be traced to what was actually sent.
+ * be traced to what was actually sent. A description stating a number or currency its quote does not
+ * is replaced by the quote.
  */
 object ResponseValidator {
     const val SCHEMA_VERSION = 2
@@ -117,7 +118,9 @@ object ResponseValidator {
             } else {
                 // A date the quoted words do not spell out in full (say "Friday") was worked out, so it is not kept.
                 val stated = date?.takeIf { it in statedDates(quoted) }
-                AiFact(type, text.trim(), number?.toPlainString(), currency, stated?.toString(), time?.toString(), quote.trim())
+                val shown = if (type in NAMED || saysNoMore(normalize(text), quoted)) text else quote.take(500)
+                val money = currency?.takeIf { it in currencies(quoted) || Regex("(?<!\\p{L})${it.lowercase()}(?!\\p{L})") in quoted }
+                AiFact(type, shown.trim(), number?.toPlainString(), money, stated?.toString(), time?.toString(), quote.trim())
             }
         }
         val category = root.text("category", 30, optional = true)?.lowercase()
@@ -166,8 +169,8 @@ object ResponseValidator {
     private val MONTH_DAY = Regex("\\b$MONTH[\\s-]+(\\d{1,2})(?:st|nd|rd|th)?[\\s,]*(\\d{4})(?!\\d)")
 
     /**
-     * Every date the words state with day, month and year. A numeric date counts as either day/month or
-     * month/day. shortcut: English month names and numeric forms only; dates written in Hindi or Bengali
+     * Every date the words state with day, month and year. A numeric date is read day/month, or month/day
+     * only when the second part cannot be a month. shortcut: English month names and numeric forms only; dates written in Hindi or Bengali
      * words are dropped, add their month names when the source text needs them.
      */
     fun statedDates(normalized: String): Set<LocalDate> {
@@ -179,8 +182,9 @@ object ResponseValidator {
         ISO.findAll(normalized).forEach { add(it.groupValues[1], it.groupValues[2].toInt(), it.groupValues[3]) }
         NUMERIC.findAll(normalized).forEach {
             val (a, b, year) = it.destructured
+            // Day first, as on the phone; month first only when it cannot be read that way.
             add(year, b.toInt(), a)
-            add(year, a.toInt(), b)
+            if (b.toInt() > 12) add(year, a.toInt(), b)
         }
         DAY_MONTH.findAll(normalized).forEach { add(it.groupValues[3], month(it.groupValues[2]), it.groupValues[1]) }
         MONTH_DAY.findAll(normalized).forEach { add(it.groupValues[3], month(it.groupValues[1]), it.groupValues[2]) }
@@ -219,8 +223,40 @@ object ResponseValidator {
         return found
     }
 
-    private fun states(written: List<String>, number: BigDecimal): Boolean = written.any {
-        WRITTEN_NUMBER.matches(it) && it.filterNot { c -> c == ',' || c == '\'' || c == ' ' }.toBigDecimalOrNull()?.compareTo(number) == 0
+    private fun states(written: List<String>, number: BigDecimal): Boolean = written.any { value(it)?.compareTo(number) == 0 }
+
+    private fun value(written: String): BigDecimal? =
+        written.takeIf(WRITTEN_NUMBER::matches)?.filterNot { it == ',' || it == '\'' || it == ' ' }?.toBigDecimalOrNull()
+
+    /** Marks of money, each with the codes it can stand for. */
+    private val CURRENCIES = listOf(
+        "₹|(?<!\\p{L})rs(?!\\p{L})|\\brupees?\\b|रुपये|रुपए" to setOf("INR", "PKR", "LKR", "NPR"),
+        "(?<!\\p{L})inr(?!\\p{L})" to setOf("INR"),
+        "টাকা" to setOf("INR", "BDT"),
+        "৳|(?<!\\p{L})bdt(?!\\p{L})|\\btaka\\b" to setOf("BDT"),
+        "\\$|\\bdollars?\\b" to setOf("USD", "AUD", "CAD", "NZD", "SGD", "HKD"),
+        "(?<!\\p{L})usd(?!\\p{L})" to setOf("USD"),
+        "€|(?<!\\p{L})eur(?!\\p{L})|\\beuros?\\b" to setOf("EUR"),
+        "£|(?<!\\p{L})gbp(?!\\p{L})" to setOf("GBP"),
+        "¥" to setOf("JPY", "CNY"),
+    ).map { (pattern, codes) -> Regex(pattern) to codes }
+
+    private fun currencies(normalized: String): Set<String> = CURRENCIES.filter { it.first in normalized }.flatMapTo(HashSet()) { it.second }
+
+    /** True if [text] states no number or currency that [quoted] does not; both normalised. */
+    private fun saysNoMore(text: String, quoted: String): Boolean {
+        val written = NUMERIC_TOKEN.findAll(quoted).map { it.value }.toList()
+        val dates = statedDates(quoted)
+        // A date written another way is the same date.
+        val values = written.mapNotNull(::value) + dates.flatMap { listOf(it.dayOfMonth, it.year) }.map(Int::toBigDecimal)
+        val rest = listOf(ISO, NUMERIC).fold(text) { left, form ->
+            form.replace(left) { if (statedDates(it.value).let { day -> day.isNotEmpty() && dates.containsAll(day) }) " " else it.value }
+        }
+        val numbers = NUMERIC_TOKEN.findAll(rest).all { match ->
+            match.value in written || value(match.value)?.let { number -> values.any { it.compareTo(number) == 0 } } == true
+        }
+        val quotedMoney = currencies(quoted)
+        return numbers && CURRENCIES.all { (mark, codes) -> mark !in text || codes.any { it in quotedMoney } }
     }
 
     /** A string, or null or absent where [optional]: the prompt-only provider may leave out null keys. */

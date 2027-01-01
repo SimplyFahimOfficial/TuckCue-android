@@ -313,10 +313,11 @@ interface OnlineDao {
 
 /** The words of a stored recipe, without its JSON. */
 object SourceText {
-    fun recipe(json: String): List<String> {
+    /** [named] false leaves out the recipe's name, which is usually the page's title. */
+    fun recipe(json: String, named: Boolean = true): List<String> {
         if (json.isEmpty()) return emptyList()
         val recipe = runCatching { kotlinx.serialization.json.Json.decodeFromString(dev.tuckcue.app.sources.Recipe.serializer(), json) }
             .getOrNull() ?: return emptyList()
-        return listOf(recipe.name) + recipe.ingredients + recipe.steps
+        return listOfNotNull(recipe.name.takeIf { named }) + recipe.ingredients + recipe.steps
     }
 }

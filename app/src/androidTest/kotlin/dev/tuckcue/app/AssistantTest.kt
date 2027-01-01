@@ -1,5 +1,9 @@
 package dev.tuckcue.app
 
+import dev.tuckcue.app.storage.SegmentKind
+import dev.tuckcue.app.storage.EntryFields
+import dev.tuckcue.app.storage.ContentSegment
+import dev.tuckcue.app.storage.AnalysisStatus
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.tuckcue.app.assistant.Answer
 import dev.tuckcue.app.assistant.Assistant
@@ -127,5 +131,72 @@ class AssistantTest {
         assertEquals(setOf("Forgotten note", "Due soon"), Resurfacing.load(library.db, 5).map { it.title }.toSet())
         repository.knowledge.put(Resurfaced(old.id, now, dismissed = true))
         assertEquals(listOf("Due soon"), Resurfacing.load(library.db, 5).map { it.title })
+    }
+
+    @Test
+    fun anExcludedWordLeavesItsItemsOut(): Unit = runBlocking {
+        add("Plain dal", "lentils and cumin", type = EntryType.RECIPE)
+        add("Onion soup", "onions and stock", type = EntryType.RECIPE)
+        add("Pyaz pakora", "प्याज and besan", type = EntryType.RECIPE)
+        add("Onionskin paper cake", "onionskin", type = EntryType.RECIPE)
+        assertEquals(setOf("Plain dal", "Onionskin paper cake"), ask("recipes without onion").titles())
+    }
+
+    @Test
+    fun completedTasksAreFoundByWhenTheyWereFinished(): Unit = runBlocking {
+        val yesterday = add("Finished yesterday", kind = Kind.TASK, due = today.toEpochDay() - 40)
+        repository.setDone(yesterday.id, true, now - 86_400_000)
+        val old = add("Finished long ago", kind = Kind.TASK, due = today.toEpochDay() - 1)
+        repository.setDone(old.id, true, now - 40L * 86_400_000)
+        val answer = ask("tasks I completed yesterday")
+        assertEquals(setOf("Finished yesterday"), answer.titles())
+        assertTrue(answer.hits.single().why.startsWith("Finished "))
+        // An open start is allowed.
+        assertEquals(setOf("Finished long ago"), ask("tasks I completed more than 2 weeks ago").titles())
+    }
+
+    @Test
+    fun aDateTypedOnAnEventOrProjectIsADate(): Unit = runBlocking {
+        val soon = today.plusWeeks(1).with(java.time.DayOfWeek.WEDNESDAY)
+        suspend fun entry(title: String, type: EntryType, date: LocalDate) {
+            val item = add(title)
+            repository.knowledge.put(Entry(item.id, type, fields = EntryFields.write(mapOf("date" to date.toString())), updatedAt = now))
+        }
+        entry("Fair", EntryType.EVENT, soon)
+        entry("Far fair", EntryType.EVENT, soon.plusWeeks(5))
+        entry("Shed", EntryType.PROJECT, soon)
+        // A publication date is not something due.
+        entry("Paper", EntryType.ARTICLE, soon)
+        assertEquals(setOf("Fair"), ask("what events are next week").titles())
+        val deadlines = ask("deadlines next week")
+        assertEquals(setOf("Fair", "Shed"), deadlines.titles())
+        assertTrue(deadlines.hits.all { it.why.startsWith("Event on ") || it.why.startsWith("Target date ") })
+        assertEquals(setOf("Fair", "Far fair", "Shed"), ask("deadlines").titles())
+        val ahead = library.db.knowledge().datedBetween(today.toEpochDay(), today.toEpochDay() + 14)
+        assertTrue(ahead.toString(), ahead.size == 2 && ahead.all { it.day == soon.toEpochDay() })
+        val current = library.db.knowledge().current(today.toEpochDay(), today.toEpochDay() + 14, Long.MAX_VALUE)
+        assertEquals(setOf("Fair", "Shed"), current.map { it.title }.toSet())
+    }
+
+    @Test
+    fun aSummaryOfAPartlyReadItemSaysSo(): Unit = runBlocking {
+        val whole = add("Whole", "One full sentence here.")
+        val part = add("Half read", "Another sentence here.")
+        repository.items.update(repository.items.get(part.id)!!.copy(analysisStatus = AnalysisStatus.PARTIAL))
+        val long = add("Very long", "word ".repeat(13_000))
+        val assistant = Assistant(repository)
+        assertEquals(null, assistant.summarize(whole.id).note)
+        assertTrue(assistant.summarize(part.id).note.orEmpty().startsWith("Incomplete"))
+        assertTrue(assistant.summarize(long.id).note.orEmpty().startsWith("Incomplete"))
+    }
+
+    @Test
+    fun anAiReadingIsNotSummarisedAsTheItemsOwnWords(): Unit = runBlocking {
+        val photo = add("Photo", kind = Kind.IMAGE, extracted = "Sign says closed today.")
+        repository.knowledge.insert(
+            ContentSegment(itemId = photo.id, kind = SegmentKind.VISION, text = "Description: guessedthing", source = "synthetic", createdAt = now),
+        )
+        val sentences = Assistant(repository).summarize(photo.id).summary.single().sentences
+        assertTrue(sentences.toString(), sentences.none { "guessedthing" in it })
     }
 }

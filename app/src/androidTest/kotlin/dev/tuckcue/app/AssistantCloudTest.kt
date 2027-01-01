@@ -1,5 +1,8 @@
 package dev.tuckcue.app
 
+import dev.tuckcue.app.storage.SegmentKind
+import dev.tuckcue.app.storage.ContentSegment
+import org.junit.Assert.assertNull
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.tuckcue.app.analysis.HttpReply
 import dev.tuckcue.app.analysis.ProviderId
@@ -77,7 +80,8 @@ class AssistantCloudTest {
         val items = library()
         val preview = answers.preview("when", listOf("exam"), listOf(items[0].id))
         fixture.transport.replies.add(answer("See [S9].", "S9"))
-        assertTrue(answers.send(preview, preview.excerpts) is CloudResult.Refused)
+        val result = answers.send(preview, preview.excerpts) as CloudResult.Refused
+        assertEquals("The reply was discarded: The reply cites a source that was not sent.", result.reason)
     }
 
     @Test
@@ -123,5 +127,40 @@ class AssistantCloudTest {
         val used = repository.online.usage(Budget.day(fixture.time), ProviderId.GROQ.name)!!
         assertEquals(1, used.requests)
         assertEquals(120L to 30L, used.inputTokens to used.outputTokens)
+    }
+
+    @Test
+    fun aRateLimitCoolsDownForAsLongAsAskedAndSpendsNoTokens(): Unit = runBlocking {
+        val items = library()
+        val preview = answers.preview("when", listOf("exam"), listOf(items[0].id))
+        fixture.transport.replies.add(HttpReply(429, "", retryAfterSeconds = 90))
+        assertTrue(answers.send(preview, preview.excerpts) is CloudResult.Refused)
+        assertEquals(fixture.time + 90_000, fixture.settings.coolUntil(ProviderId.GROQ))
+        assertNull(fixture.settings.paused(ProviderId.GROQ))
+        val used = repository.online.usage(Budget.day(fixture.time), ProviderId.GROQ.name)!!
+        assertEquals(0L to 0L, used.inputTokens to used.outputTokens)
+    }
+
+    @Test
+    fun aRejectedKeyPausesTheProviderAndSpendsNoTokens(): Unit = runBlocking {
+        val items = library()
+        val preview = answers.preview("when", listOf("exam"), listOf(items[0].id))
+        fixture.transport.replies.add(HttpReply(401, ""))
+        val result = answers.send(preview, preview.excerpts) as CloudResult.Refused
+        assertEquals("The key or account ID was rejected.", result.reason)
+        assertEquals(result.reason, fixture.settings.paused(ProviderId.GROQ))
+        val used = repository.online.usage(Budget.day(fixture.time), ProviderId.GROQ.name)!!
+        assertEquals(0L to 0L, used.inputTokens to used.outputTokens)
+    }
+
+    @Test
+    fun aPrivateExcerptCarriesNoBareLinkAndNoAiReading(): Unit = runBlocking {
+        fixture.cloud()
+        val item = add("Hidden", "Fee due, see www.privatehost.example and files.example.com/secretpath", Privacy.PRIVATE)
+        repository.knowledge.insert(
+            ContentSegment(itemId = item.id, kind = SegmentKind.VISION, text = "Description: guessedthing", source = "synthetic", createdAt = 1),
+        )
+        val text = answers.preview("fee", listOf("fee"), listOf(item.id)).excerpts.single().text
+        listOf("privatehost", "secretpath", "guessedthing").forEach { assertFalse(text, it in text) }
     }
 }

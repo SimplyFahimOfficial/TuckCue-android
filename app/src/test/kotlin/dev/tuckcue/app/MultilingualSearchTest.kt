@@ -54,15 +54,15 @@ class MultilingualSearchTest {
 
     // ---- Evaluation: what keyword and transliteration search finds without a semantic model.
 
-    /** The index entry and FTS5's prefix matching, as Repository and SearchQuery build them. */
+    /** The index entry as Repository builds it, matched by the terms and prefix marks SearchQuery gives FTS5. */
     private fun finds(document: String, query: String): Boolean {
         val normal = LocalAnalyzer.normalize(document)
         val tokens = (normal + " " + Multilingual.indexForms(normal)).lowercase().split(Regex("[^\\p{L}\\p{M}\\p{N}\\p{Co}]+"))
-        return SearchQuery.parse(query).terms.map(Multilingual::expand).all { group ->
-            group.any { term ->
-                val word = term.removeSuffix(Multilingual.EXACT.toString()).lowercase()
-                val prefix = word == term.lowercase() && !(word.startsWith(Multilingual.MARK) && word.length <= 3)
-                tokens.any { if (prefix) it.startsWith(word) else it == word }
+        val expression = SearchQuery.matchExpression(SearchQuery.parse(query).terms.map(Multilingual::expand))
+        return expression.split(" AND ").all { group ->
+            Regex("\"([^\"]*)\"(\\*?)").findAll(group).any { term ->
+                val (word, prefix) = term.destructured
+                tokens.any { if (prefix.isEmpty()) it == word.lowercase() else it.startsWith(word.lowercase()) }
             }
         }
     }
@@ -151,5 +151,23 @@ class MultilingualSearchTest {
             assertEquals(report, wanted[kind], found[kind])
         }
         for (kind in listOf("translation not listed", "English loanword", "conceptual")) assertEquals(report, 0, found[kind])
+    }
+
+    @Test
+    fun englishPluralsOfHissingSoundsDropBothLetters() {
+        for ((plural, singular) in listOf("dishes" to "dish", "boxes" to "box", "matches" to "match", "glasses" to "glass")) {
+            val found = Multilingual.expand(plural)
+            assertTrue("$found", singular in found && singular + "e" !in found)
+        }
+        assertTrue("size" in Multilingual.expand("sizes"))
+    }
+
+    @Test
+    fun aShortSoundKeyMatchesOnlyTheWholeSound() {
+        val key = "${Multilingual.MARK}buk"
+        assertTrue(key in Multilingual.expand("book"))
+        val match = SearchQuery.matchExpression(listOf(Multilingual.expand("book")))
+        assertTrue(match, "\"$key\"" in match && "\"$key\"*" !in match)
+        assertTrue(Snippet.matches("तेज़ बुखार है", Multilingual.expand("book")).isEmpty())
     }
 }

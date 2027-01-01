@@ -1,6 +1,7 @@
 package dev.tuckcue.app
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.tuckcue.app.search.Multilingual
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import kotlinx.coroutines.runBlocking
@@ -45,6 +46,9 @@ class TransliteratedSearchTest {
         val (query, results) = repository.search("recpie")
         assertEquals(1, results.size)
         assertTrue("recipe" in query.matched)
+        // The sound key of the typed word is searched; none from the index is offered as a correction of it.
+        val offered = query.matched - Multilingual.expand("recpie").toSet()
+        assertTrue("$offered", offered.isNotEmpty() && offered.none { Multilingual.MARK in it })
         assertEquals(emptySet<String>(), titles("qqqqqqq"))
     }
 

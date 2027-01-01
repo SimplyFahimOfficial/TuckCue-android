@@ -139,12 +139,13 @@ data class SearchQuery(
     companion object {
         /**
          * Quoting every term keeps user input from being read as FTS5 query syntax. Terms match as
-         * prefixes, except whole-word synonyms and sound keys too short to be told apart.
+         * prefixes, except whole-word synonyms and sound keys of three letters or fewer, which would also
+         * find unrelated words ("book" and "bukhar").
          */
         fun matchExpression(termGroups: List<List<String>>): String = termGroups.joinToString(" AND ") { group ->
             group.joinToString(" OR ", "(", ")") {
                 val word = it.removeSuffix(Multilingual.EXACT.toString())
-                val prefix = word == it && !(word.startsWith(Multilingual.MARK) && word.length <= 3)
+                val prefix = word == it && !(word.startsWith(Multilingual.MARK) && word.length <= 4)
                 "\"${word.replace("\"", "\"\"")}\"" + if (prefix) "*" else ""
             }
         }

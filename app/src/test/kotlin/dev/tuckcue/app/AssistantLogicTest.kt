@@ -1,5 +1,9 @@
 package dev.tuckcue.app
 
+import dev.tuckcue.app.storage.Privacy
+import dev.tuckcue.app.analysis.ProviderId
+import dev.tuckcue.app.assistant.Excerpt
+import dev.tuckcue.app.assistant.CloudPreview
 import dev.tuckcue.app.analysis.InvalidResponseException
 import dev.tuckcue.app.assistant.AnswerValidator
 import dev.tuckcue.app.assistant.Reason
@@ -118,5 +122,16 @@ class AssistantLogicTest {
         assertEquals(2, summary.size)
         assertTrue(summary.all { it in text && "photosynthesis" in it.lowercase() })
         assertEquals(emptyList<String>(), Summarizer.summarize("", 2))
+    }
+
+    @Test
+    fun privateExcerptsStartUnticked() {
+        fun excerpt(id: String, privacy: Privacy) = Excerpt(id, 1, "uuid", 1, privacy, "label", "text")
+        val preview = CloudPreview(
+            "question", listOf(excerpt("S1", Privacy.PRIVATE), excerpt("S2", Privacy.PREVIEW), excerpt("S3", Privacy.PUBLIC)),
+            emptyList(), ProviderId.GROQ, "model", 0,
+        )
+        assertEquals(setOf("S2", "S3"), preview.defaultIncluded)
+        assertTrue(preview.excerpts.filter { it.isPrivate }.none { it.id in preview.defaultIncluded })
     }
 }

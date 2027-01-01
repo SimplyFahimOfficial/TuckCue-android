@@ -5,7 +5,7 @@ package dev.tuckcue.app.assistant
  * words recur in it. Nothing is rewritten, so nothing can be invented.
  */
 object Summarizer {
-    private const val LIMIT = 60_000
+    const val LIMIT = 60_000
     private const val LENGTH = 300
 
     fun summarize(text: String, count: Int): List<String> {

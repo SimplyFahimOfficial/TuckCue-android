@@ -37,6 +37,11 @@ object Redactor {
 
     private val LINK = Regex("(?i)\\bhttps?://[^\\s<>\"']+")
 
+    /** A link written without its scheme: "www.host.tld" or "host.tld/path". Email addresses are left to their rule. */
+    private val BARE_LINK = Regex(
+        "(?i)(?<![\\p{L}\\p{N}@._-])(?:www\\.[^\\s<>\"']+|(?:[\\p{L}\\p{N}-]+\\.)+\\p{L}{2,}(?::\\d+)?/[^\\s<>\"']*)",
+    )
+
     /** [dropLinks] removes whole links; otherwise only their query and fragment, which often carry tokens. */
     fun redact(text: String, dropLinks: Boolean = false): Redaction {
         val found = LinkedHashMap<String, Int>()
@@ -50,6 +55,7 @@ object Redactor {
                 else -> match.value
             }
         }
+        if (dropLinks) out = BARE_LINK.replace(out) { "[link]".also { found.merge("link", 1, Int::plus) } }
         // Links are set aside so their path digits are not read as numbers.
         val links = mutableListOf<String>()
         out = LINK.replace(out) { links += it.value; "\u0000${links.size - 1}\u0000" }

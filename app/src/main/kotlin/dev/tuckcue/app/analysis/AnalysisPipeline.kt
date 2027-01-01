@@ -9,9 +9,11 @@ import dev.tuckcue.app.capture.Importer
 import dev.tuckcue.app.storage.AnalysisStatus
 import dev.tuckcue.app.storage.Attachment
 import dev.tuckcue.app.storage.CaptureStatus
+import dev.tuckcue.app.storage.ContentSegment
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Repository
+import dev.tuckcue.app.storage.SegmentKind
 import dev.tuckcue.app.storage.transcript
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -66,7 +68,7 @@ class AnalysisPipeline(
             try {
                 // A transcript is what is known about a recording; reading the file again cannot replace it.
                 val spoken = repository.transcript(current.itemId, file.id)
-                val result = if (spoken.isEmpty()) readFile(asItem) else Extraction(spoken)
+                val result = if (spoken.isEmpty()) readFile(asItem) else heard(current.itemId, file.id, spoken)
                 repository.setAttachmentText(file.id, result.text, result.status, result.note)
             } catch (e: CancellationException) {
                 // Stopped by the system, not by the file, so it does not count as an attempt.
@@ -86,6 +88,11 @@ class AnalysisPipeline(
         repository.db.withWriteTransaction {
             repository.library.attachment(id)?.let(change)?.also { repository.library.update(it) }
         }
+
+    private suspend fun heard(itemId: Long, attachmentId: Long, spoken: String): Extraction {
+        val note = transcriptNote(repository.knowledge.segments(itemId), attachmentId)
+        return Extraction(spoken, status = if (note.isEmpty()) AnalysisStatus.LOCAL_COMPLETE else AnalysisStatus.PARTIAL, note = note)
+    }
 
     private suspend fun local(item: Item) {
         // Still RUNNING means an earlier attempt died with the process. Allow one retry, then stop:
@@ -112,7 +119,7 @@ class AnalysisPipeline(
             val spoken = repository.transcript(item.id, 0)
             val result = when {
                 // A transcript is what is known about a recording; reading the file again cannot replace it.
-                spoken.isNotEmpty() -> Extraction(spoken)
+                spoken.isNotEmpty() -> heard(item.id, 0, spoken)
                 item.attachment != null && item.extractorVersion == READ -> Extraction(item.extractedText)
                 else -> extractor.extract(item)
             }
@@ -150,6 +157,12 @@ class AnalysisPipeline(
         /** [Item.extractorVersion]: read completely, so its text can be reused; or read with gaps. */
         private const val READ = 1
         private const val READ_PARTLY = 2
+
+        /** What the file's newest transcript says is missing from it; empty for nothing. */
+        fun transcriptNote(segments: List<ContentSegment>, attachmentId: Long): String {
+            val newest = segments.filter { it.kind == SegmentKind.TRANSCRIPT && it.attachmentId == attachmentId }.maxByOrNull { it.createdAt }
+            return if (newest?.source?.endsWith(MediaQueue.PARTIAL_SOURCE) == true) MediaQueue.PARTIAL else ""
+        }
 
         fun placeholderTitle(kind: Kind) = kind.name.lowercase().replaceFirstChar { it.uppercase() }
     }

@@ -153,8 +153,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             val preview = app.online.answers.preview(current.question, answer.request.terms, answer.hits.map { it.item.id })
             state.update {
                 it.copy(
-                    preview = preview, included = preview.excerpts.filterNot(Excerpt::isPrivate).map(Excerpt::id).toSet(),
-                    cloud = null, cloudError = null,
+                    preview = preview, included = preview.defaultIncluded, cloud = null, cloudError = null,
                 )
             }
         }

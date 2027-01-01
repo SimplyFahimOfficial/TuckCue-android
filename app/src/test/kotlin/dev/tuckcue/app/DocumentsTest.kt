@@ -66,4 +66,21 @@ class DocumentsTest {
         assertEquals("", skipped.text)
         assertTrue(skipped.cut)
     }
+
+    @Test
+    fun xlsxDateCellsComeOutAsDates() {
+        fun read(workbook: String = "<workbook/>") = Documents.xlsx(
+            zip(
+                "xl/workbook.xml" to workbook,
+                "xl/worksheets/sheet1.xml" to """<worksheet><row><c s="1"><v>46027</v></c><c s="2"><v>46027.5</v></c>
+                    <c s="3"><v>0.25</v></c><c s="4"><v>46027</v></c><c s="0"><v>46027</v></c><c s="5"><v>1.5</v></c></row></worksheet>""",
+                "xl/styles.xml" to """<styleSheet><numFmts><numFmt numFmtId="164" formatCode="d\-mmm\-yy h:mm"/>
+                    <numFmt numFmtId="165" formatCode="[h]:mm"/></numFmts><cellStyleXfs><xf numFmtId="14"/></cellStyleXfs>
+                    <cellXfs><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="164"/><xf numFmtId="20"/>
+                    <xf numFmtId="3"/><xf numFmtId="165"/></cellXfs></styleSheet>""",
+            ),
+        ).text
+        assertEquals("2026-01-05\t2026-01-05 12:00\t06:00\t46027\t46027\t1.5", read())
+        assertTrue(read("""<workbook><workbookPr date1904="1"/></workbook>""").startsWith("2030-01-06"))
+    }
 }

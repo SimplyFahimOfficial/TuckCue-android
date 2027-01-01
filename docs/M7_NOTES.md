@@ -25,7 +25,7 @@ The media queue follows the AI queue: one job per item with a random request id,
 
 ## Not verified
 
-- No live provider request. Reply shapes, limits and prices come from the M7 brief. It is unknown whether Gemma on Workers AI spends part of the 2,000-token reply limit on reasoning, and whether the 1,800 input tokens assumed for a picture are enough.
+- No live provider request. Reply shapes, limits and prices come from the M7 brief. Picture requests turn Gemma's reasoning off so it does not use up the 2,000-token reply limit; that has not been tried live. It is unknown whether the 1,800 input tokens assumed for a picture are enough.
 - No screen was looked at on a device: layout, large fonts, TalkBack, dark mode, drag selection, video surface and PDF zoom are untested.
 - Recording, the camera hand-off, video playback and frame extraction have no automated test.
 
@@ -35,7 +35,7 @@ The media queue follows the AI queue: one job per item with a random request id,
 - Cloudflare uploads are capped at 10 MB (about 40 minutes of TuckCue's own recordings), Groq at just under 25 MB. There is no splitting of longer recordings.
 - Sound is separated from a video only when the phone's MP4 writer accepts its format (AAC does). Other formats are refused with a message.
 - PDF reading stops at 200 pages. Automatic reading at import still covers the first 20; AI analysis uses that text, not the later page segments.
-- EPUB and XLSX are recognised by their MIME type. A provider that calls them `application/octet-stream` leaves them unread. XLSX dates appear as Excel's stored numbers.
+- EPUB and XLSX are recognised by their MIME type. A provider that calls them `application/octet-stream` leaves them unread. XLSX cells styled as dates or times are shown as such; elapsed-time formats stay numbers.
 - EPUB and XLSX files saved before this version are read after *Read again*.
 - One media request waits per item; approving another replaces it.
 - Audio formats that Groq does not list (for example AMR) can still be sent to Cloudflare; whether it decodes them is unknown.

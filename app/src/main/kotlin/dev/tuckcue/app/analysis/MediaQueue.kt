@@ -315,13 +315,14 @@ class MediaQueue(
         val (kept, replaced) = earlier.partition { it.edited }
         replaced.forEach { knowledge.dropSegment(it.id) }
         val time = now()
+        val from = if (transcript.partial) source + PARTIAL_SOURCE else source
         knowledge.insertSegments(
             transcript.lines.filterNot { line ->
                 kept.any { line.startMs < (it.endMs ?: 0) && (it.startMs ?: 0) < line.endMs }
             }.map {
                 ContentSegment(
                     itemId = itemId, attachmentId = attachmentId, kind = SegmentKind.TRANSCRIPT, startMs = it.startMs, endMs = it.endMs,
-                    text = it.text, source = source, uncertain = it.uncertain, createdAt = time,
+                    text = it.text, source = from, uncertain = it.uncertain, createdAt = time,
                 )
             },
         )
@@ -435,6 +436,8 @@ class MediaQueue(
         const val VISION_PROVIDER = "Reading pictures in the cloud works with Cloudflare Workers AI only. " +
             "Choose it in Intelligence settings, or read the text on this phone."
         const val PARTIAL = "The transcript is partial: some of the reply could not be used."
+        /** Ends the source of a partial transcript's lines, which is all that outlives "Read again". */
+        const val PARTIAL_SOURCE = " · partial"
         private const val BUDGET_NOTE = "Today's budget is used"
     }
 }

@@ -11,7 +11,7 @@ import java.time.temporal.TemporalAdjusters
 
 data class DateHit(val date: LocalDate?, val dateText: String, val note: String? = null, val quote: String = "")
 
-data class AmountHit(val minor: Long, val currency: String, val quote: String, val text: String = "")
+data class AmountHit(val minor: Long, val currency: String, val quote: String, val text: String = "", val unsure: Boolean = false)
 
 data class TimeHit(val time: LocalTime, val text: String, val quote: String)
 
@@ -114,6 +114,10 @@ object LocalAnalyzer {
     private const val YEAR = "(?:(?:,\\s*|\\s+|-)(\\d{4})(?!\\d))?"
     private val DAY_MONTH = Regex("(?i)\\b(\\d{1,2})(?:st|nd|rd|th)?(?:\\s+of\\s+|\\s+|-)($MONTHS)\\b\\.?$YEAR")
     private val MONTH_DAY = Regex("(?i)\\b($MONTHS)\\b\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b$YEAR")
+    // "05-Jan-25" or "5 Jan '25". A bare "5 Jan 25" or "Jan 5-10" says nothing certain about a year.
+    private val SHORT_YEAR = Regex(
+        "(?i)\\b(\\d{1,2})(?:-($MONTHS)-|(?:st|nd|rd|th)?\\s+($MONTHS)\\b\\.?\\s*['’])(\\d{2})(?![\\d:])",
+    )
 
     private fun dates(sentence: String, reference: LocalDate?): List<DateHit> {
         val hits = mutableListOf<DateHit>()
@@ -149,8 +153,17 @@ object LocalAnalyzer {
                 }
             }
         }
-        DAY_MONTH.findAll(sentence).forEach { named(it, it.groupValues[1], it.groupValues[2], it.groupValues[3]) }
-        MONTH_DAY.findAll(sentence).forEach { named(it, it.groupValues[2], it.groupValues[1], it.groupValues[3]) }
+        SHORT_YEAR.findAll(sentence).forEach { m ->
+            named(m, m.groupValues[1], m.groupValues[2].ifEmpty { m.groupValues[3] }, "20" + m.groupValues[4])
+        }
+        // "5 may attend" is the verb: without a year the month May is written with a capital.
+        fun verb(month: String, year: String) = month == "may" && year.isEmpty()
+        DAY_MONTH.findAll(sentence).forEach {
+            if (!verb(it.groupValues[2], it.groupValues[3])) named(it, it.groupValues[1], it.groupValues[2], it.groupValues[3])
+        }
+        MONTH_DAY.findAll(sentence).forEach {
+            if (!verb(it.groupValues[1], it.groupValues[3])) named(it, it.groupValues[2], it.groupValues[1], it.groupValues[3])
+        }
 
         for ((pattern, resolve) in RELATIVE) {
             pattern.findAll(sentence).forEach { m ->
@@ -208,8 +221,17 @@ object LocalAnalyzer {
         "cr" to 10_000_000L, "l" to 100_000L,
     )
 
+    /** The multiplier words as a pattern, without "l", which counts only when attached to its number. */
+    internal val SCALE_WORDS = (SCALES.keys - "l").joinToString("|") { normalize(it) }
+
     // "₹1.5 lakh" is 150000, not 1.50. The lookahead keeps the k of "km" from counting.
-    private val SCALE = "(\\s?(?:${(SCALES.keys - "l").joinToString("|") { normalize(it) }})|l)?(?![\\p{L}\\p{M}])"
+    private val SCALE = "(\\s?(?:$SCALE_WORDS)|l)?(?![\\p{L}\\p{M}])"
+
+    /** After a large number "Cr" is a bank's "credit", not crore. */
+    private fun isCredit(word: String?, number: BigDecimal) = word?.trim().equals("cr", ignoreCase = true) && number >= BigDecimal(1000)
+
+    internal fun multiplier(word: String?, number: BigDecimal): Long =
+        if (word == null || isCredit(word, number)) 1L else SCALES[word.trim().lowercase()] ?: 1L
 
     // "12,50" is a decimal comma this parser does not read, so it records nothing rather than 12.
     private const val NUMBER = "(\\d+(?:\\.\\d{1,2})?)(?![\\d]|,\\d)"
@@ -223,15 +245,21 @@ object LocalAnalyzer {
     private fun amounts(sentence: String, original: String): List<AmountHit> = AMOUNT.findAll(sentence).mapNotNull { m ->
         val symbol = m.groupValues[1].ifEmpty { m.groupValues[6] }.lowercase().trimEnd('.')
         val number = m.groupValues[2].ifEmpty { m.groupValues[4] }
-        val scale = SCALES[m.groupValues[3].ifEmpty { m.groupValues[5] }.trim().lowercase()] ?: 1L
+        val word = m.groupValues[3].ifEmpty { m.groupValues[5] }
+        val value = BigDecimal(number)
         val currency = when (symbol) {
             "$", "usd" -> "USD"
             "€", "eur" -> "EUR"
             "£", "gbp" -> "GBP"
-            "৳", "bdt", "টাকা" -> "BDT"
+            // "টাকা" is how rupees are written in Bengali too; only the sign and the code mean taka.
+            "৳", "bdt" -> "BDT"
             else -> "INR"
         }
-        val minor = BigDecimal(number).multiply(BigDecimal.valueOf(scale)).movePointRight(2)
-        if (minor > BigDecimal.valueOf(Long.MAX_VALUE)) null else AmountHit(minor.toLong(), currency, original.trim().take(200), m.value)
+        val minor = value.multiply(BigDecimal.valueOf(multiplier(word, value))).movePointRight(2)
+        if (minor > BigDecimal.valueOf(Long.MAX_VALUE)) {
+            null
+        } else {
+            AmountHit(minor.toLong(), currency, original.trim().take(200), m.value, unsure = isCredit(word, value))
+        }
     }.toList()
 }
