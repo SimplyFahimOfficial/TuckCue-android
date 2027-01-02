@@ -6,9 +6,16 @@ import kotlin.math.ln
 /**
  * One thing asked for, and the ways an item may say it. [direct] holds the typed words, their other forms,
  * translations and synonyms; [related] holds narrower words. Both are terms for [SearchQuery.matchExpression].
- * A [light] word only improves the order.
+ * A [light] word is required first and dropped only when nothing has every word.
  */
-data class Group(val typed: String, val direct: List<String>, val related: List<String> = emptyList(), val light: Boolean = false) {
+data class Group(
+    val typed: String,
+    val direct: List<String>,
+    val related: List<String> = emptyList(),
+    val light: Boolean = false,
+    /** Quoted: these words, in this order, and nothing in their place. */
+    val literal: Boolean = false,
+) {
     val all get() = direct + related
 }
 
@@ -17,6 +24,9 @@ object QueryPlan {
     const val MAX_SAME = 24
     const val MAX_NARROWER = 64
 
+    /** Too common to require of a long question, but "will" may be the document and "May" the month. */
+    val SOFT = setOf("will", "may")
+
     /** Groups the words of a query: known phrases become one group, words that carry nothing are dropped. */
     fun of(terms: List<String>): List<Group> {
         val folded = terms.map(Lexicon::fold)
@@ -24,8 +34,14 @@ object QueryPlan {
         val empty = mutableListOf<String>()
         var i = 0
         while (i < terms.size) {
+            // Only a quoted phrase arrives as one term with spaces.
+            if (' ' in terms[i]) {
+                groups += Group(terms[i], listOf(terms[i].lowercase() + Multilingual.EXACT), literal = true)
+                i++
+                continue
+            }
             val length = (minOf(Lexicon.LONGEST, terms.size - i) downTo 2).firstOrNull { n ->
-                lookup(folded.subList(i, i + n).joinToString(" ")) != null
+                terms.subList(i, i + n).none { ' ' in it } && lookup(folded.subList(i, i + n).joinToString(" ")) != null
             }
             if (length != null) {
                 groups += phrase(terms.subList(i, i + length))
@@ -33,7 +49,11 @@ object QueryPlan {
                 continue
             }
             // In a sentence a word the lexicon knows is a finished word: "car" is not "card".
-            if (folded[i] in Interpreter.STOPWORDS) empty += terms[i] else groups += word(terms[i], whole = terms.size > 1)
+            when {
+                folded[i] in SOFT -> groups += word(terms[i], whole = true).copy(light = true)
+                folded[i] in Interpreter.STOPWORDS || folded[i] in Lexicon.ASKING -> empty += terms[i]
+                else -> groups += word(terms[i], whole = terms.size > 1)
+            }
             i++
         }
         // A query made only of such words still searches for them.
@@ -56,6 +76,27 @@ object QueryPlan {
         }
         same.forEach { direct += variants(it) }
         return Group(term, uncovered(direct), related(listOfNotNull(key) + same, direct), folded in Lexicon.LIGHT)
+    }
+
+    /**
+     * Every way of saying [words] that a search leaves out: translations, narrower words and plurals, all as
+     * whole words so that leaving out "egg" does not leave out "eggplant".
+     */
+    fun excluded(words: String): List<String> {
+        val parts = words.split(' ')
+        val group = if (parts.size == 1) word(words) else of(parts).singleOrNull() ?: Group(words, listOf(words))
+        return (group.all + words + "${words}s" + "${words}es")
+            .map { it.removeSuffix(Multilingual.EXACT.toString()) }
+            .flatMap(::inflected).distinct().map { it + Multilingual.EXACT }
+    }
+
+    /** An Indic word with its plural and case endings; "अंडा" is also "अंडे". */
+    private fun inflected(word: String): List<String> = when {
+        !Multilingual.INDIC.matches(word) -> listOf(word)
+        word[0] >= '\u0980' -> listOf("", "র", "ের", "টা", "টি", "তে", "কে", "গুলো", "গুলি").map { word + it }
+        word.endsWith('ा') -> listOf(word, word.dropLast(1) + "े", word.dropLast(1) + "ों")
+        word.endsWith('ी') -> listOf(word) + listOf("ियां", "ियाँ", "ियों").map { word.dropLast(1) + it }
+        else -> listOf(word, word + "ें", word + "ों")
     }
 
     private fun phrase(words: List<String>): Group {
@@ -104,9 +145,14 @@ object QueryPlan {
 
 /** Just enough English word endings to join "servicing" with "service" and "renewal" with "renew". */
 object Morphology {
+    /** Cutting these gives a different word: "wed", "even", "ear". */
+    private val WHOLE_WORDS = setOf("wedding", "evening", "earring", "ceiling", "pudding", "herring", "nothing", "during", "several", "general")
+
     /** [word] and what it may be an inflection of, most likely first. */
     fun bases(word: String): List<String> {
         if (word.length < 4 || !word.all { it in 'a'..'z' }) return listOf(word)
+        val single = word.removeSuffix("s")
+        if (single in WHOLE_WORDS) return listOf(word, single).distinct()
         val out = linkedSetOf(word)
         fun cut(suffix: String, minimum: Int, andE: Boolean) {
             if (word.length < minimum || !word.endsWith(suffix)) return

@@ -2,6 +2,7 @@ package dev.tuckcue.app.search
 
 import androidx.room3.RoomRawQuery
 import androidx.room3.useReaderConnection
+import dev.tuckcue.app.assistant.Interpreter
 import dev.tuckcue.app.extract.LocalAnalyzer
 import dev.tuckcue.app.storage.EntryStatus
 import dev.tuckcue.app.storage.EntryType
@@ -42,13 +43,26 @@ data class SearchQuery(
     val matched: List<String> = terms,
     /** The host of the saved link, "site:example.com"; subdomains count. */
     val site: String? = null,
-    /** How well the results answer the words. */
+    /** How well the best result answers the words. */
     val match: Match = Match.ALL,
+    /** Some results only say a narrower or different word from the one typed. */
+    val related: Boolean = false,
+    /** Typed words nothing says, with the spellings searched instead. */
+    val substituted: Map<String, List<String>> = emptyMap(),
 ) {
     enum class Sort { RELEVANCE, NEWEST, OLDEST, TITLE }
 
-    /** Every word; narrower words standing in for some; or only items with most of them. */
-    enum class Match { ALL, RELATED, CLOSEST }
+    /** Every word; narrower words standing in for some; another spelling; or only items with some of them. */
+    enum class Match { ALL, RELATED, CORRECTED, CLOSEST }
+
+    /** What the owner must be told so that a weaker match does not pass for an exact one. */
+    fun caveat(): String? = listOfNotNull(
+        substituted.entries.joinToString(" ") { (typed, used) ->
+            "Nothing saved says “$typed”, so ${used.joinToString(" or ") { "“$it”" }} was searched instead."
+        }.ifEmpty { null },
+        "No saved item has all of these words. These are the closest, so they may not answer the question.".takeIf { match == Match.CLOSEST },
+        "Some of these match related words rather than yours.".takeIf { related },
+    ).joinToString(" ").ifEmpty { null }
 
     /** False when there is nothing to search or filter by. */
     val isEmpty get() = terms.isEmpty() && copy(sort = Sort.RELEVANCE) == SearchQuery(emptyList())
@@ -84,8 +98,10 @@ data class SearchQuery(
         zone: ZoneId = ZoneId.systemDefault(),
         /** Further conditions written by TuckCue itself, never from typed text, with their bound values. */
         extra: List<Pair<String, List<Any>>> = emptyList(),
-        /** Only the ids, in no order, for weighing partial matches. */
+        /** The ids alone, so that rows matched by several tiers are read once. */
         idsOnly: Boolean = false,
+        /** False for every match in no order, for weighing partial matches. */
+        ranked: Boolean = true,
     ): RoomRawQuery {
         val where = mutableListOf("items.deletedAt IS NULL", "items.archivedAt IS ${if (archived) "NOT " else ""}NULL")
         val args = mutableListOf<Any>()
@@ -93,7 +109,10 @@ data class SearchQuery(
             where += "search_doc MATCH ?"
             args += matchExpression(termGroups)
         }
-        kind?.let { where += "items.kind = ?"; args += it.name }
+        kind?.let {
+            // Text shared from another app is a note to its owner.
+            if (it == Kind.NOTE) where += "items.kind IN ('NOTE', 'TEXT')" else { where += "items.kind = ?"; args += it.name }
+        }
         if (favorite) where += "items.favorite = 1"
         entryType?.let { where += "items.id IN (SELECT itemId FROM entries WHERE type = ?)"; args += it.name }
         status?.let { where += "items.id IN (SELECT itemId FROM entries WHERE status = ?)"; args += it.name }
@@ -161,14 +180,15 @@ data class SearchQuery(
 
         val from = if (termGroups.isEmpty()) "items" else "search_doc JOIN items ON items.id = search_doc.rowid"
         val order = when {
-            idsOnly -> null
+            !ranked -> null
             sort == Sort.OLDEST -> "items.createdAt"
             sort == Sort.TITLE -> "items.title COLLATE NOCASE, items.createdAt DESC"
             sort == Sort.NEWEST || termGroups.isEmpty() -> "items.createdAt DESC"
             else -> "bm25(search_doc), items.createdAt DESC"
         }
         val condition = " WHERE ${where.joinToString(" AND ")}"
-        val sql = if (order == null) "SELECT items.id FROM $from$condition" else "SELECT items.* FROM $from$condition ORDER BY $order LIMIT $limit"
+        val select = "SELECT items.${if (idsOnly) "id" else "*"} FROM $from$condition"
+        val sql = if (order == null) select else "$select ORDER BY $order LIMIT $limit"
         return RoomRawQuery(sql) { statement ->
             args.forEachIndexed { i, arg ->
                 if (arg is Long) statement.bindLong(i + 1, arg) else statement.bindText(i + 1, arg as String)
@@ -198,7 +218,8 @@ data class SearchQuery(
         fun parse(input: String): SearchQuery {
             var query = SearchQuery(emptyList())
             val terms = mutableListOf<String>()
-            for (token in LocalAnalyzer.normalize(input).split(Regex("\\s+")).filter { it.isNotBlank() }) {
+            val (unquoted, quoted) = unquote(LocalAnalyzer.normalize(input))
+            for (token in unquoted.split(Regex("\\s+")).filter { it.isNotBlank() }) {
                 val filter = FILTER.find(token)
                 val (name, value) = filter?.destructured ?: run {
                     // Split the way unicode61 does, so "e-mail" or "youtu.be" become separate prefixes.
@@ -231,8 +252,23 @@ data class SearchQuery(
                 }
                 if (updated != null) query = updated else terms += value
             }
+            terms += quoted
             return query.copy(terms = terms, matched = terms)
         }
+
+        /** [input] without its quoted phrases, and the words of each of those, to be matched as typed. */
+        fun unquote(input: String): Pair<String, List<String>> {
+            val phrases = mutableListOf<String>()
+            val rest = QUOTED.replace(input) { match ->
+                val words = match.groupValues[1].split(NOT_WORD).filter { it.isNotEmpty() }
+                if (words.isNotEmpty()) phrases += words.joinToString(" ")
+                " "
+            }
+            return rest to phrases
+        }
+
+        private val QUOTED = Regex("[\"“]([^\"“”]*)[\"”]")
+        private val NOT_WORD = Regex("[^\\p{L}\\p{M}\\p{N}]+")
 
         /** Damerau-Levenshtein (adjacent swaps) over code points, returning `max + 1` once exceeded. */
         fun editDistance(a: String, b: String, max: Int): Int {
@@ -305,6 +341,11 @@ private class DatabaseIndex(private val db: TuckCueDatabase) : SearchIndex {
 class Search(private val index: SearchIndex) {
     constructor(db: TuckCueDatabase) : this(DatabaseIndex(db))
 
+    private companion object {
+        const val MAX_TERMS = 16
+        const val MAX_UNKNOWN = 3
+    }
+
     suspend fun run(
         input: String,
         limit: Int,
@@ -315,8 +356,9 @@ class Search(private val index: SearchIndex) {
 
     /**
      * Items with every word, in any of its forms or translations, come first; then those where a narrower
-     * word stands in. Only when there are none are spelling corrections tried, and after that items with
-     * most of the words. [literal] keeps to the words themselves, for matching and counting.
+     * word stands in. Only when there are none are the describing words dropped, then spelling corrections
+     * tried, and after that items with some of the words. [literal] keeps to the words themselves, for
+     * matching and counting.
      */
     suspend fun run(
         query: SearchQuery,
@@ -326,57 +368,85 @@ class Search(private val index: SearchIndex) {
         extra: List<Pair<String, List<Any>>> = emptyList(),
         literal: Boolean = false,
     ): Pair<SearchQuery, List<Item>> {
-        fun sql(groups: List<List<String>>) = query.toSql(limit, groups, folderId, collectionId, extra = extra)
+        fun sql(groups: List<List<String>>, idsOnly: Boolean = false, ranked: Boolean = true) =
+            query.toSql(limit, groups, folderId, collectionId, extra = extra, idsOnly = idsOnly, ranked = ranked)
         if (query.terms.isEmpty()) return query to index.items(sql(emptyList()))
-        var groups = if (literal) query.terms.map { Group(it, Multilingual.expand(it)) } else QueryPlan.of(query.terms)
+        // A pasted paragraph must not become hundreds of conditions.
+        val typed = query.terms.take(MAX_TERMS)
+        var groups = if (literal) typed.map { Group(it, Multilingual.expand(it)) } else QueryPlan.of(typed)
         // A phrase nothing says is searched for word by word.
         if (!literal) {
             groups = groups.flatMap { group ->
-                if (' ' in group.typed && !present(group.all)) group.typed.split(' ').map(QueryPlan::word) else listOf(group)
+                if (!group.literal && ' ' in group.typed && !present(group.all)) group.typed.split(' ').map(QueryPlan::word) else listOf(group)
             }
         }
-        var required = if (literal) groups else QueryPlan.required(groups)
-        val found = LinkedHashMap<Long, Item>()
-        val tiers = HashMap<Long, SearchQuery.Match>()
+        val main = if (literal) groups else QueryPlan.required(groups)
+        val tiers = LinkedHashMap<Long, SearchQuery.Match>()
         suspend fun add(match: SearchQuery.Match, terms: List<List<String>>) {
-            index.items(sql(terms)).forEach { if (found.putIfAbsent(it.id, it) == null) tiers[it.id] = match }
+            index.ids(sql(terms, idsOnly = true)).forEach { tiers.putIfAbsent(it, match) }
         }
-        suspend fun everyWord() {
+        /** [label] replaces the two ordinary tiers when the words are already a weaker reading. */
+        suspend fun everyWord(required: List<Group>, label: SearchQuery.Match? = null) {
+            // A known phrase also finds items that say its words apart.
+            val apart = required.flatMap { group ->
+                if (literal || group.literal || ' ' !in group.typed) {
+                    listOf(group)
+                } else {
+                    group.typed.split(' ').filterNot { Lexicon.fold(it) in Interpreter.STOPWORDS }.map { QueryPlan.word(it, whole = true) }
+                }
+            }
             // Another order than best match has no tiers, so everything is asked for at once.
-            if (query.sort == SearchQuery.Sort.RELEVANCE) add(SearchQuery.Match.ALL, required.map { it.direct })
-            if (found.size < limit && (query.sort != SearchQuery.Sort.RELEVANCE || required.any { it.related.isNotEmpty() })) {
-                val tier = if (query.sort == SearchQuery.Sort.RELEVANCE) SearchQuery.Match.RELATED else SearchQuery.Match.ALL
-                add(tier, required.map { it.all })
+            val ranked = query.sort == SearchQuery.Sort.RELEVANCE
+            if (ranked) {
+                add(label ?: SearchQuery.Match.ALL, required.map { it.direct })
+                if (apart != required) add(label ?: SearchQuery.Match.ALL, apart.map { it.direct })
+            }
+            if (tiers.size < limit && (!ranked || required.any { it.related.isNotEmpty() })) {
+                add(label ?: if (ranked) SearchQuery.Match.RELATED else SearchQuery.Match.ALL, required.map { it.all })
             }
         }
-        everyWord()
-        if (found.isEmpty()) {
-            val corrected = required.map {
-                if (' ' in it.typed || present(it.all)) it else it.copy(direct = (it.direct + corrections(it.typed)).distinct())
-            }
-            if (corrected != required) {
-                required = corrected
-                everyWord()
+        var required = groups
+        everyWord(required)
+        if (tiers.isEmpty() && main.size < required.size) {
+            required = main
+            everyWord(required, SearchQuery.Match.CLOSEST)
+        }
+        val substituted = LinkedHashMap<String, List<String>>()
+        if (tiers.isEmpty()) {
+            required = main
+            val unknown = main.filter { !it.literal && ' ' !in it.typed && !present(it.all) }
+            if (unknown.size <= MAX_UNKNOWN) {
+                val found = unknown.associateWith { corrections(it.typed) }.filterValues { it.isNotEmpty() }
+                if (found.isNotEmpty()) {
+                    required = main.map { group -> found[group]?.let { group.copy(direct = (group.direct + it).distinct()) } ?: group }
+                    everyWord(required, SearchQuery.Match.CORRECTED)
+                    if (tiers.isNotEmpty()) found.forEach { (group, used) -> substituted[group.typed] = used }
+                }
             }
         }
-        if (found.isEmpty() && !literal && required.size > 1) {
-            val hits = required.map { index.ids(query.toSql(limit, listOf(it.all), folderId, collectionId, extra = extra, idsOnly = true)).toSet() }
-            val closest = Ranker.closest(hits, index.size()).take(limit)
-            val rows = index.byIds(closest).associateBy { it.id }
-            closest.forEach { id -> rows[id]?.let { found[id] = it; tiers[id] = SearchQuery.Match.CLOSEST } }
+        if (tiers.isEmpty() && !literal && required.size > 1) {
+            val hits = required.map { index.ids(sql(listOf(it.all), idsOnly = true, ranked = false)).toSet() }
+            Ranker.closest(hits, index.size()).take(limit).forEach { tiers[it] = SearchQuery.Match.CLOSEST }
         }
-        var results = found.values.toList()
+        val rows = index.byIds(tiers.keys.toList()).associateBy { it.id }
+        var results = tiers.keys.mapNotNull(rows::get)
         if (!literal && query.sort == SearchQuery.Sort.RELEVANCE) {
-            results = results.map { it to Ranker.titleHits(it.title + " " + it.userTags, groups) }
-                .sortedWith(compareBy<Pair<Item, Int>> { tiers[it.first.id] }.thenByDescending { it.second })
-                .map { it.first }
+            // The words as typed count for more in a title than their synonyms.
+            val asTyped = groups.map { Group(it.typed, listOf(it.typed)) }
+            results = results.map {
+                val title = it.title + " " + it.userTags
+                Triple(it, Ranker.titleHits(title, asTyped), Ranker.titleHits(title, groups))
+            }.sortedWith(
+                compareBy<Triple<Item, Int, Int>> { tiers[it.first.id] }.thenByDescending { it.second }.thenByDescending { it.third },
+            ).map { it.first }
         }
-        val used = required + (groups.filter { it.light })
-        val related = query.sort != SearchQuery.Sort.RELEVANCE || tiers.values.any { it != SearchQuery.Match.ALL }
-        val matched = used.flatMap { if (related) it.all else it.direct }.distinct()
-        // Said to be closest or related only when nothing better came with it.
+        results = results.take(limit)
+        val used = required + groups.filter { it.light }
+        val broad = query.sort != SearchQuery.Sort.RELEVANCE || tiers.values.any { it != SearchQuery.Match.ALL }
+        val matched = used.flatMap { if (broad) it.all else it.direct }.distinct()
         val match = tiers.values.minOrNull() ?: SearchQuery.Match.ALL
-        return query.copy(matched = matched, match = match) to results.take(limit)
+        val related = results.any { tiers[it.id] == SearchQuery.Match.RELATED }
+        return query.copy(matched = matched, match = match, related = related, substituted = substituted) to results
     }
 
     /** True if some item says any of [terms]. */
@@ -386,11 +456,11 @@ class Search(private val index: SearchIndex) {
         // Terms in the index are lower case.
         val term = typed.lowercase()
         val length = term.codePointCount(0, term.length)
-        if (length < 3 || term.all { it.isDigit() }) return listOf(term)
+        if (length < 3 || term.all { it.isDigit() }) return emptyList()
         val max = if (length > 5) 2 else 1
         val candidates = index.vocabulary(length - max, length + max)
-            .map { SearchQuery.editDistance(term, it, max) to it }.filter { it.first <= max }
-            .sortedBy { it.first }.take(5).map { it.second }
-        return listOf(term) + candidates
+            .map { SearchQuery.editDistance(term, it, max) to it }.filter { it.first <= max }.sortedBy { it.first }
+        // Only the nearest spellings, so that what is said to have been searched is short.
+        return candidates.filter { it.first == candidates.first().first }.take(5).map { it.second }
     }
 }
