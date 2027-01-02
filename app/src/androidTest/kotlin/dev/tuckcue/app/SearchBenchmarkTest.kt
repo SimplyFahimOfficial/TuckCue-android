@@ -8,6 +8,8 @@ import androidx.room3.withWriteTransaction
 import kotlinx.coroutines.flow.first
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.tuckcue.app.assistant.Assistant
+import dev.tuckcue.app.storage.EntryType
+import dev.tuckcue.app.storage.Entry
 import dev.tuckcue.app.storage.Fact
 import dev.tuckcue.app.storage.FactType
 import dev.tuckcue.app.storage.Item
@@ -25,7 +27,7 @@ class SearchBenchmarkTest {
     private val words = (
         "potato recipe cumin lamp desk exam timetable physics chemistry invoice receipt train ticket " +
             "library renewal meeting garden paint brush movie ticket flight hotel booking water filter " +
-            "किताब खरीदना फीस जमा परीक्षा समय সময় বই কিনতে পরীক্ষা রসিদ বাজার"
+            "kheer dessert किताब खरीदना फीस जमा परीक्षा समय সময় বই কিনতে পরীক্ষা রসিদ বাজার"
         ).split(' ')
 
     @Test
@@ -36,6 +38,8 @@ class SearchBenchmarkTest {
             // A long tail of unique tokens keeps the vocabulary realistic for typo correction.
             fun sentence(n: Int) = List(n) { if (it % 7 == 6) "ref${random.nextInt(40_000)}" else words.random(random) }.joinToString(" ")
 
+            // Saved today, so that a question about this year has something to find.
+            val saved = System.currentTimeMillis() - RECORDS
             val start = SystemClock.elapsedRealtime()
             (0 until RECORDS).chunked(500).forEach { batch ->
                 library.db.withWriteTransaction {
@@ -43,8 +47,10 @@ class SearchBenchmarkTest {
                         // A few long documents, where finding the matching words costs most.
                         val long = if (i % 500 == 0) sentence(8_000) else ""
                         val item = repository.insert(
-                            Item(kind = Kind.NOTE, title = sentence(5), body = sentence(60), extractedText = long, createdAt = i.toLong()),
+                            Item(kind = Kind.NOTE, title = sentence(5), body = sentence(60), extractedText = long, createdAt = saved + i),
                         )
+                        // Typed entries, for the questions that filter by type.
+                        if (i % 10 == 0) repository.knowledge.put(Entry(item.id, EntryType.RECIPE, updatedAt = saved + i))
                         if (i % 4 == 0) {
                             repository.items.addFacts(
                                 listOf(

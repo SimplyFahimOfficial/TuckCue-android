@@ -28,7 +28,6 @@ import dev.tuckcue.app.ui.Route
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -173,10 +172,10 @@ class AppScreensTest {
     fun aRecordingSavedAfterItsScreenWasLeftOpensNothing() {
         val media = compose.runOnUiThread { ViewModelProvider(compose.activity)[MediaViewModel::class.java] }
         compose.waitUntil(30_000) { media.ready.value }
-        assumeTrue("no microphone", compose.runOnUiThread { media.startRecording() })
-        Thread.sleep(1_500)
+        val finished = java.io.File(targetContext.cacheDir, "finished-${System.nanoTime()}.m4a").apply { writeBytes(wav(1)) }
         compose.runOnUiThread {
-            media.stopRecording(keep = true, open = true)
+            // The owner leaves before the save, which runs elsewhere, has finished.
+            media.saveRecording(finished, open = true)
             media.leftRecording()
         }
         fun saved() = runBlocking { app.repository.items.all().filter { it.kind == Kind.AUDIO && it.title.startsWith("Recording ") } }

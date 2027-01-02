@@ -23,6 +23,9 @@ import java.io.File
 class Ocr(private val context: Context) {
     private val mutex = Mutex()
 
+    /** Lets a test keep a recognition waiting while it changes what is being read. */
+    internal suspend fun <T> holding(block: suspend () -> T): T = mutex.withLock { block() }
+
     /** [confidence] is the engine's own estimate out of 100, not a measured accuracy. */
     data class Result(
         val text: String, val hardToRead: Boolean = false, val confidence: Int = 0,

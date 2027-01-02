@@ -266,6 +266,11 @@ class MediaViewModel(application: Application, private val saved: SavedStateHand
             return
         }
         if (failed) say("Recording stopped by a microphone error. What was recorded is kept, but may not play.")
+        saveRecording(file, open)
+    }
+
+    /** Apart from [stopRecording] so a test can save a finished file on a device with no microphone. */
+    internal fun saveRecording(file: File, open: Boolean) {
         val visit = recordingVisit
         save(MediaTemp.keep(app, file, "Recording ${stamp()}.m4a"), "Recording") { if (open && visit == recordingVisit) recorded.value = it }
     }
