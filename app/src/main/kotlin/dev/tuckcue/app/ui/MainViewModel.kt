@@ -632,12 +632,28 @@ class MainViewModel @JvmOverloads constructor(
 
     /** The owner takes the note's new wording and date for a task made from its old one. */
     fun updateTask(taskId: Long, fact: Fact) = run {
+        val task = app.repository.items.get(taskId) ?: return@run
+        val due = fact.value.takeIf { it != NO_DAY }
+        val start = task.startDay
+        if (due != null && start != null && due < start) {
+            message.value = "Not updated: the new date is before the start date. Change the start date first."
+            return@run
+        }
         app.repository.edit(taskId, System.currentTimeMillis()) {
-            it.copy(title = fact.text.trim().take(120), body = fact.text.trim(), dueDay = fact.value.takeIf { day -> day != NO_DAY } ?: it.dueDay)
+            it.copy(
+                title = fact.text.trim().take(120), body = fact.text.trim(), dueDay = due,
+                repeatFrom = it.repeatFrom.takeIf { _ -> due == it.dueDay },
+            )
         } ?: return@run
         app.repository.decide(fact.id, FactState.ACCEPTED)
         AnalysisWorker.enqueue(app, taskId)
-        message.value = "Task updated."
+        val dropped = task.dueDay?.takeIf { due == null }
+        if (dropped == null) {
+            message.value = "Task updated."
+        } else {
+            undoable.value = "Task updated. The new line has no date, so the due date was cleared." to
+                { setDue(taskId, LocalDate.ofEpochDay(dropped)) }
+        }
     }
 
     /** The task stays as it is; the changed line is not offered again. */

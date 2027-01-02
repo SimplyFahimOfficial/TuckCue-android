@@ -7,8 +7,11 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.tuckcue.app.planning.Organizer
+import dev.tuckcue.app.storage.Fact
+import dev.tuckcue.app.storage.FactType
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
+import dev.tuckcue.app.storage.NO_DAY
 import dev.tuckcue.app.ui.MainViewModel
 import dev.tuckcue.app.ui.ReadingPlace
 import dev.tuckcue.app.ui.Route
@@ -55,6 +58,38 @@ class ReviewFixTest {
             compose.runOnUiThread { model.keepPlace(place, false) }
             repository.delete(item.id)
             kept.file.let(repository.attachments::delete)
+        }
+    }
+
+    @Test
+    fun aTasksNewWordingClearsADroppedDateAndKeepsTheStartDayRule(): Unit = runBlocking {
+        app.ready.await()
+        val repository = app.repository
+        val source = note("Synthetic source ${UUID.randomUUID()}")
+        val task = repository.taskFrom(source, "Pay rent by 5 June", 100, 1)
+        repository.setStart(task.id, 90)
+        suspend fun update(text: String, day: Long) {
+            repository.items.addFacts(
+                listOf(Fact(itemId = source.id, type = FactType.ACTION, value = day, quote = text, text = text, low = false)),
+            )
+            val fact = repository.items.facts(source.id).single { it.text == text }
+            compose.runOnUiThread { model.updateTask(task.id, fact) }
+        }
+        try {
+            update("Pay rent by 1 January", 50)
+            eventually { model.message.value?.contains("before the start date") == true }
+            assertEquals(100L to "Pay rent by 5 June", repository.items.get(task.id)!!.let { it.dueDay to it.title })
+
+            update("Pay rent when the invoice arrives", NO_DAY)
+            eventually { repository.items.get(task.id)!!.title == "Pay rent when the invoice arrives" }
+            assertEquals(null, repository.items.get(task.id)!!.dueDay)
+            // The cleared date is one tap from coming back.
+            eventually { model.undoable.value != null }
+            compose.runOnUiThread { model.undoable.value!!.second() }
+            eventually { repository.items.get(task.id)!!.dueDay == 100L }
+        } finally {
+            repository.delete(task.id)
+            repository.delete(source.id)
         }
     }
 
