@@ -25,11 +25,14 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.UUID
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 
 /** Draft writes and editor loads in chosen orders, plus the editor screen itself. */
 @RunWith(AndroidJUnit4::class)
 class EditorSessionTest {
-    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 0) val welcomed = Welcomed()
+    @get:Rule(order = 1) val compose = createAndroidComposeRule<MainActivity>()
 
     private val run = UUID.randomUUID().toString().take(8)
     private val job = Job()
@@ -226,6 +229,25 @@ class EditorSessionTest {
         assertEquals("theirs $run", body(item.id))
         assertEquals("theirs $run", recovered.conflict?.body)
         assertEquals("mine $run", draft(item.id))
+    }
+
+    @Test
+    fun closingTheConflictQuestionReturnsToTheTextAndDoneAsksAgain() {
+        val item = note("close $run")
+        fun showing(text: String) = compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+        compose.activityRule.scenario.onActivity { ViewModelProvider(it)[MainViewModel::class.java].open(Route.edit(item.id)) }
+        compose.waitUntil(30_000) { showing("Changes are kept") }
+        compose.onNode(hasSetTextAction() and hasText(item.body) and hasText("Text")).performTextInput("mine $run ")
+        runBlocking { app.repository.edit(item.id, 2) { it.copy(body = "theirs $run") } }
+        repeat(2) {
+            compose.onNodeWithText("Done").performClick()
+            compose.waitUntil(30_000) { showing("This item changed") }
+            compose.onNodeWithText("Close").performClick()
+            compose.waitUntil(30_000) { !showing("This item changed") }
+            compose.onNode(hasSetTextAction() and hasText("mine $run", substring = true)).assertExists()
+        }
+        assertEquals("theirs $run", body(item.id))
+        runBlocking { app.repository.library.dropDraft(item.id) }
     }
 
     @Test

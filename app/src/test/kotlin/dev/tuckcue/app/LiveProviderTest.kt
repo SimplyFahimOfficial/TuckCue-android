@@ -2,8 +2,9 @@ package dev.tuckcue.app
 
 import dev.tuckcue.app.analysis.AiOutcome
 import dev.tuckcue.app.analysis.AiProvider
+import dev.tuckcue.app.analysis.AiQueue
+import dev.tuckcue.app.analysis.ProviderId
 import dev.tuckcue.app.analysis.ChatCompletionsProvider
-import dev.tuckcue.app.analysis.Segment
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -14,9 +15,9 @@ import org.junit.Test
  * CI has no keys, so a green CI run says nothing about live inference.
  */
 class LiveProviderTest {
-    private fun check(provider: AiProvider) = runBlocking {
-        val outcome = provider.extract(listOf(Segment("body", "Synthetic test: buy a notebook on 2027-01-05 for ₹40.")))
-        println("${provider.id}: ${outcome.javaClass.simpleName} ${(outcome as? AiOutcome.Success)?.usage ?: ""}")
+    private fun check(name: String, provider: AiProvider) = runBlocking {
+        val outcome = provider.extract(AiQueue.SYNTHETIC)
+        println("$name: ${outcome.javaClass.simpleName} ${(outcome as? AiOutcome.Success)?.usage ?: ""}")
         assertTrue(outcome.toString(), outcome is AiOutcome.Success)
     }
 
@@ -25,13 +26,15 @@ class LiveProviderTest {
         val account = System.getenv("CLOUDFLARE_ACCOUNT_ID")
         val token = System.getenv("CLOUDFLARE_API_TOKEN")
         assumeTrue("no Cloudflare credentials", account != null && token != null)
-        check(ChatCompletionsProvider.cloudflare(account!!, token!!))
+        ProviderId.CLOUDFLARE.models.forEach {
+            check("cloudflare $it", ChatCompletionsProvider.create(ProviderId.CLOUDFLARE, it, account!!, token!!))
+        }
     }
 
     @Test
     fun groq() {
         val key = System.getenv("GROQ_API_KEY")
         assumeTrue("no Groq credentials", key != null)
-        check(ChatCompletionsProvider.groq(key!!))
+        ProviderId.GROQ.models.forEach { check("groq $it", ChatCompletionsProvider.create(ProviderId.GROQ, it, "", key!!)) }
     }
 }

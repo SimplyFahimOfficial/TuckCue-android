@@ -19,7 +19,7 @@ private val Lime = Color(0xFFC6F66B)
 private val Ink = Color(0xFF10231D)
 
 // Lime is used only as a container behind dark text or as an accent on dark surfaces.
-private val Light = lightColorScheme(
+internal val Light = lightColorScheme(
     primary = Forest,
     onPrimary = Ivory,
     primaryContainer = Lime,
@@ -34,12 +34,25 @@ private val Light = lightColorScheme(
     onSurface = Ink,
     surfaceVariant = Color(0xFFF1E9D6),
     onSurfaceVariant = Color(0xFF414B45),
+    surfaceContainerLowest = Color(0xFFFFFCF4),
+    surfaceContainerLow = Color(0xFFFCF4E2),
     surfaceContainer = Color(0xFFF8F0DD),
     surfaceContainerHigh = Color(0xFFF3EBD8),
     surfaceContainerHighest = Color(0xFFEDE5D2),
+    surfaceDim = Color(0xFFE6DFCC),
+    surfaceBright = Ivory,
+    inversePrimary = Lime,
+    inverseSurface = Color(0xFF22352E),
+    inverseOnSurface = Ivory,
+    tertiary = Color(0xFF3F5B0A),
+    onTertiary = Ivory,
+    tertiaryContainer = Color(0xFFE6F9BC),
+    onTertiaryContainer = Ink,
+    outline = Color(0xFF6B756E),
+    outlineVariant = Color(0xFFCDC9B6),
 )
 
-private val Dark = darkColorScheme(
+internal val Dark = darkColorScheme(
     primary = Lime,
     onPrimary = Ink,
     primaryContainer = Forest,
@@ -54,9 +67,22 @@ private val Dark = darkColorScheme(
     onSurface = Ivory,
     surfaceVariant = Color(0xFF21332C),
     onSurfaceVariant = Color(0xFFC8D0C8),
+    surfaceContainerLowest = Color(0xFF07110E),
+    surfaceContainerLow = Color(0xFF0F1F1A),
     surfaceContainer = Color(0xFF12241E),
     surfaceContainerHigh = Color(0xFF182C25),
     surfaceContainerHighest = Color(0xFF1F352D),
+    surfaceDim = Color(0xFF0B1814),
+    surfaceBright = Color(0xFF2A4138),
+    inversePrimary = Forest,
+    inverseSurface = Ivory,
+    inverseOnSurface = Ink,
+    tertiary = Color(0xFFDDF6A8),
+    onTertiary = Ink,
+    tertiaryContainer = Color(0xFF3B5214),
+    onTertiaryContainer = Ivory,
+    outline = Color(0xFF8A978F),
+    outlineVariant = Color(0xFF3B4C44),
 )
 
 /** The spacing scale. Screens use these and nothing in between. */

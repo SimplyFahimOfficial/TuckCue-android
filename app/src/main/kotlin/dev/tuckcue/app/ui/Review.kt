@@ -51,15 +51,25 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.format.TextStyle
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 
 private fun Suggestion.due() = value.takeIf { it != NO_DAY }?.let(LocalDate::ofEpochDay)
 
 private data class Wanted(val fact: Long, val text: String, val due: LocalDate, val at: LocalDateTime) : java.io.Serializable
 
+/** The suggestions with the due dates the owner changed, [NO_DAY] for one they removed. */
+fun withDates(suggestions: List<Suggestion>, changed: Map<Long, Long>): List<Suggestion> =
+    suggestions.map { suggestion -> changed[suggestion.id]?.let { suggestion.copy(value = it) } ?: suggestion }
+
 /** Suggested tasks wait here. Nothing becomes a task or an alert until the owner says so. */
 @Composable
-fun reviewInbox(viewModel: MainViewModel, suggestions: List<Suggestion>): LazyListScope.() -> Unit {
+fun reviewInbox(viewModel: MainViewModel, found: List<Suggestion>): LazyListScope.() -> Unit {
     val context = LocalContext.current
+    // Changed dates live here until the suggestion is accepted, by any of the ways below.
+    var dates by rememberSaveable { mutableStateOf(mapOf<Long, Long>()) }
+    val suggestions = withDates(found, dates)
     var selected by rememberSaveable { mutableStateOf(listOf<Long>()) }
     var editing by rememberSaveable { mutableStateOf<Long?>(null) }
     // A reminder was confirmed but notification access has not been asked for yet.
@@ -113,12 +123,37 @@ fun reviewInbox(viewModel: MainViewModel, suggestions: List<Suggestion>): LazyLi
                         )
                         Text(suggestion.text, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     }
-                    val due = suggestion.due()?.let { "Due ${formatDay(it.toEpochDay())}" } ?: "No date found"
+                    val due = suggestion.due()?.let { "Due ${formatDay(it.toEpochDay())}" }
+                        ?: if (suggestion.id in dates) "No due date" else "No date found"
                     Text(
                         due + (suggestion.minutes?.let { " · ${formatMinutes(it)}" } ?: "") +
-                            if (suggestion.low) " · uncertain, check it" else "",
+                            if (suggestion.id in dates) " · changed by you"
+                            else if (suggestion.low) " · uncertain, check it" else "",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    // The words it was read from, so the date and task can be checked against them.
+                    Text(
+                        "“${suggestion.quote}”",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                        val change = if (suggestion.due() == null) "Set due date" else "Change due date"
+                        TextButton(
+                            onClick = {
+                                pickDate(context, suggestion.due() ?: LocalDate.now()) { dates = dates + (suggestion.id to it.toEpochDay()) }
+                            },
+                            modifier = Modifier.semantics { contentDescription = "$change: ${suggestion.text}" },
+                        ) { Text(change) }
+                        if (suggestion.due() != null) {
+                            TextButton(
+                                onClick = { dates = dates + (suggestion.id to NO_DAY) },
+                                modifier = Modifier.semantics { contentDescription = "No date: ${suggestion.text}" },
+                            ) { Text("No date") }
+                        }
+                    }
                     TextButton(onClick = { viewModel.open(Route.item(suggestion.itemId)) }) {
                         Text("From: ${suggestion.sourceTitle}", maxLines = 1)
                     }
@@ -177,9 +212,11 @@ fun calendar(viewModel: MainViewModel, tasks: List<ListEntry>, alerts: List<Upco
                                 Surface(
                                     color = if (date == chosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                                     shape = MaterialTheme.shapes.medium,
+                                    // The fill alone barely differs from the surface.
+                                    border = if (date == chosen) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
                                 ) {
                                     Column(
-                                        Modifier.selectable(date == chosen) { chosen = date }
+                                        Modifier.selectable(date == chosen, role = Role.Button) { chosen = date }
                                             .semantics { contentDescription = "${date.format(dayName)}, $count item(s)" }
                                             .heightIn(min = 48.dp).fillMaxWidth().padding(vertical = Space.xs),
                                         horizontalAlignment = Alignment.CenterHorizontally,

@@ -69,9 +69,13 @@ class AttachmentStore(private val context: Context, private val vault: Vault) {
     fun read(name: String): InputStream =
         aead.newDecryptingStream(File(dir, name).inputStream(), name.toByteArray())
 
+    /** Decrypts whatever is asked for, wherever it is. Not safe for use from two threads at once. */
+    fun openChannel(name: String): java.nio.channels.SeekableByteChannel =
+        aead.newSeekableDecryptingChannel(File(dir, name).inputStream().channel, name.toByteArray())
+
     /** A seekable descriptor that decrypts on demand, so PDF parsing never needs a plaintext file. */
     fun openSeekable(name: String, plainSize: Long): ParcelFileDescriptor {
-        val channel = aead.newSeekableDecryptingChannel(File(dir, name).inputStream().channel, name.toByteArray())
+        val channel = openChannel(name)
         val thread = HandlerThread("tuckcue-proxy-fd").apply { start() }
         val callback = object : ProxyFileDescriptorCallback() {
             override fun onGetSize() = plainSize
@@ -92,6 +96,9 @@ class AttachmentStore(private val context: Context, private val vault: Vault) {
     }
 
     fun exists(name: String): Boolean = File(dir, name).isFile
+
+    /** Size on disk, encrypted: a little over the file's own. */
+    fun storedBytes(name: String): Long = File(dir, name).length()
 
     fun delete(name: String) {
         File(dir, name).delete()

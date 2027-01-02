@@ -5,6 +5,9 @@ import dev.tuckcue.app.ui.iconFor
 import dev.tuckcue.app.ui.folderPath
 import dev.tuckcue.app.ui.Space
 import dev.tuckcue.app.storage.Folder
+import dev.tuckcue.app.storage.ItemCollection
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import dev.tuckcue.app.analysis.AnalysisWorker
 import dev.tuckcue.app.R
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,7 +83,9 @@ data class ShareState(
     val opened: Boolean = false,
     val problem: String? = null,
     val folderId: Long? = null,
+    val collectionId: Long? = null,
     val note: String = "",
+    val retrying: Boolean = false,
 )
 
 /** Runs the import in the application scope so dismissing the sheet never cancels a copy. */
@@ -93,10 +98,19 @@ class ShareViewModel @JvmOverloads constructor(
     private var importing: Job? = null
     val state = MutableStateFlow(ShareState())
     private var started = false
+    @Volatile private var shown = false
+    private val holding = Mutex()
+
+    /** What was shared, for trying a failed file again while this sheet still holds the grant. */
+    private var shared: SharePayload? = null
+
+    /** The record of the files that arrived together, if there was more than one. */
+    private var batch: Long? = null
 
     fun start(payload: SharePayload) {
         if (started) return
         started = true
+        shared = payload
         if (payload.isEmpty) {
             state.value = ShareState(done = true, problem = "There is nothing TuckCue can save from this share.")
             return
@@ -113,6 +127,8 @@ class ShareViewModel @JvmOverloads constructor(
                         payload.uris, payload.mime, payload.text ?: payload.subject,
                         onOpened = { state.update { it.copy(opened = true) } }, onSaved = ::add,
                     )
+                    // The files are saved whether or not this record of them can be.
+                    if (payload.uris.size > 1) batch = runCatching { app.importer.group(state.value.results) }.getOrNull()
                 }
                 val problems = listOfNotNull(
                     payload.rejected.takeIf { it > 0 }?.let { "$it item(s) were refused." },
@@ -128,12 +144,56 @@ class ShareViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Tries the failed file at [index] again, then applies what the sheet's switches and chips say to it. */
+    fun retry(index: Int) {
+        val payload = shared ?: return
+        val uri = payload.uris.getOrNull(index) ?: return
+        val failed = state.value.results.getOrNull(index)?.takeIf { it.item.captureStatus == CaptureStatus.FAILED } ?: return
+        if (!state.value.done || state.value.retrying) return
+        state.update { it.copy(retrying = true) }
+        change {
+            try {
+                val saved = app.importer.retry(uri, payload.mime, payload.text ?: payload.subject, failed, batch)
+                state.update { it.copy(results = it.results.toMutableList().apply { set(index, saved) }) }
+                state.value.let {
+                    if (it.private) setPrivate(true)
+                    it.folderId?.let(::setFolder)
+                    it.collectionId?.let(::setCollection)
+                }
+            } finally {
+                state.update { it.copy(retrying = false) }
+            }
+        }
+    }
+
     /** Gives up on apps that are not answering. */
     fun stop() {
         importing?.cancel()
     }
 
-    private fun add(saved: Saved) = state.update { it.copy(results = it.results + saved) }
+    private fun add(saved: Saved) {
+        state.update { it.copy(results = it.results + saved) }
+        if (shown) holdLinks()
+    }
+
+    /** Nothing is requested for a saved link while its Private switch is on screen. */
+    fun shown(shown: Boolean) {
+        this.shown = shown
+        if (state.value.results.isNotEmpty()) holdLinks()
+    }
+
+    /** Applies whatever [shown] says when it runs, so a late run cannot undo a later one. */
+    private fun holdLinks() = change {
+        holding.withLock {
+            val ids = state.value.results.map { it.item.id }
+            if (shown) {
+                app.online.retriever.hold(ids)
+            } else {
+                app.online.retriever.release(ids)
+                app.online.kick()
+            }
+        }
+    }
 
     /** Applies to duplicates too; switching off restores what each item had when this sheet saved it. */
     fun setPrivate(private: Boolean) {
@@ -145,10 +205,39 @@ class ShareViewModel @JvmOverloads constructor(
     }
 
     val folders = MutableStateFlow<List<Folder>>(emptyList())
+    val collections = MutableStateFlow<List<ItemCollection>>(emptyList())
 
-    fun loadFolders() = change {
+    fun loadPlaces() = change {
         app.ready.await()
         folders.value = app.repository.library.folders()
+        collections.value = app.repository.library.collections()
+    }
+
+    private val collecting = Mutex()
+
+    /** The collections this sheet itself added items to, so changing the choice takes out only those. */
+    private val joined = HashSet<Pair<Long, Long>>()
+
+    /** Puts everything this sheet saved into one collection; null takes it out again. */
+    fun setCollection(collectionId: Long?) {
+        state.update { it.copy(collectionId = collectionId) }
+        // As with folders: a duplicate was filed by the owner already, and may be private through it.
+        val ids = state.value.results.filterNot { it.duplicate }.map { it.item.id }
+        change {
+            collecting.withLock {
+                // The latest choice, whatever order these writes run in.
+                val wanted = state.value.collectionId
+                joined.filter { it.first != wanted }.forEach { app.repository.library.leave(it.first, it.second) }
+                joined.removeAll { it.first != wanted }
+                if (wanted != null) {
+                    ids.forEach {
+                        app.repository.library.join(wanted, it)
+                        joined.add(wanted to it)
+                    }
+                }
+                app.repository.dropChangedJobs()
+            }
+        }
     }
 
     /** Files everything this sheet saved; null takes it out again. */
@@ -182,6 +271,7 @@ class ShareViewModel @JvmOverloads constructor(
 
     /** Removes what this share created; earlier duplicates stay. */
     fun undo() = change {
+        batch?.let { app.repository.online.deleteBatch(it) }
         state.value.results.filterNot { it.duplicate }.forEach { saved ->
             app.reminders.deleteItem(saved.item.id) {
                 app.repository.delete(saved.item.id)
@@ -211,7 +301,7 @@ class ShareActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val payload = SharePayload.from(this, intent)
         viewModel.start(payload)
-        viewModel.loadFolders()
+        viewModel.loadPlaces()
         // Which fields another app supplied, for checking real shares on a device. Never logged.
         val received = "Received: ${intent.action?.substringAfterLast('.')} · ${intent.type} · " +
             "subject ${if (payload.subject == null) "no" else "yes"} · " +
@@ -226,19 +316,27 @@ class ShareActivity : ComponentActivity() {
             TuckCueTheme {
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 val folders by viewModel.folders.collectAsStateWithLifecycle()
+                val collections by viewModel.collections.collectAsStateWithLifecycle()
                 BackHandler(enabled = !state.opened && !state.done) {}
                 var shown by remember { mutableStateOf(false) }
                 LaunchedEffect(Unit) { shown = true }
                 AnimatedVisibility(shown, enter = slideInVertically { it / 3 } + fadeIn()) {
-                    Sheet(state, folders, lock.locked, if (BuildConfig.DEBUG) received else null)
+                    Sheet(state, folders, collections, lock.locked, if (BuildConfig.DEBUG) received else null)
                 }
             }
         }
     }
 
     @Composable
-    private fun Sheet(state: ShareState, folders: List<Folder>, locked: Boolean, received: String?) {
+    private fun Sheet(
+        state: ShareState,
+        folders: List<Folder>,
+        collections: List<ItemCollection>,
+        locked: Boolean,
+        received: String?,
+    ) {
         var choosing by remember { mutableStateOf(false) }
+        var collecting by remember { mutableStateOf(false) }
         Surface(
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -268,12 +366,15 @@ class ShareActivity : ComponentActivity() {
                 received?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
                 // Titles would show what is in the library to whoever holds a locked app.
                 if (!locked) {
-                    state.results.forEach {
+                    state.results.forEachIndexed { index, it ->
                         Row(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
                             Icon(painterResource(iconFor(it.item.kind)), null, tint = MaterialTheme.colorScheme.primary)
-                            Column {
+                            Column(Modifier.weight(1f)) {
                                 Text(it.item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(statusLine(it.item), style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (state.done && it.item.captureStatus == CaptureStatus.FAILED) {
+                                TextButton(enabled = !state.retrying, onClick = { viewModel.retry(index) }) { Text("Retry") }
                             }
                         }
                     }
@@ -304,6 +405,28 @@ class ShareActivity : ComponentActivity() {
                             }
                         }
                     }
+                    // Names would show what is in the library to whoever holds a locked app.
+                    if (!locked && collections.isNotEmpty() && state.results.any { !it.duplicate }) {
+                        Box {
+                            AssistChip(
+                                onClick = { collecting = true },
+                                label = {
+                                    val chosen = collections.find { it.id == state.collectionId }
+                                    Text(chosen?.let { "Collection: ${it.name}" } ?: "Choose collection")
+                                },
+                                leadingIcon = { Icon(painterResource(R.drawable.ic_collection), null) },
+                            )
+                            DropdownMenu(collecting, onDismissRequest = { collecting = false }) {
+                                DropdownMenuItem({ Text("No collection") }, onClick = { collecting = false; viewModel.setCollection(null) })
+                                collections.forEach { collection ->
+                                    DropdownMenuItem(
+                                        { Text(collection.name) },
+                                        onClick = { collecting = false; viewModel.setCollection(collection.id) },
+                                    )
+                                }
+                            }
+                        }
+                    }
                     // Items that were already private stay so; the switch shows that and is locked.
                     val canChange = state.results.any { it.item.privacy != Privacy.PRIVATE }
                     val checked = state.private || !canChange
@@ -313,13 +436,14 @@ class ShareActivity : ComponentActivity() {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Private: never send to AI")
+                        Text("Private: sent to AI only if you review and tick it", Modifier.weight(1f).padding(end = Space.s))
                         Switch(checked = checked, onCheckedChange = null, enabled = canChange)
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.End)) {
                     if (state.done && state.results.any { !it.duplicate }) {
-                        TextButton(onClick = { viewModel.setNote(""); viewModel.undo(); finish() }) { Text("Undo") }
+                        // Not during a retry, which would save its file after the others were removed.
+                        TextButton(enabled = !state.retrying, onClick = { viewModel.setNote(""); viewModel.undo(); finish() }) { Text("Undo") }
                     }
                     if (state.opened || state.done) {
                         Button(onClick = { finish() }) { Text(if (state.done) "Done" else "Hide") }
@@ -331,12 +455,18 @@ class ShareActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.shown(true)
+    }
+
     // The sheet never touches the lock's timer: using it must not extend the app's grace period.
     override fun onStop() {
         super.onStop()
         // However the sheet is left, a typed note is not lost.
         if (!isChangingConfigurations) {
             viewModel.keepNote()
+            viewModel.shown(false)
         }
     }
 }

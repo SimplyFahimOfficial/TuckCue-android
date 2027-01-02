@@ -1,5 +1,6 @@
 package dev.tuckcue.app.ui
 
+import kotlinx.coroutines.flow.emitAll
 import android.app.Application
 import java.time.LocalDate
 import kotlinx.coroutines.sync.withLock
@@ -20,6 +21,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -28,6 +30,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dev.tuckcue.app.App
 import dev.tuckcue.app.analysis.AnalysisWorker
+import dev.tuckcue.app.assistant.Assistant
+import dev.tuckcue.app.assistant.Chip
 import dev.tuckcue.app.search.SearchQuery
 import dev.tuckcue.app.search.Snippet
 import dev.tuckcue.app.storage.Fact
@@ -44,6 +48,7 @@ import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.storage.Recurrence
+import dev.tuckcue.app.storage.SearchAlias
 import dev.tuckcue.app.storage.Reminder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,9 +58,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -68,6 +73,13 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.onEach
+import dev.tuckcue.app.storage.FactType
+import dev.tuckcue.app.extract.MediaTemp
+import dev.tuckcue.app.storage.ContentSegment
 
 /** [conflicts] are items that differ from the backup; the phone's copy was kept. */
 data class RestoreResult(val summary: String, val conflicts: List<String> = emptyList())
@@ -76,13 +88,22 @@ data class ListState(
     val items: List<Listed> = emptyList(),
     val filters: String = "",
     val searching: Boolean = false,
+    /** Filters read from the words of the search, each removable. */
+    val chips: List<Chip> = emptyList(),
+    /** Lines of plans that link no item and say the searched words. */
+    val planned: List<String> = emptyList(),
     val loading: Boolean = true,
     val snippets: Map<Long, Snippet> = emptyMap(),
     /** The list was cut off at its current length. */
     val more: Boolean = false,
+    /** Why some results are weaker than asked for, or what a filter could not judge. */
+    val notes: String? = null,
 )
 
 private const val PAGE = 60
+
+/** How long typing must stop before a search runs. */
+private const val SEARCH_PAUSE_MS = 200L
 
 enum class TasksTab(val label: String) { LIST("Tasks"), REVIEW("Review"), CALENDAR("Calendar") }
 
@@ -102,6 +123,13 @@ class EditorState(
 ) {
     /** Unrepeatable, so the screen never restores text fields saved by another session. */
     val session = Random.nextLong()
+
+    /**
+     * What the editor's fields hold, with cursor and undo history. Kept here rather than in saved
+     * instance state, which fails on very long text; after process death the stored draft is used.
+     */
+    val titleField = TextFieldState(title)
+    val bodyField = TextFieldState(body)
 
     /** The latest title and body typed, kept together. */
     @Volatile var text = title to body
@@ -127,10 +155,14 @@ class EditorState(
 
 data class Draft(val text: String = "", val revision: Long = 0)
 
+/** Longer drafts stay out of saved instance state, which has a small size limit; the database has them. */
+private const val MAX_SAVED_DRAFT = 100_000
 private const val DRAFT_TEXT = "draftText"
 private const val DRAFT_REVISION = "draftRevision"
 private const val STACK = "stack"
 private const val LAST_BACKUP = "lastBackup"
+private const val WELCOMED = "welcomed"
+private const val GRID = "grid"
 /** The quick-capture box's draft, apart from editor drafts, which use item ids. */
 private const val COMPOSER = -1L
 
@@ -150,17 +182,44 @@ object Route {
     const val TRASH = "trash"
     const val ABOUT = "about"
     const val DUPLICATES = "duplicates"
+    const val SEARCH_WORDS = "words"
     const val ITEM = "item/"
     const val EDIT = "edit/"
     const val FOLDER = "folder/"
     const val COLLECTION = "collection/"
+    const val INTELLIGENCE = "intelligence"
+    const val IMPORT = "import"
+    const val READER = "reader/"
+    const val ANALYSE = "analyse/"
+
+    // M7: media. M8: knowledge and plans. M9: assistant.
+    const val MEDIA = "media/"
+    const val PDF = "pdf/"
+    const val SEND_MEDIA = "sendMedia/"
+    const val RECORD = "record"
+    const val PLAN = "plan"
+    const val STUDY = "study"
+    const val TYPE = "type/"
+    const val ASSISTANT = "assistant"
 
     fun item(id: Long) = "$ITEM$id"
     fun edit(id: Long) = "$EDIT$id"
     fun folder(id: Long) = "$FOLDER$id"
     fun collection(id: Long) = "$COLLECTION$id"
+    fun reader(id: Long) = "$READER$id"
+    fun analyse(id: Long) = "$ANALYSE$id"
+    fun media(id: Long) = "$MEDIA$id"
+    fun pdf(id: Long) = "$PDF$id"
+    fun sendMedia(id: Long) = "$SEND_MEDIA$id"
+    fun type(name: String) = "$TYPE$name"
 
-    fun id(route: String, prefix: String): Long? = if (route.startsWith(prefix)) route.removePrefix(prefix).toLongOrNull() else null
+    /** The viewer for [place], opened at it. */
+    fun at(id: Long, place: Place) = (if (place.page != null) pdf(id) else media(id)) + "@" + place.encode()
+
+    fun place(route: String): Place? = Place.parse(route.substringAfter('@', ""))
+
+    fun id(route: String, prefix: String): Long? =
+        if (route.startsWith(prefix)) route.removePrefix(prefix).substringBefore('@').toLongOrNull() else null
 }
 
 /** Persisted grants shared by imports running at the same time: taken by the first, released by the last. */
@@ -211,7 +270,7 @@ data class DetailState(
     val folder: Folder? = null,
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class MainViewModel @JvmOverloads constructor(
     application: Application,
     /** Keeps the composer draft through process death. */
@@ -276,7 +335,7 @@ class MainViewModel @JvmOverloads constructor(
 
     private fun storeDraft(value: Draft) {
         draft = value
-        saved[DRAFT_TEXT] = value.text
+        saved[DRAFT_TEXT] = value.text.takeIf { it.length <= MAX_SAVED_DRAFT }
         saved[DRAFT_REVISION] = value.revision
         persistComposer()
     }
@@ -285,7 +344,31 @@ class MainViewModel @JvmOverloads constructor(
     val stack = saved.getStateFlow(STACK, arrayListOf(Route.HOME))
 
     fun open(route: String) {
-        if (stack.value.last() != route) saved[STACK] = ArrayList(stack.value + route)
+        val from = stack.value.last()
+        if (from != route) saved[STACK] = ArrayList(stack.value + route)
+        Route.id(route, Route.ITEM)?.let { id ->
+            run { app.repository.items.opened(id, System.currentTimeMillis()) }
+            // A search result opens where it matched; Back then shows the item.
+            val list = from == Route.LIBRARY || from.startsWith(Route.FOLDER) || from.startsWith(Route.COLLECTION)
+            if (list) found[id]?.let { snippet -> jump(id) { Place.of(it, snippet) } }
+        }
+    }
+
+    /** What the latest search showed under each result. */
+    private var found: Map<Long, Snippet> = emptyMap()
+
+    /** Opens the item and, when [quote] comes from a page, moment or area of one of its files, that place. */
+    fun openMatch(itemId: Long, quote: String?) {
+        open(Route.item(itemId))
+        if (quote != null) jump(itemId) { Place.of(it, quote) }
+    }
+
+    private fun jump(itemId: Long, place: (List<ContentSegment>) -> Place?) {
+        viewModelScope.launch {
+            val at = place(app.repository.knowledge.segments(itemId)) ?: return@launch
+            // Not if the owner has moved on meanwhile.
+            if (stack.value.last() == Route.item(itemId)) open(Route.at(itemId, at))
+        }
     }
 
     fun tab(route: String) {
@@ -297,7 +380,10 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     private fun closeItem(id: Long) {
-        val left = stack.value.filterNot { it == Route.item(id) || it == Route.edit(id) }
+        val gone = setOf(
+            Route.item(id), Route.edit(id), Route.reader(id), Route.analyse(id), Route.media(id), Route.pdf(id), Route.sendMedia(id),
+        )
+        val left = stack.value.filterNot { it.substringBefore('@') in gone }
         if (left.size != stack.value.size) saved[STACK] = ArrayList(left.ifEmpty { listOf(Route.HOME) })
     }
 
@@ -326,9 +412,27 @@ class MainViewModel @JvmOverloads constructor(
     /** Doubling keeps the total rows read within twice what is shown. */
     fun loadMore() = listLimit.update { it * 2 }
 
+    /** Labels of the interpreted filters the owner took away from the current search. */
+    private val removedFilters = MutableStateFlow(emptyList<String>())
+
+    fun removeFilter(chip: Chip) = removedFilters.update { it + chip.label }
+
+    fun restoreFilters() {
+        removedFilters.value = emptyList()
+    }
+
     fun search(text: String) {
         query.value = text
+        restoreFilters()
         listLimit.value = PAGE
+    }
+
+    /** The sites links are saved from, for the filter. */
+    suspend fun sites(): List<String> = withContext(Dispatchers.Default) {
+        app.ready.await()
+        app.repository.items.sourceUrls()
+            .mapNotNull { runCatching { java.net.URI(it.trim()).host?.lowercase()?.removePrefix("www.") }.getOrNull() }
+            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }.take(30)
     }
 
     /** The whole library, or one folder or collection, listed or searched. */
@@ -336,6 +440,7 @@ class MainViewModel @JvmOverloads constructor(
         val items = app.repository.items
         val parsed = SearchQuery.parse(text)
         if (parsed.isEmpty) {
+            found = emptyMap()
             val source = when {
                 folderId != null -> items.observeInFolder(folderId, limit)
                 collectionId != null -> items.observeInCollection(collectionId, limit)
@@ -344,23 +449,37 @@ class MainViewModel @JvmOverloads constructor(
             return source.map { ListState(it, parsed.describe(), loading = false, more = it.size >= limit) }
         }
         // The one-row page only reports that something changed, so the search runs again.
-        return app.repository.reminders.observeSearchable().mapLatest {
-            val (query, results) = app.repository.search(text, limit, folderId, collectionId)
+        return combine(app.repository.reminders.observeSearchable(), removedFilters, ::Pair).mapLatest { (_, removed) ->
+            val (query, results, chips, note) = Assistant(app.repository).library(text, limit, folderId, collectionId, removed)
             val snippets = app.repository.snippets(query, results)
-            ListState(results, query.describe(), searching = true, loading = false, snippets = snippets, more = results.size >= limit)
+            found = snippets
+            val notes = listOfNotNull(query.caveat(), note).joinToString(" ").ifEmpty { null }
+            val planned = if (folderId == null && collectionId == null && chips.isEmpty()) {
+                app.repository.planMatches(query.terms)
+            } else {
+                emptyList()
+            }
+            ListState(
+                app.repository.listed(results), query.describe(), searching = true, loading = false, snippets = snippets,
+                more = results.size >= limit, chips = chips, planned = planned, notes = notes,
+            )
         }
     }
 
     val list: StateFlow<ListState> = library(ListState()) {
-        combine(query, listLimit, ::Pair).flatMapLatest { (text, limit) -> listing(text, limit) }
+        // The box follows [query] at once; only the search waits, and clearing it does not.
+        combine(query.debounce { if (it.isBlank()) 0L else SEARCH_PAUSE_MS }, listLimit, ::Pair).flatMapLatest { (text, limit) -> listing(text, limit) }
     }
 
     fun scoped(text: String, limit: Int, folderId: Long? = null, collectionId: Long? = null): Flow<ListState> =
-        ready.flatMapLatest { listing(text, limit, folderId, collectionId) }.flowOn(Dispatchers.Default)
+        ready.onEach { if (text.isNotBlank()) delay(SEARCH_PAUSE_MS) }
+            .flatMapLatest { listing(text, limit, folderId, collectionId) }.flowOn(Dispatchers.Default)
 
     val recent: StateFlow<ListState> = library(ListState()) {
         app.repository.items.observePage(20).map { ListState(it, loading = false) }
     }
+
+    val pendingAnalysis: StateFlow<List<ListEntry>> = library(emptyList()) { app.repository.items.observeAwaitingAnalysis(100) }
 
     // shortcut: completed tasks past the newest few hundred are reached through search only.
     val tasks: StateFlow<List<ListEntry>> = library(emptyList()) { app.repository.items.observeTasks(500) }
@@ -373,32 +492,84 @@ class MainViewModel @JvmOverloads constructor(
 
     val tasksTab = MutableStateFlow(TasksTab.LIST)
 
-    val detail: StateFlow<DetailState?> = ready.flatMapLatest { stack }
-        .map { routes -> Route.id(routes.last(), Route.ITEM) }
+    /** Set by a Search button until the Library's search field has taken the keyboard. */
+    val focusSearch = MutableStateFlow(false)
+
+    fun openSearch() {
+        focusSearch.value = true
+        tab(Route.LIBRARY)
+    }
+
+    /** Saves a link typed or pasted into the create menu. */
+    fun saveLink(text: String) = run {
+        val url = SharedText.urls(text).firstOrNull()
+        if (url == null) {
+            message.value = "That is not a web link. It has to start with http:// or https://."
+        } else {
+            app.importer.saveText(url, kind = Kind.URL)
+            message.value = "Saved."
+        }
+    }
+
+    /** A reminder with nothing behind it yet: a task is made to hold it. */
+    fun remindNew(text: String, at: LocalDateTime) = run {
+        if (at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() <= System.currentTimeMillis()) {
+            message.value = "That time has passed. Pick a later one."
+            return@run
+        }
+        val task = app.importer.saveText(text, kind = Kind.TASK).item
+        app.repository.modify(task.id) { it.copy(dueDay = at.toLocalDate().toEpochDay()) }
+        schedule(task.id, task.title, at, Recurrence.NONE, 1)
+    }
+
+    /** Set by the New task shortcut until the task field has taken the keyboard. */
+    val focusNewTask = MutableStateFlow(false)
+
+    fun newTask() {
+        tasksTab.value = TasksTab.LIST
+        focusNewTask.value = true
+        tab(Route.TASKS)
+    }
+
+    /**
+     * The state of the last two item screens on the stack, by id; null for an item that is not there.
+     * Two, so a back gesture can show the one it leads to, and kept while a screen opened from an item
+     * is in front, so coming back does not start from nothing.
+     */
+    val detail: StateFlow<Map<Long, DetailState?>> = ready.flatMapLatest { stack }
+        .map { routes -> routes.mapNotNull { Route.id(it, Route.ITEM) }.takeLast(2).distinct() }
+        .filter { it.isNotEmpty() }
         .distinctUntilChanged()
-        .flatMapLatest { id ->
-            if (id == null) {
-                flowOf(null)
-            } else {
-                val stored = combine(
-                    app.repository.items.observe(id),
-                    app.repository.reminders.observeFor(id),
-                    app.repository.library.observeAttachments(id),
-                    app.repository.library.observeCollectionsOf(id),
-                    app.repository.library.observeFolders(),
-                ) { item, reminders, attachments, collections, folders ->
-                    item?.let {
-                        DetailState(
-                            it, reminders, emptyList(), SearchQuery.parse(query.value).terms,
-                            attachments, collections, folders.find { folder -> folder.id == it.folderId },
-                        )
-                    }
-                }
-                combine(stored, app.repository.items.observeFacts(id)) { state, facts ->
-                    state?.copy(facts = facts.filter { it.state != FactState.DISMISSED })
-                }
+        .flatMapLatest { ids -> combine(ids.map(::detailOf)) { it.toMap() } }
+        .flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    private fun detailOf(id: Long): Flow<Pair<Long, DetailState?>> {
+        val stored = combine(
+            app.repository.items.observe(id),
+            app.repository.reminders.observeFor(id),
+            app.repository.library.observeAttachments(id),
+            app.repository.library.observeCollectionsOf(id),
+            app.repository.library.observeFolders(),
+        ) { item, reminders, attachments, collections, folders ->
+            item?.let {
+                DetailState(
+                    it, reminders, emptyList(), SearchQuery.parse(query.value).terms,
+                    attachments, collections, folders.find { folder -> folder.id == it.folderId },
+                )
             }
-        }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+        }
+        return combine(stored, app.repository.items.observeFacts(id)) { state, facts ->
+            id to state?.copy(facts = facts.filter { it.state != FactState.DISMISSED })
+        }
+    }
+
+    // ---- The owner's own search words
+
+    val aliases: StateFlow<List<SearchAlias>> = library(emptyList()) { app.repository.knowledge.observeAliases() }
+
+    fun saveAlias(alias: SearchAlias) = run { app.repository.knowledge.put(alias) }
+
+    fun removeAlias(word: String) = run { app.repository.knowledge.dropAlias(word) }
 
     // ---- What was read, and what to do about it
 
@@ -420,7 +591,13 @@ class MainViewModel @JvmOverloads constructor(
         message.value = "Added $added task(s). No reminders were set."
     }
 
-    fun dismiss(factId: Long) = run { app.repository.decide(factId, FactState.DISMISSED) }
+    fun dismiss(factId: Long) = run {
+        val before = app.repository.items.fact(factId) ?: return@run
+        app.repository.decide(factId, FactState.DISMISSED)
+        undoable.value = (if (before.type == FactType.ACTION) "Suggestion ignored." else "Removed.") to {
+            run { app.repository.undismiss(before) }
+        }
+    }
 
     fun correct(fact: Fact, value: Long, text: String) = run {
         app.repository.decide(fact.id, FactState.CORRECTED) { it.copy(value = value, text = text.trim().take(200)) }
@@ -434,19 +611,86 @@ class MainViewModel @JvmOverloads constructor(
         withContext(Dispatchers.Main) { open(Route.item(task.id)) }
     }
 
+    fun saveLinks(noteId: Long) = run {
+        val added = app.repository.saveLinks(noteId, System.currentTimeMillis())
+        added.forEach {
+            AnalysisWorker.enqueue(app, it.id)
+            // Refuses private links and does nothing offline, like any link just saved.
+            if (app.online.retriever.captured(it.id)) app.online.kick()
+        }
+        message.value = when {
+            added.isEmpty() -> "Every link in this note is already saved."
+            added.first().privacy == Privacy.PRIVATE -> "Saved ${added.size} link(s), private like this note."
+            else -> "Saved ${added.size} link(s)."
+        }
+    }
+
+    fun tasksFrom(uuid: String): Flow<List<Item>> = flow {
+        app.ready.await()
+        emitAll(app.repository.items.observeTasksFrom(uuid))
+    }
+
+    /** The owner takes the note's new wording and date for a task made from its old one. */
+    fun updateTask(taskId: Long, fact: Fact) = run {
+        val task = app.repository.items.get(taskId) ?: return@run
+        val due = fact.value.takeIf { it != NO_DAY }
+        val start = task.startDay
+        if (due != null && start != null && due < start) {
+            message.value = "Not updated: the new date is before the start date. Change the start date first."
+            return@run
+        }
+        app.repository.edit(taskId, System.currentTimeMillis()) {
+            it.copy(
+                title = fact.text.trim().take(120), body = fact.text.trim(), dueDay = due,
+                repeatFrom = it.repeatFrom.takeIf { _ -> due == it.dueDay },
+            )
+        } ?: return@run
+        app.repository.decide(fact.id, FactState.ACCEPTED)
+        AnalysisWorker.enqueue(app, taskId)
+        val dropped = task.dueDay?.takeIf { due == null }
+        if (dropped == null) {
+            message.value = "Task updated."
+        } else {
+            undoable.value = "Task updated. The new line has no date, so the due date was cleared." to
+                { setDue(taskId, LocalDate.ofEpochDay(dropped)) }
+        }
+    }
+
+    /** The task stays as it is; the changed line is not offered again. */
+    fun keepTask(fact: Fact) = run { app.repository.decide(fact.id, FactState.ACCEPTED) }
+
     fun setTags(id: Long, text: String) = run {
         app.repository.modify(id) { it.copy(userTags = Tags.store(text.split(',', ' '))) }
     }
 
-    fun setFavorite(ids: Collection<Long>, on: Boolean) = run {
-        ids.forEach { id -> app.repository.modify(id) { it.copy(favorite = on) } }
+    /**
+     * Applies [change] to those of [ids] it would alter, and offers to put exactly those back as they
+     * were, so undoing never touches an item that was already that way.
+     */
+    private fun <T> undoably(ids: Collection<Long>, done: String, read: (Item) -> T, write: (Item, T) -> Item, change: (T) -> T) = run {
+        val before = LinkedHashMap<Long, T>()
+        suspend fun putBack() = before.forEach { (id, value) -> app.repository.modify(id) { write(it, value) } }
+        try {
+            ids.forEach { id ->
+                app.repository.modify(id) { item ->
+                    val old = read(item)
+                    val new = change(old)
+                    if (new == old) item else write(item, new).also { before[id] = old }
+                }
+            }
+        } finally {
+            if (before.isNotEmpty()) undoable.value = "$done ${before.size}." to { run { putBack() }; Unit }
+        }
     }
 
-    fun setArchived(ids: Collection<Long>, on: Boolean) {
-        run {
-            val now = System.currentTimeMillis()
-            ids.forEach { id -> app.repository.modify(id) { it.copy(archivedAt = now.takeIf { _ -> on }) } }
-            undoable.value = (if (on) "Archived ${ids.size}." else "Unarchived ${ids.size}.") to { setArchived(ids, !on) }
+    fun setFavorite(ids: Collection<Long>, on: Boolean) =
+        undoably(ids, if (on) "Added to favourites:" else "Removed from favourites:", { it.favorite }, { item, v -> item.copy(favorite = v) }) { on }
+
+    fun setArchived(ids: Collection<Long>, on: Boolean): Job {
+        val now = System.currentTimeMillis()
+        return undoably(ids, if (on) "Archived" else "Unarchived", { it.archivedAt }, { item, v -> item.copy(archivedAt = v) }) {
+            // An item already archived keeps the time it was.
+            if (on) it ?: now else null
         }
     }
 
@@ -458,23 +702,51 @@ class MainViewModel @JvmOverloads constructor(
 
     fun moveAll(ids: Collection<Long>, folderId: Long?) = run {
         ids.forEach { id -> app.repository.modify(id) { it.copy(folderId = folderId) } }
+        app.repository.dropChangedJobs()
     }
 
     fun addToCollection(ids: Collection<Long>, collectionId: Long) = run {
         ids.forEach { if (app.repository.items.get(it) != null) app.repository.library.join(collectionId, it) }
+        app.repository.dropChangedJobs()
     }
 
     fun trashAll(ids: Collection<Long>) {
         run {
             val now = System.currentTimeMillis()
-            ids.forEach { id ->
-                app.reminders.deleteItem(id) {
-                    app.repository.trash(id, now)
-                    true
+            val trashed = ArrayList<Long>()
+            try {
+                ids.forEach { id ->
+                    val moved = app.reminders.deleteItem(id) {
+                        val there = app.repository.items.get(id)?.deletedAt == null
+                        if (there) app.repository.trash(id, now)
+                        there
+                    }
+                    if (moved) {
+                        app.importer.stop(id)
+                        trashed += id
+                    }
                 }
-                app.importer.stop(id)
+            } finally {
+                // Offered even if a later one failed, for those already moved.
+                if (trashed.isNotEmpty()) undoable.value = "Moved ${trashed.size} to trash." to { trashed.forEach(::restoreFromTrash) }
             }
-            undoable.value = "Moved ${ids.size} to trash." to { ids.forEach(::restoreFromTrash) }
+        }
+    }
+
+    fun removeFromCollection(ids: Collection<Long>, collectionId: Long) = run {
+        val members = ids.filter { id -> app.repository.library.collectionsOf(id).any { it.id == collectionId } }
+        // Leaving forgets the place in the manual order, so it is kept for Undo.
+        val places = app.repository.library.memberships().filter { it.collectionId == collectionId && it.itemId in members }
+        members.forEach { app.repository.library.leave(collectionId, it) }
+        app.repository.dropChangedJobs()
+        if (members.isNotEmpty()) {
+            undoable.value = "Removed ${members.size} from the collection." to {
+                run {
+                    addToCollection(members, collectionId).join()
+                    places.forEach { app.repository.library.setPosition(collectionId, it.itemId, it.position) }
+                }
+                Unit
+            }
         }
     }
 
@@ -517,6 +789,26 @@ class MainViewModel @JvmOverloads constructor(
         return app.repository.items.byUuid(uuid)?.takeIf { it.deletedAt == null }?.id
     }
 
+    /** Recordings and photos that could not be saved. Filled by [findWaitingCaptures]. */
+    val waitingCaptures = MutableStateFlow<List<File>>(emptyList())
+
+    private suspend fun listWaitingCaptures() = withContext(Dispatchers.IO) {
+        waitingCaptures.value = MediaTemp.finished(MediaTemp.pending(app))
+    }
+
+    fun findWaitingCaptures() = run { listWaitingCaptures() }
+
+    fun retryWaitingCaptures() = run {
+        app.importer.saveWaitingCaptures(MediaTemp.pending(app))?.let { message.value = it }
+        listWaitingCaptures()
+    }
+
+    /** Only [files], which is what the owner was asked about. */
+    fun discardWaitingCaptures(files: List<File>) = run {
+        app.importer.discardCaptures(files)
+        listWaitingCaptures()
+    }
+
     /** Held in memory only, so it survives rotation but is never written to saved instance state. */
     private var exportPassphrase: CharArray? = null
 
@@ -524,17 +816,84 @@ class MainViewModel @JvmOverloads constructor(
     val restored = MutableStateFlow<RestoreResult?>(null)
 
     private val prefs = application.getSharedPreferences("app", Context.MODE_PRIVATE)
+
+    /** Only on a fresh install: an update means the owner has been here before. */
+    val welcome = MutableStateFlow(
+        !prefs.getBoolean(WELCOMED, false) &&
+            application.packageManager.getPackageInfo(application.packageName, 0).let { it.firstInstallTime == it.lastUpdateTime },
+    )
+
+    /** Items as tiles side by side rather than rows, on Home and in the Library. */
+    val grid = MutableStateFlow(prefs.getBoolean(GRID, false))
+
+    fun toggleGrid() {
+        grid.value = !grid.value
+        prefs.edit().putBoolean(GRID, grid.value).apply()
+    }
+
+    private val reading = application.getSharedPreferences("reading", Context.MODE_PRIVATE)
+    private val places = MutableStateFlow(ReadingPlaces.all(reading.all))
+
+    fun place(itemId: Long, pdf: Boolean, attachmentId: Long = 0): ReadingPlace? =
+        places.value.find { it.itemId == itemId && it.pdf == pdf && it.attachmentId == attachmentId }
+
+    /** Remembers [place], or forgets it when [unfinished] says there is nothing to return to. */
+    fun keepPlace(place: ReadingPlace, unfinished: Boolean) {
+        val key = ReadingPlaces.key(place.itemId, place.pdf, place.attachmentId)
+        reading.edit().apply {
+            if (unfinished) putString(key, ReadingPlaces.value(place)) else remove(key)
+        }.apply()
+        val all = ReadingPlaces.all(reading.all)
+        all.drop(ReadingPlaces.KEPT).forEach { reading.edit().remove(ReadingPlaces.key(it.itemId, it.pdf, it.attachmentId)).apply() }
+        places.value = all.take(ReadingPlaces.KEPT)
+    }
+
+    /** The newest places whose item is still there, with its title. */
+    val continueReading: StateFlow<List<Pair<ReadingPlace, String>>> = library(emptyList()) {
+        // Only reports that an item or file changed, so a trashed item or removed file drops out.
+        combine(places, app.repository.reminders.observeSearchable()) { all, _ -> all }.mapLatest { all ->
+            val found = ArrayList<Pair<ReadingPlace, String>>()
+            for (place in all) {
+                val item = app.repository.items.get(place.itemId)?.takeIf { it.deletedAt == null } ?: continue
+                // The screen would open another file in place of a removed one.
+                if (place.attachmentId != 0L && app.repository.library.attachment(place.attachmentId)?.itemId != item.id) continue
+                found += place to item.title
+                if (found.size == 3) break
+            }
+            found
+        }
+    }
+
+    fun welcomed() {
+        welcome.value = false
+        prefs.edit().putBoolean(WELCOMED, true).apply()
+    }
     val lastBackup = MutableStateFlow(prefs.getLong(LAST_BACKUP, 0))
 
-    /** An unencrypted copy, offered only after the warning in Settings. */
-    fun exportReadable(uri: Uri) = run {
+    /** An unencrypted copy of everything, or of [only] those items, offered only after a warning. */
+    fun exportReadable(uri: Uri, only: Set<Long>? = null) = run {
         try {
             val missing = withContext(Dispatchers.IO) {
                 val output = app.contentResolver.openOutputStream(uri, "wt") ?: error("No output")
-                output.use { ReadableExport(app.repository).export(it) }
+                output.use { ReadableExport(app.repository).export(it, only) }
             }
-            message.value = "Readable copy written. It is not encrypted." +
+            val what = only?.let { " of ${it.size} item(s)" }.orEmpty()
+            message.value = "Readable copy$what written. It is not encrypted." +
                 if (missing > 0) " $missing file(s) could not be read." else ""
+        } catch (e: Exception) {
+            discard(uri)
+            throw e
+        }
+    }
+
+    /** Writes one stored file, decrypted, where the owner chose. */
+    fun saveCopy(stored: String, uri: Uri) = run {
+        try {
+            withContext(Dispatchers.IO) {
+                val output = app.contentResolver.openOutputStream(uri, "wt") ?: error("No output")
+                output.use { out -> app.repository.attachments.read(stored).use { it.copyTo(out) } }
+            }
+            message.value = "Copy saved. It is not encrypted."
         } catch (e: Exception) {
             discard(uri)
             throw e
@@ -663,12 +1022,8 @@ class MainViewModel @JvmOverloads constructor(
 
     fun setDone(id: Long, done: Boolean) = run {
         val now = System.currentTimeMillis()
-        if (done && app.repository.items.get(id)?.let { it.recurrence != Recurrence.NONE } == true) {
-            // It moves to its next day and keeps its reminders.
-            app.repository.setDone(id, true, now)
-            app.reminders.dismiss(id)
-        } else if (done) {
-            app.reminders.deleteItem(id) { app.repository.setDone(id, true, now) != null }
+        if (done) {
+            app.reminders.complete(app.repository, id, now)
         } else {
             app.repository.setDone(id, false, now)
             app.reminders.rearm(id)
@@ -685,14 +1040,19 @@ class MainViewModel @JvmOverloads constructor(
         AnalysisWorker.enqueue(app, id)
     }
 
-    // A date chosen by hand becomes the new anchor of a repeating task.
-    fun setDue(id: Long, due: LocalDate?) = run { app.repository.modify(id) { it.copy(dueDay = due?.toEpochDay(), repeatFrom = null) } }
+    fun setDue(id: Long, due: LocalDate?) = change { it.setDue(id, due?.toEpochDay()) }
+
+    /** Runs a repository change; what it returns, if anything, is why it was not made. */
+    fun change(block: suspend (Repository) -> String?) = run { block(app.repository)?.let { message.value = it } }
 
     fun createFolder(name: String, parentId: Long?) = run {
         app.repository.library.insert(Folder(name = name.trim().take(80), parentId = parentId))
     }
 
-    fun updateFolder(folder: Folder) = run { app.repository.library.update(folder.copy(name = folder.name.trim().take(80))) }
+    fun updateFolder(folder: Folder) = run {
+        app.repository.library.update(folder.copy(name = folder.name.trim().take(80)))
+        app.repository.dropChangedJobs()
+    }
 
     fun deleteFolder(id: Long) = run {
         app.repository.deleteFolder(id)
@@ -706,17 +1066,22 @@ class MainViewModel @JvmOverloads constructor(
 
     fun updateCollection(collection: ItemCollection) = run {
         app.repository.library.update(collection.copy(name = collection.name.trim().take(80)))
+        app.repository.dropChangedJobs()
     }
 
     fun deleteCollection(id: Long) = run {
-        app.repository.library.deleteCollection(id)
+        app.repository.deleteCollection(id)
         back()
     }
 
-    fun move(id: Long, folderId: Long?) = run { app.repository.modify(id) { it.copy(folderId = folderId) } }
+    fun move(id: Long, folderId: Long?) = run {
+        app.repository.modify(id) { it.copy(folderId = folderId) }
+        app.repository.dropChangedJobs()
+    }
 
     fun setMember(itemId: Long, collectionId: Long, member: Boolean) = run {
         if (member) app.repository.library.join(collectionId, itemId) else app.repository.library.leave(collectionId, itemId)
+        app.repository.dropChangedJobs()
     }
 
     fun attach(itemId: Long, uris: List<Uri>) {
@@ -952,12 +1317,17 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     /** [fact] is the suggestion being acted on; it stays open unless a reminder was really set. */
-    fun remind(itemId: Long, text: String, at: LocalDateTime, recurrence: Recurrence, interval: Int = 1, fact: Long? = null) = run {
-        if (schedule(itemId, text, at, recurrence, interval) && fact != null) app.repository.decide(fact, FactState.ACCEPTED)
+    fun remind(
+        itemId: Long, text: String, at: LocalDateTime, recurrence: Recurrence, interval: Int = 1, fact: Long? = null,
+        fixed: ZoneId? = null,
+    ) = run {
+        if (schedule(itemId, text, at, recurrence, interval, fixed) && fact != null) app.repository.decide(fact, FactState.ACCEPTED)
     }
 
-    private suspend fun schedule(itemId: Long, text: String, at: LocalDateTime, recurrence: Recurrence, interval: Int): Boolean {
-        val reminder = app.reminders.create(itemId, text, at, recurrence, interval)
+    private suspend fun schedule(
+        itemId: Long, text: String, at: LocalDateTime, recurrence: Recurrence, interval: Int, fixed: ZoneId? = null,
+    ): Boolean {
+        val reminder = app.reminders.create(itemId, text, at, recurrence, interval, fixed)
         message.value = when {
             reminder == null -> "That time has passed. Pick a later one."
             !app.reminders.notificationsEnabled() -> "Saved, but notifications are off, so it cannot alert you."
@@ -1013,6 +1383,9 @@ class MainViewModel @JvmOverloads constructor(
                 "${report.unreadableFiles} file(s) could not be read and are not in it.".takeIf { report.unreadableFiles > 0 },
                 "${report.addedSinceStart} item(s) added since it started are not in it."
                     .takeIf { report.addedSinceStart > 0 },
+                "${report.unsavedDrafts} unsaved draft(s) are not in it.".takeIf { report.unsavedDrafts > 0 },
+                "${report.unsavedCaptures} unsaved recording(s) or photo(s) are not in it."
+                    .takeIf { report.unsavedCaptures > 0 },
             ).joinToString(" ")
         } catch (e: Exception) {
             // Once the destination was overwritten, a partial file must not stay behind as a "backup".

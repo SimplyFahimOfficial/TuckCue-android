@@ -85,7 +85,19 @@ data class Item(
     @ColumnInfo(defaultValue = "0") val priority: Int = 0,
     /** Tasks only: the uuid of the item this task was made from. */
     val sourceUuid: String? = null,
-) : Listed
+    /** Links only: what was retrieved of the page, kept here so lists can show it. */
+    override val linkState: LinkState? = null,
+    /** When the owner last opened it, for resurfacing what was forgotten. */
+    val lastOpenedAt: Long? = null,
+    /** Tasks only: the epoch day before which it is not yet due now. Due days and reminders ignore it. */
+    override val startDay: Long? = null,
+    /** The owner's own name and value pairs, as JSON written by [EntryFields]; empty when there are none. */
+    @ColumnInfo(defaultValue = "") val custom: String = "",
+    /** File name of the cover picture inside the encrypted attachment store. */
+    val cover: String? = null,
+) : Listed {
+    override val thumbnail: String? get() = cover ?: attachment.takeIf { kind == Kind.IMAGE }
+}
 
 object Tags {
     fun list(stored: String) = stored.split(' ').filter { it.isNotEmpty() }
@@ -114,6 +126,8 @@ data class ItemCollection(
     val uuid: String = UUID.randomUUID().toString(),
     val name: String,
     val isPrivate: Boolean = false,
+    /** File name of the cover picture inside the encrypted attachment store. */
+    val cover: String? = null,
 )
 
 @Entity(
@@ -125,7 +139,12 @@ data class ItemCollection(
     ],
     indices = [Index("itemId")],
 )
-data class Membership(val collectionId: Long, val itemId: Long)
+data class Membership(
+    val collectionId: Long,
+    val itemId: Long,
+    /** The owner's order within the collection; 0 until they arrange it, which lists new members first. */
+    @ColumnInfo(defaultValue = "0") val position: Int = 0,
+)
 
 /** A file added to an item, beside the captured original the item row itself holds. */
 @Serializable
@@ -178,6 +197,10 @@ interface Listed {
     val analysisNote: String
     val completedAt: Long?
     val dueDay: Long?
+    val startDay: Long?
+    val linkState: LinkState?
+    /** A stored picture that stands for the item in a list, if it has one. */
+    val thumbnail: String?
 }
 
 data class ListEntry(
@@ -195,10 +218,19 @@ data class ListEntry(
     val recurrence: Recurrence,
     /** The start of a task's text, for checklist progress; empty for other kinds. */
     val preview: String,
+    override val linkState: LinkState?,
+    override val startDay: Long?,
+    /** A task waiting on another that is still open. */
+    val blocked: Boolean,
+    override val thumbnail: String?,
 ) : Listed
 
 private const val ENTRY = "items.id, items.kind, items.title, captureStatus, analysisStatus, analysisNote, createdAt, completedAt, " +
-    "dueDay, favorite, priority, recurrence, CASE WHEN items.kind = 'TASK' THEN substr(body, 1, 4000) ELSE '' END AS preview"
+    "dueDay, favorite, priority, recurrence, linkState, CASE WHEN items.kind = 'TASK' THEN substr(body, 1, 4000) ELSE '' END AS preview, " +
+    "startDay, EXISTS(SELECT 1 FROM relations JOIN items AS blocker ON blocker.id = relations.toId WHERE relations.fromId = items.id " +
+    "AND relations.kind = 'BLOCKED_BY' AND blocker.completedAt IS NULL AND blocker.deletedAt IS NULL) AS blocked, " +
+    "COALESCE(cover, CASE WHEN items.kind = 'IMAGE' THEN attachment END, " +
+    "(SELECT imageFile FROM sources WHERE sources.itemId = items.id)) AS thumbnail"
 
 fun defaultPrivacy(kind: Kind) =
     if (kind == Kind.NOTE || kind == Kind.TASK || kind == Kind.TEXT) Privacy.PRIVATE else Privacy.PREVIEW
@@ -239,6 +271,8 @@ data class Fact(
     /** Identity across re-reading, so a decision is not asked for twice. */
     @ColumnInfo(defaultValue = "") val key: String = "",
 )
+
+data class SavedLink(val id: Long, val sourceUrl: String)
 
 data class Suggestion(
     val id: Long,
@@ -324,11 +358,19 @@ interface ItemDao {
     @Query("SELECT count(*) FROM items WHERE id > :id")
     suspend fun countAfter(id: Long): Int
 
-    @Query("SELECT (SELECT count(*) FROM items WHERE attachment = :name) + (SELECT count(*) FROM attachments WHERE file = :name)")
+    @Query(
+        "SELECT (SELECT count(*) FROM items WHERE attachment = :name) + (SELECT count(*) FROM attachments WHERE file = :name) + " +
+            "(SELECT count(*) FROM sources WHERE imageFile = :name) + (SELECT count(*) FROM items WHERE cover = :name) + " +
+            "(SELECT count(*) FROM collections WHERE cover = :name)",
+    )
     suspend fun attachmentUses(name: String): Int
 
     /** Every file a row points to; anything else in the store is deleted as a leftover. */
-    @Query("SELECT attachment FROM items WHERE attachment IS NOT NULL UNION SELECT file FROM attachments")
+    @Query(
+        "SELECT attachment FROM items WHERE attachment IS NOT NULL UNION SELECT file FROM attachments " +
+            "UNION SELECT imageFile FROM sources WHERE imageFile IS NOT NULL " +
+            "UNION SELECT cover FROM items WHERE cover IS NOT NULL UNION SELECT cover FROM collections WHERE cover IS NOT NULL",
+    )
     suspend fun attachmentNames(): List<String>
 
     /** Links saved without any note; used to spot the same link with new tracking parameters. */
@@ -367,6 +409,12 @@ interface ItemDao {
     )
     fun observeTasks(limit: Int): Flow<List<ListEntry>>
 
+    @Query(
+        "SELECT $ENTRY FROM items WHERE captureStatus = 'SAVED' AND deletedAt IS NULL AND archivedAt IS NULL " +
+            "AND analysisStatus IN ('PENDING', 'RUNNING', 'QUEUED', 'AWAITING_CONSENT') ORDER BY createdAt DESC, id DESC LIMIT :limit",
+    )
+    fun observeAwaitingAnalysis(limit: Int): Flow<List<ListEntry>>
+
     @Query("SELECT $ENTRY FROM items WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
     fun observeTrash(): Flow<List<ListEntry>>
 
@@ -382,9 +430,13 @@ interface ItemDao {
 
     @Query(
         "SELECT $ENTRY FROM items JOIN memberships ON memberships.itemId = items.id " +
-            "WHERE collectionId = :collectionId AND deletedAt IS NULL AND archivedAt IS NULL ORDER BY createdAt DESC LIMIT :limit",
+            "WHERE collectionId = :collectionId AND deletedAt IS NULL AND archivedAt IS NULL " +
+            "ORDER BY position, createdAt DESC, items.id DESC LIMIT :limit",
     )
     fun observeInCollection(collectionId: Long, limit: Int): Flow<List<ListEntry>>
+
+    @Query("UPDATE items SET lastOpenedAt = :at WHERE id = :id")
+    suspend fun opened(id: Long, at: Long)
 
     @Query("UPDATE items SET sourceUuid = :to WHERE sourceUuid = :from")
     suspend fun repointSource(from: String, to: String)
@@ -399,6 +451,14 @@ interface ItemDao {
     )
     suspend fun indexDamage(): Int
 
+    /** Every saved link not in the trash, for spotting imports already held. */
+    @Query("SELECT id, sourceUrl FROM items WHERE sourceUrl IS NOT NULL AND deletedAt IS NULL AND captureStatus = 'SAVED'")
+    suspend fun links(): List<SavedLink>
+
+    /** As [links], but only items that are links, not notes that mention one. */
+    @Query("SELECT id, sourceUrl FROM items WHERE kind = 'URL' AND sourceUrl IS NOT NULL AND deletedAt IS NULL AND captureStatus = 'SAVED'")
+    suspend fun linkItems(): List<SavedLink>
+
     /** Ids of saved items holding the same file, text or link; one comma separated row per group. */
     @Query(
         "SELECT group_concat(id) FROM items WHERE captureStatus = 'SAVED' AND deletedAt IS NULL AND sha256 IS NOT NULL " +
@@ -410,6 +470,12 @@ interface ItemDao {
 
     @Query("UPDATE items SET folderId = :to WHERE folderId = :from")
     suspend fun refile(from: Long, to: Long?)
+
+    @Query("SELECT $ENTRY FROM items WHERE id IN (:ids)")
+    suspend fun entries(ids: List<Long>): List<ListEntry>
+
+    @Query("SELECT * FROM items WHERE sourceUuid = :uuid AND kind = 'TASK' AND completedAt IS NULL AND deletedAt IS NULL ORDER BY id")
+    fun observeTasksFrom(uuid: String): Flow<List<Item>>
 
     @RawQuery
     suspend fun search(query: RoomRawQuery): List<Item>
@@ -443,11 +509,26 @@ interface ItemDao {
     )
     fun observeSuggestions(limit: Int): Flow<List<Suggestion>>
 
+    @RawQuery
+    suspend fun ids(query: RoomRawQuery): List<Long>
+
+    @Query("SELECT * FROM items WHERE id IN (:ids)")
+    suspend fun byIds(ids: List<Long>): List<Item>
+
+    @Query("SELECT count(*) FROM search_doc")
+    suspend fun indexed(): Int
+
+    @Query("SELECT DISTINCT sourceUrl FROM items WHERE sourceUrl IS NOT NULL AND deletedAt IS NULL")
+    suspend fun sourceUrls(): List<String>
+
     @Query("INSERT OR REPLACE INTO search_doc(rowid, content) VALUES (:id, :content)")
     suspend fun index(id: Long, content: String)
 
     @Query("DELETE FROM search_doc WHERE rowid = :id")
     suspend fun unindex(id: Long)
+
+    @Query("DELETE FROM search_doc WHERE rowid NOT IN (SELECT id FROM items)")
+    suspend fun dropOrphanIndex()
 
     @Query("DELETE FROM search_doc")
     suspend fun clearIndex()
@@ -458,7 +539,9 @@ interface ReminderDao {
     /** Emits whenever anything a search reads has changed, not only the item rows. */
     @Query(
         "SELECT (SELECT count(*) FROM items) + (SELECT count(*) FROM facts) + " +
-            "(SELECT count(*) FROM attachments) + (SELECT count(*) FROM memberships)",
+            "(SELECT count(*) FROM attachments) + (SELECT count(*) FROM memberships) + " +
+            // Card and plan edits reach the index; a plan line without an item is searched where it is.
+            "(SELECT count(*) FROM search_doc) + (SELECT count(*) FROM plan_entries) + (SELECT count(*) FROM aliases)",
     )
     fun observeSearchable(): Flow<Long>
 
@@ -535,6 +618,19 @@ interface LibraryDao {
     @Query("SELECT * FROM collections ORDER BY name COLLATE NOCASE")
     fun observeCollections(): Flow<List<ItemCollection>>
 
+    @Query("SELECT * FROM collections WHERE id = :id")
+    suspend fun collection(id: Long): ItemCollection?
+
+    @Query("SELECT * FROM memberships")
+    suspend fun memberships(): List<Membership>
+
+    @Query("UPDATE memberships SET position = :position WHERE collectionId = :collectionId AND itemId = :itemId")
+    suspend fun setPosition(collectionId: Long, itemId: Long, position: Int)
+
+    /** Places move with them; where [to] is already a member its own place stays. */
+    @Query("UPDATE OR IGNORE memberships SET itemId = :to WHERE itemId = :from")
+    suspend fun moveMemberships(from: Long, to: Long)
+
     @Query("INSERT OR IGNORE INTO memberships(collectionId, itemId) VALUES (:collectionId, :itemId)")
     suspend fun join(collectionId: Long, itemId: Long)
 
@@ -590,18 +686,36 @@ interface LibraryDao {
     entities = [
         Item::class, Fact::class, Reminder::class, SearchDoc::class,
         Folder::class, ItemCollection::class, Membership::class, Attachment::class, EditDraft::class,
+        Source::class, AiJob::class, AiResult::class, Usage::class, ImportBatch::class, ImportEntry::class,
+        Entry::class, Relation::class, SavedSearch::class, StudyCard::class, PlanEntry::class, ContentSegment::class,
+        MediaJob::class, ChatTurn::class, Resurfaced::class, PastResult::class, SearchAlias::class,
     ],
-    version = 4,
+    version = 9,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
         AutoMigration(from = 2, to = 3),
         AutoMigration(from = 3, to = 4, spec = ReadAttachments::class),
+        AutoMigration(from = 4, to = 5),
+        AutoMigration(from = 5, to = 6, spec = RequestIds::class),
+        AutoMigration(from = 6, to = 7),
+        AutoMigration(from = 7, to = 8),
+        AutoMigration(from = 8, to = 9),
     ],
 )
 abstract class TuckCueDatabase : RoomDatabase() {
     abstract fun items(): ItemDao
     abstract fun reminders(): ReminderDao
     abstract fun library(): LibraryDao
+    abstract fun online(): OnlineDao
+    abstract fun knowledge(): KnowledgeDao
+}
+
+/** Gives requests queued by version 5 an identity of their own. */
+class RequestIds : AutoMigrationSpec {
+    override suspend fun onPostMigrate(connection: SQLiteConnection) {
+        connection.execSQL("UPDATE ai_jobs SET requestId = lower(hex(randomblob(16))) WHERE requestId = ''")
+        connection.execSQL("UPDATE sources SET requestId = lower(hex(randomblob(16))) WHERE requestId = ''")
+    }
 }
 
 /** Version 3 stored "" both for "nothing found" and "stopped while reading": read those once more. */

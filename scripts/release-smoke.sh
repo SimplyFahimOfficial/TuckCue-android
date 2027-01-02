@@ -114,6 +114,8 @@ allow_alerts
 adb logcat -c
 
 open_app
+# The first-launch screen of a fresh install.
+ui tap 'Skip'
 adb shell am start -W -a android.intent.action.SEND -t text/plain -n "$APP/.capture.ShareActivity" \
     --es android.intent.extra.TEXT "SMOKETEXT" >/dev/null
 ui wait 'Done' 90
@@ -148,9 +150,9 @@ PY
 uri=$(publish "$work/smoke.pdf" "$run.pdf")
 share_file "$uri" application/pdf
 
-search_finds SMOKETEXT 'Image · local complete' 'Pdf · local complete'
+search_finds SMOKETEXT 'Image · ready' 'PDF · ready'
 say "the screenshot was found by a word read from it"
-search_finds QUARTZLANTERN 'Pdf · local complete' 'Image · local complete'
+search_finds QUARTZLANTERN 'PDF · ready' 'Image · ready'
 say "the PDF was found by a word read from it"
 
 # A reminder for tomorrow 09:00, the pickers' default.
@@ -159,7 +161,8 @@ ui tap 'SMOKETEXT'
 ui tap 'Add reminder'
 ui tap 'OK'
 ui tap 'OK'
-ui wait '.* none · scheduled'
+# The reminder can be below the fold, and only a tap scrolls to it; tapping the line does nothing.
+ui tap '.* none · scheduled'
 say "reminder confirmed"
 
 open_app
@@ -167,7 +170,8 @@ ui tap 'Settings'
 ui tap 'Export encrypted backup'
 ui form smokepass123 'Export' 'Passphrase' 2
 ui tap 'Save'
-ui wait 'Encrypted backup written\..*' 180
+# The snackbar can be gone before the next look, so wait for the line that stays.
+ui wait 'Last encrypted backup: .*' 180
 say "encrypted backup written"
 # The new backup is the one file that was not there before.
 new=$(comm -13 <(cut -d' ' -f3- "$work/before" | sort) <(backups | cut -d' ' -f3- | sort))
@@ -179,6 +183,7 @@ say "backup saved as $(basename "$new")"
 adb shell pm clear "$APP" >/dev/null
 allow_alerts
 open_app
+ui tap 'Skip'
 ui wait 'Nothing saved yet\.'
 ui tap 'Settings'
 ui tap 'Restore backup'
@@ -186,7 +191,35 @@ ui tap "$(python3 -c 'import re,sys; print(re.escape(sys.argv[1]))' "$(basename 
 ui form smokepass123 'Restore' 'Passphrase' 1
 ui wait 'Restored 3\. 0 already present\.' 180
 say "restored 3 items into a wiped app"
-search_finds QUARTZLANTERN 'Pdf · local complete' 'Image · local complete'
+search_finds QUARTZLANTERN 'PDF · ready' 'Image · ready'
+
+# Emulator figures for comparison between builds, not a phone's.
+starts=()
+for _ in 1 2 3 4 5; do
+    adb shell am force-stop "$APP"
+    sleep 2
+    starts+=("$(adb shell am start -W -n "$APP/.MainActivity" | tr -d '\r' | sed -n 's/^TotalTime: //p')")
+done
+say "cold start of the release build in ms: ${starts[*]}"
+sleep 5
+say "memory after start: $(adb shell dumpsys meminfo "$APP" | grep -m1 -E '^ +TOTAL' | tr -s ' ')"
+
+# Retrieval in the shrunk build, against the reserved documentation domain. The state is recorded, not
+# required, because it depends on the runner's network; a missing keep rule would show as a crash.
+open_app
+ui tap 'Settings'
+ui tap 'Intelligence settings'
+ui tap 'Local analysis'
+adb shell am start -W -a android.intent.action.SEND -t text/plain -n "$APP/.capture.ShareActivity" \
+    --es android.intent.extra.TEXT "https://example.com/" >/dev/null
+ui wait 'Done' 90
+ui tap 'Done'
+sleep 30
+open_app
+ui tap 'Library'
+ui wait 'Link · .*'
+state=$(adb shell cat /sdcard/ui.xml | grep -o 'text="Link · [^"]*"' | head -1 || true)
+say "retrieval in the release build: ${state:-unknown}"
 
 # Move the clock to just before the restored reminder. Needs a rootable emulator image.
 adb root >/dev/null
@@ -238,7 +271,8 @@ say "snoozed reminder delivered again"
 press 'Done'
 open_app
 ui tap 'SMOKETEXT'
-ui wait '.* none · done'
+# The reminder can be below the fold, and only a tap scrolls to it; tapping the line does nothing.
+ui tap '.* none · done'
 say "Done completed the reminder"
 
 # Every backup that existed before the run is still there, byte for byte.

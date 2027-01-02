@@ -6,6 +6,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,6 +23,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,12 +45,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tuckcue.app.R
 import dev.tuckcue.app.storage.ListEntry
 import dev.tuckcue.app.storage.Recurrence
-import androidx.compose.material3.FilterChip
 import dev.tuckcue.app.tasks.ReminderScheduler
 import dev.tuckcue.app.tasks.TaskGroups
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import androidx.compose.foundation.layout.FlowRow
 
 private val day = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
 
@@ -64,11 +69,13 @@ fun TaskRow(viewModel: MainViewModel, task: ListEntry, modifier: Modifier = Modi
     val haptics = LocalHapticFeedback.current
     val done = task.completedAt != null
     Panel(onClick = { viewModel.open(Route.item(task.id)) }, modifier = modifier) {
-        Row(Modifier.padding(Space.s), verticalAlignment = Alignment.CenterVertically) {
+        // Finished tasks step back, and fade there rather than jump.
+        val faded by animateFloatAsState(if (done) 0.6f else 1f, label = "done")
+        Row(Modifier.padding(Space.s).alpha(faded), verticalAlignment = Alignment.CenterVertically) {
             Checkbox(
                 done,
                 {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    haptics.performHapticFeedback(if (it) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
                     viewModel.setDone(task.id, it)
                 },
                 Modifier.semantics { contentDescription = "Done: ${task.title}" },
@@ -82,9 +89,13 @@ fun TaskRow(viewModel: MainViewModel, task: ListEntry, modifier: Modifier = Modi
                 )
                 // Checklist lines in a task's text are its subtasks.
                 val steps = remember(task.preview) { Markdown.parse(task.preview).filterIsInstance<Markdown.Block.Check>() }
-                val overdue = !done && task.dueDay != null && task.dueDay < LocalDate.now().toEpochDay()
+                val today = LocalDate.now().toEpochDay()
+                val waiting = !done && TaskGroups.waiting(task, today)
+                val overdue = !done && task.dueDay != null && task.dueDay < today
                 val details = listOfNotNull(
+                    "Blocked".takeIf { !done && task.blocked },
                     "High priority".takeIf { task.priority > 0 },
+                    task.startDay?.takeIf { waiting }?.let { "Starts " + formatDay(it) },
                     task.dueDay?.let { (if (overdue) "Overdue · " else "Due ") + formatDay(it) },
                     "repeats ${task.recurrence.name.lowercase()}".takeIf { task.recurrence != Recurrence.NONE },
                     "${steps.count { it.done }}/${steps.size} steps".takeIf { steps.isNotEmpty() },
@@ -114,27 +125,35 @@ fun ReminderPermissions() {
         onPauseOrDispose {}
     }
     fun open(intent: Intent) = context.startActivity(intent)
+    var limits by rememberSaveable { mutableStateOf(false) }
+    val late = !exact && Build.VERSION.SDK_INT >= 31
     Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
-        if (!notifications) {
+        if (!notifications || late) {
             Panel(onClick = null) {
-                Column(Modifier.padding(Space.m)) {
-                    Text("Notifications are off, so reminders cannot alert you. They stay listed here.")
-                    TextButton(onClick = {
-                        open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-                    }) { Text("Notification settings") }
+                Column(Modifier.padding(start = Space.m, end = Space.s, top = Space.s, bottom = Space.xs)) {
+                    val small = MaterialTheme.typography.bodyMedium
+                    if (!notifications) Text("Notifications are off, so reminders cannot alert you. They stay listed here.", style = small)
+                    if (late) Text("Exact alarms are not allowed, so reminders may arrive late.", style = small)
+                    FlowRow {
+                        if (!notifications) {
+                            TextButton(onClick = {
+                                open(
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                                )
+                            }) { Text("Notification settings") }
+                        }
+                        if (late) {
+                            TextButton(onClick = {
+                                open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")))
+                            }) { Text("Exact alarm setting") }
+                        }
+                    }
                 }
             }
         }
-        if (!exact && Build.VERSION.SDK_INT >= 31) {
-            Panel(onClick = null) {
-                Column(Modifier.padding(Space.m)) {
-                    Text("Exact alarms are not allowed, so reminders may arrive late.")
-                    TextButton(onClick = {
-                        open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")))
-                    }) { Text("Exact alarm setting") }
-                }
-            }
-        }
+        TextButton(onClick = { limits = !limits }) { Text(if (limits) "Hide reminder limits" else "Reminder limits") }
+        if (limits) Text(REMINDER_LIMITS, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -153,15 +172,20 @@ fun TasksScreen(viewModel: MainViewModel) {
         due = null
     }
 
+    val focusNewTask by viewModel.focusNewTask.collectAsStateWithLifecycle()
+    val field = remember { FocusRequester() }
     val tab by viewModel.tasksTab.collectAsStateWithLifecycle()
     val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
     val alerts by viewModel.alerts.collectAsStateWithLifecycle()
 
-    TopBar("Tasks") { SettingsAction(viewModel) }
-    Row(Modifier.padding(horizontal = Space.m), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+    TopBar("Tasks") {
+        SearchAction(viewModel)
+        SettingsAction(viewModel)
+    }
+    FlowRow(Modifier.padding(horizontal = Space.m), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
         TasksTab.entries.forEach {
             val count = if (it == TasksTab.REVIEW && suggestions.isNotEmpty()) " (${suggestions.size})" else ""
-            FilterChip(selected = tab == it, onClick = { viewModel.tasksTab.value = it }, label = { Text(it.label + count) })
+            CheckChip(selected = tab == it, onClick = { viewModel.tasksTab.value = it }, label = it.label + count)
         }
     }
     val other = when (tab) {
@@ -179,9 +203,16 @@ fun TasksScreen(viewModel: MainViewModel) {
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { add() }),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().focusRequester(field),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
+            // Inside the item, so the field exists by the time it is asked to take focus.
+            LaunchedEffect(focusNewTask) {
+                if (focusNewTask) {
+                    field.requestFocus()
+                    viewModel.focusNewTask.value = false
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s), itemVerticalAlignment = Alignment.CenterVertically) {
                 AssistChip(
                     onClick = { pickDate(context, due ?: today) { due = it } },
                     label = { Text(due?.let { "Due ${it.format(day)}" } ?: "Due date") },

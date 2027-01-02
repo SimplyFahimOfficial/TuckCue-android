@@ -9,12 +9,20 @@ import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
+import androidx.room3.withWriteTransaction
+import dev.tuckcue.app.extract.MediaTemp
 import dev.tuckcue.app.analysis.AnalysisPipeline
 import dev.tuckcue.app.storage.AnalysisStatus
+import dev.tuckcue.app.storage.BatchState
+import dev.tuckcue.app.storage.EntryState
+import dev.tuckcue.app.storage.ImportBatch
+import dev.tuckcue.app.storage.ImportEntry
 import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.FileTooLargeException
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
+import dev.tuckcue.app.storage.Privacy
+import dev.tuckcue.app.storage.defaultPrivacy
 import dev.tuckcue.app.storage.Repository
 import dev.tuckcue.app.storage.StoredFile
 import dev.tuckcue.app.storage.isOutOfSpace
@@ -27,13 +35,18 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
+import java.text.DateFormat
+import java.util.Date
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.SynchronousQueue
@@ -62,6 +75,10 @@ class Importer(
     private val now: () -> Long = System::currentTimeMillis,
     /** A copy gives up after this long without a single byte. */
     private val stallMillis: Long = 120_000,
+    /** Whether a new bare link starts as public; the owner chooses this in Intelligence settings. */
+    private val publicLink: (String) -> Boolean = { false },
+    /** A new link was saved; queues its page if the mode allows. */
+    private val linkSaved: suspend (Long) -> Unit = {},
 ) {
     /** Rows being opened or copied right now, so one can be abandoned without ending its batch. */
     private val running = ConcurrentHashMap<Long, Job>()
@@ -83,10 +100,13 @@ class Importer(
                 title = SharedText.title(body, subject),
                 body = body,
                 sourceUrl = url,
+                privacy = if (actualKind == Kind.URL && body == url && publicLink(url)) Privacy.PUBLIC else defaultPrivacy(actualKind),
                 createdAt = now(),
             ),
         )
         analyze(item.id)
+        // The link is saved either way; only its page depends on this.
+        if (actualKind == Kind.URL && url != null) runCatching { linkSaved(item.id) }
         Saved(item)
     }
 
@@ -200,6 +220,56 @@ class Importer(
     }
 
     suspend fun saveFile(source: OpenedSource, caption: String? = null): Saved = saveFiles(listOf(source), caption).single()
+
+    private val savingCapture = Mutex()
+
+    /**
+     * Saves a finished recording or photo from app-private storage, and deletes that plaintext only
+     * once an item holds it. No row exists before the copy is complete, so a retry leaves nothing
+     * behind. Null if the file is already gone. Throws if it cannot be saved now; the file then stays.
+     */
+    suspend fun saveCapture(file: File): Item? = savingCapture.withLock {
+        withContext(Dispatchers.IO) {
+            if (!file.isFile) return@withContext null
+            if (file.length() > context.filesDir.usableSpace - SPARE_BYTES) throw IOException("ENOSPC")
+            val stored = file.inputStream().use { repository.attachments.write(it) }
+            try {
+                val mime = if (file.extension == "jpg") "image/jpeg" else "audio/mp4"
+                // The same bytes already saved: an earlier run stopped before deleting the plaintext.
+                val item = repository.items.bySha(stored.sha256, 0) ?: repository.insert(
+                    Item(
+                        kind = kindFor(mime, file.name), title = file.name, attachment = stored.name, sizeBytes = stored.size,
+                        sha256 = stored.sha256, mime = mime, createdAt = now(),
+                    ),
+                ).also { analyze(it.id) }
+                file.delete()
+                item
+            } finally {
+                withContext(NonCancellable) { repository.discardIfUnused(stored.name) }
+            }
+        }
+    }
+
+    /** Throws away waiting captures the owner chose to. Waits for a save already reading one. */
+    suspend fun discardCaptures(files: List<File>): Unit = savingCapture.withLock {
+        withContext(Dispatchers.IO) { files.forEach { it.delete() } }
+    }
+
+    /** Tries again for every capture still waiting in [dir]. Returns what to tell the owner, if anything. */
+    suspend fun saveWaitingCaptures(dir: File): String? {
+        var saved = 0
+        var problem: String? = null
+        MediaTemp.finished(dir).forEach { file ->
+            try {
+                if (saveCapture(file) != null) saved++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                problem = captureNotSaved("A recording or photo", e)
+            }
+        }
+        return problem ?: "Saved $saved waiting recording(s) or photo(s).".takeIf { saved > 0 }
+    }
 
     /** Not cancellable: rows committed but never returned would stay COPYING until the next start. */
     private suspend fun record(files: List<Pair<String, String?>>, caption: String?): List<Item> = withContext(NonCancellable) {
@@ -376,6 +446,43 @@ class Importer(
         problems
     }
 
+    /** Records which files arrived together, with how each one went, under Imports. Returns the record's id. */
+    suspend fun group(results: List<Saved>): Long = repository.db.withWriteTransaction {
+        val time = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(now()))
+        val batch = repository.online.insert(ImportBatch(name = "Shared files, $time", state = BatchState.DONE, createdAt = now()))
+        repository.online.insert(results.map { entry(batch, it) })
+        batch
+    }
+
+    private fun entry(batch: Long, saved: Saved): ImportEntry {
+        val failed = saved.item.captureStatus != CaptureStatus.SAVED
+        return ImportEntry(
+            batchId = batch, url = "", title = saved.item.title, folder = "", tags = "",
+            state = when {
+                failed -> EntryState.FAILED
+                saved.duplicate -> EntryState.DUPLICATE
+                else -> EntryState.SAVED
+            },
+            note = if (failed) saved.item.analysisNote else "", itemId = saved.item.id,
+        )
+    }
+
+    /**
+     * Tries one failed file of a share again, while its grant is still alive. The new row is there before
+     * the failed one goes, so nothing is lost if this is interrupted.
+     */
+    suspend fun retry(uri: Uri, mime: String?, caption: String?, failed: Saved, batch: Long?): Saved {
+        val saved = importUris(listOf(uri), mime, caption).single()
+        repository.db.withWriteTransaction {
+            if (batch != null) {
+                repository.online.entries(batch).find { it.itemId == failed.item.id }
+                    ?.let { repository.online.update(entry(batch, saved).copy(id = it.id)) }
+            }
+        }
+        repository.delete(failed.item.id)
+        return saved
+    }
+
     private fun deleted(row: Item) =
         Saved(row.copy(captureStatus = CaptureStatus.FAILED, analysisNote = "Deleted while it was being copied."))
 
@@ -418,6 +525,11 @@ class Importer(
         private const val NO_SPACE = "Not enough free storage. Free some space and share it again."
         private const val UNNAMED = "Shared file"
         private const val INTERRUPTED = "Copy was interrupted. Share it again."
+
+        fun captureNotSaved(what: String, e: Exception): String {
+            val why = if (e.isOutOfSpace()) "not enough free storage" else e.javaClass.simpleName
+            return "$what not saved ($why). It is kept on this phone and tried again when TuckCue next starts."
+        }
 
         fun kindFor(mime: String?, name: String): Kind = when {
             mime?.startsWith("image/") == true -> Kind.IMAGE

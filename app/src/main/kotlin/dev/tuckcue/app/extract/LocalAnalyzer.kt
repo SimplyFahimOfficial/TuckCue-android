@@ -11,7 +11,7 @@ import java.time.temporal.TemporalAdjusters
 
 data class DateHit(val date: LocalDate?, val dateText: String, val note: String? = null, val quote: String = "")
 
-data class AmountHit(val minor: Long, val currency: String, val quote: String, val text: String = "")
+data class AmountHit(val minor: Long, val currency: String, val quote: String, val text: String = "", val unsure: Boolean = false)
 
 data class TimeHit(val time: LocalTime, val text: String, val quote: String)
 
@@ -106,7 +106,23 @@ object LocalAnalyzer {
             "expires?|expiry|last date|rsvp)\\b" +
             "|खरीद|जमा|भेज|अंतिम तिथि|কিন|জমা|পাঠা|শেষ তারিখ",
     )
-    private val SETTLED = Regex("(?i)\\b(already|paid|submitted|completed|done|cancelled)\\b")
+    // Only wording that says the matter is over: "the completed form" and "to be paid on" still ask for it.
+    private val SETTLED = Regex(
+        Normalizer.normalize(
+            "(?i)\\b(?:already(?: been)?|(?:has|have|had)(?: already)? been|was|were) (?:paid|submitted|completed|done|cancelled)\\b" +
+                "|\\b(?<!\\bbe )(?<!\\bis )(?<!\\bare )paid on\\b" +
+                "|\\b(?:i|we)(?:['’]ve| have)? (?:paid|submitted|completed)\\b" +
+                "|\\b(?:is|got) cancelled\\b" +
+                // A status after a separator: "Pay rent - done".
+                "|[-–—:(✓✔✅] ?(?:paid|submitted|completed|done|cancelled)(?= ?(?:[).!,]|$))" +
+                // "भेज दीजिए" and "जमा कर दिया जाए" ask for it.
+                "|(?:जमा|भुगतान|भेज|भर|रद्द) (?:(?:कर|करवा|हो) )?(?:दिया|दी|दिए|दिये|किया|किए|गया|गई|गयी|गए|गये|चुका|चुकी|चुके)" +
+                "(?![\\p{L}\\p{M}])(?! जा)" +
+                "|(?:জমা|পরিশোধ|পেমেন্ট|পাঠানো|পাঠিয়ে|বাতিল) (?:(?:দেওয়া|দেয়া|করা|দিয়ে) )?" +
+                "(?:হয়েছে|হয়ে গেছে|হয়ে গিয়েছে|হয়েছিল|দিয়েছি|দিয়েছে|দিয়েছেন|করেছি|করেছে|করেছেন)(?![\\p{L}\\p{M}])",
+            Normalizer.Form.NFKC,
+        ),
+    )
 
     private const val MONTHS = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
     private val ISO = Regex("\\b(\\d{4})-(\\d{2})-(\\d{2})\\b")
@@ -114,6 +130,10 @@ object LocalAnalyzer {
     private const val YEAR = "(?:(?:,\\s*|\\s+|-)(\\d{4})(?!\\d))?"
     private val DAY_MONTH = Regex("(?i)\\b(\\d{1,2})(?:st|nd|rd|th)?(?:\\s+of\\s+|\\s+|-)($MONTHS)\\b\\.?$YEAR")
     private val MONTH_DAY = Regex("(?i)\\b($MONTHS)\\b\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b$YEAR")
+    // "05-Jan-25" or "5 Jan '25". A bare "5 Jan 25" or "Jan 5-10" says nothing certain about a year.
+    private val SHORT_YEAR = Regex(
+        "(?i)\\b(\\d{1,2})(?:-($MONTHS)-|(?:st|nd|rd|th)?\\s+($MONTHS)\\b\\.?\\s*['’])(\\d{2})(?![\\d:])",
+    )
 
     private fun dates(sentence: String, reference: LocalDate?): List<DateHit> {
         val hits = mutableListOf<DateHit>()
@@ -149,12 +169,32 @@ object LocalAnalyzer {
                 }
             }
         }
-        DAY_MONTH.findAll(sentence).forEach { named(it, it.groupValues[1], it.groupValues[2], it.groupValues[3]) }
-        MONTH_DAY.findAll(sentence).forEach { named(it, it.groupValues[2], it.groupValues[1], it.groupValues[3]) }
+        SHORT_YEAR.findAll(sentence).forEach { m ->
+            named(m, m.groupValues[1], m.groupValues[2].ifEmpty { m.groupValues[3] }, "20" + m.groupValues[4])
+        }
+        // "5 may attend" is the verb: without a year the month May is written with a capital.
+        fun verb(month: String, year: String) = month == "may" && year.isEmpty()
+        DAY_MONTH.findAll(sentence).forEach {
+            if (!verb(it.groupValues[2], it.groupValues[3])) named(it, it.groupValues[1], it.groupValues[2], it.groupValues[3])
+        }
+        MONTH_DAY.findAll(sentence).forEach {
+            if (!verb(it.groupValues[1], it.groupValues[3])) named(it, it.groupValues[2], it.groupValues[1], it.groupValues[3])
+        }
 
+        // "Friday 3 June 2027" is one day: the weekday only describes the written date.
+        val written = taken.toList()
+        fun describes(match: MatchResult) = DayOfWeek.entries.any { match.value.endsWith(it.name, ignoreCase = true) } &&
+            written.any {
+                val between = when {
+                    it.first > match.range.last -> sentence.substring(match.range.last + 1, it.first)
+                    match.range.first > it.last -> sentence.substring(it.last + 1, match.range.first)
+                    else -> return@any false
+                }
+                BESIDE.matches(between)
+            }
         for ((pattern, resolve) in RELATIVE) {
             pattern.findAll(sentence).forEach { m ->
-                add(m) {
+                if (!describes(m)) add(m) {
                     when {
                         resolve == null -> DateHit(null, m.value, "could mean a past or future day")
                         reference == null -> DateHit(null, m.value, "no source date")
@@ -165,6 +205,8 @@ object LocalAnalyzer {
         }
         return hits
     }
+
+    private val BESIDE = Regex("(?i)[\\s,(\\[\\-–—]*(?:the\\s+)?")
 
     private val MONTH_PREFIXES = listOf("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 
@@ -208,8 +250,20 @@ object LocalAnalyzer {
         "cr" to 10_000_000L, "l" to 100_000L,
     )
 
+    /** The multiplier words as a pattern, without "l", which counts only when attached to its number. */
+    internal val SCALE_WORDS = (SCALES.keys - "l").joinToString("|") { normalize(it) }
+
     // "₹1.5 lakh" is 150000, not 1.50. The lookahead keeps the k of "km" from counting.
-    private val SCALE = "(\\s?(?:${(SCALES.keys - "l").joinToString("|") { normalize(it) }})|l)?(?![\\p{L}\\p{M}])"
+    private val SCALE = "(\\s?(?:$SCALE_WORDS)|l)?(?![\\p{L}\\p{M}])"
+
+    private val BANKING = Regex("(?i)\\b(?:credit(?:ed)?|debit(?:ed)?|balance|bal|a/c|acct|account)\\b")
+
+    /** A bank's "Cr" means credit: a large number written to the paisa, or beside account words. "₹1500 cr" is crore. */
+    private fun isCredit(word: String?, number: BigDecimal, context: String) = word?.trim().equals("cr", ignoreCase = true) &&
+        number >= BigDecimal(1000) && (number.scale() == 2 || BANKING.containsMatchIn(context))
+
+    internal fun multiplier(word: String?, number: BigDecimal, context: String = ""): Long =
+        if (word == null || isCredit(word, number, context)) 1L else SCALES[word.trim().lowercase()] ?: 1L
 
     // "12,50" is a decimal comma this parser does not read, so it records nothing rather than 12.
     private const val NUMBER = "(\\d+(?:\\.\\d{1,2})?)(?![\\d]|,\\d)"
@@ -220,18 +274,59 @@ object LocalAnalyzer {
             "|(?:\\b(?<!\\d,)$NUMBER$SCALE\\s?(rupees?|inr\\b|रुपये|रुपए|টাকা))",
     )
 
+    // What follows the first number of a range that does not stand alone: "500-600", "Rs 500 to 600."
+    private val RANGE_AFTER = Regex(
+        normalize(
+            "(?i)^(?:[-–—]\\d" +
+                "|\\s?(?:[-–—]|to\\s|से\\s|থেকে\\s)\\s?\\d{1,6}(?:\\.\\d+)?(?=\\s*(?:/-)?\\s*(?:[.,;)]|$)))",
+        ),
+    )
+    // The far end carries a scale word the first number shares: "5 - 10 lakh", "₹5 to ₹10 lakh".
+    private val SCALED_AFTER = Regex(
+        normalize(
+            "(?i)^\\s?(?:[-–—]|to\\s|से\\s|থেকে\\s)\\s?(?:(?:₹|rs\\.?|৳|inr) ?)?\\d+(?:\\.\\d+)? ?(?:$SCALE_WORDS|l)(?![\\p{L}\\p{M}])",
+        ),
+    )
+    private val RANGE_BEFORE = Regex(normalize("(?i)(?<!\\d)\\d{1,3}(?:\\.\\d+)?(?:[-–—]|\\s(?:to|से|থেকে)\\s)$"))
+    private val SPACED_BEFORE = Regex("(?<!\\d)\\d\\s[-–—]\\s$")
+    // "1 500" and "1 50 000": thousands written with spaces.
+    private val GROUP_AFTER = Regex("^(?:\\s\\d{2})*\\s\\d{3}(?![\\d%])")
+    private val GROUP_BEFORE = Regex("(?<![\\d/.:-])\\d{1,3}(?:\\s\\d{2})*\\s$")
+
+    /** Whether the match is only a piece of a range or of a spaced number. Recording that piece would be wrong. */
+    private fun partial(sentence: String, m: MatchResult): Boolean {
+        val prefixed = m.groups[2] != null
+        val digits = m.groupValues[if (prefixed) 2 else 4].substringBefore('.').length
+        val word = m.groupValues[if (prefixed) 3 else 5]
+        val after = sentence.substring(m.range.last + 1)
+        val before = sentence.substring(0, m.range.first)
+        if (prefixed) {
+            return word.isEmpty() &&
+                (RANGE_AFTER.containsMatchIn(after) || SCALED_AFTER.containsMatchIn(after) || digits <= 3 && GROUP_AFTER.containsMatchIn(after))
+        }
+        return RANGE_BEFORE.containsMatchIn(before) || word.isNotEmpty() && SPACED_BEFORE.containsMatchIn(before) ||
+            digits == 3 && GROUP_BEFORE.containsMatchIn(before)
+    }
+
     private fun amounts(sentence: String, original: String): List<AmountHit> = AMOUNT.findAll(sentence).mapNotNull { m ->
+        if (partial(sentence, m)) return@mapNotNull null
         val symbol = m.groupValues[1].ifEmpty { m.groupValues[6] }.lowercase().trimEnd('.')
         val number = m.groupValues[2].ifEmpty { m.groupValues[4] }
-        val scale = SCALES[m.groupValues[3].ifEmpty { m.groupValues[5] }.trim().lowercase()] ?: 1L
+        val word = m.groupValues[3].ifEmpty { m.groupValues[5] }
+        val value = BigDecimal(number)
         val currency = when (symbol) {
             "$", "usd" -> "USD"
             "€", "eur" -> "EUR"
             "£", "gbp" -> "GBP"
-            "৳", "bdt", "টাকা" -> "BDT"
+            // "টাকা" is how rupees are written in Bengali too; only the sign and the code mean taka.
+            "৳", "bdt" -> "BDT"
             else -> "INR"
         }
-        val minor = BigDecimal(number).multiply(BigDecimal.valueOf(scale)).movePointRight(2)
-        if (minor > BigDecimal.valueOf(Long.MAX_VALUE)) null else AmountHit(minor.toLong(), currency, original.trim().take(200), m.value)
+        val minor = value.multiply(BigDecimal.valueOf(multiplier(word, value, sentence))).movePointRight(2)
+        if (minor > BigDecimal.valueOf(Long.MAX_VALUE)) {
+            null
+        } else {
+            AmountHit(minor.toLong(), currency, original.trim().take(200), m.value, unsure = isCredit(word, value, sentence))
+        }
     }.toList()
 }

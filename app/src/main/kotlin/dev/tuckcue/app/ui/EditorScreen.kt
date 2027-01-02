@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -53,8 +52,8 @@ fun ColumnScope.EditorScreen(viewModel: MainViewModel, id: Long, pickers: Picker
 
 @Composable
 private fun ColumnScope.Editor(viewModel: MainViewModel, state: EditorState, pickers: Pickers) {
-    val title = rememberTextFieldState(state.title)
-    val body = rememberTextFieldState(state.body)
+    val title = state.titleField
+    val body = state.bodyField
     val isNew = state.itemId == EditDraft.NEW_NOTE
     fun keep() = viewModel.keepDraft(state, title.text.toString(), body.text.toString())
     fun finish() = viewModel.finishEditing(state, title.text.toString(), body.text.toString())
@@ -113,7 +112,8 @@ private fun ColumnScope.Editor(viewModel: MainViewModel, state: EditorState, pic
     }
 
     state.conflict?.let { current ->
-        ChoiceDialog("This item changed while you were editing", onDismiss = {}) {
+        // Closing goes back to the typed text; Done asks again.
+        ChoiceDialog("This item changed while you were editing", onDismiss = { state.conflict = null }) {
             Text("Saved now: " + current.body.take(300).ifEmpty { current.title })
             Text("Yours: " + body.text.toString().take(300).ifEmpty { title.text.toString() })
             TextButton(onClick = { viewModel.resolveConflict(state, MainViewModel.Resolution.MINE) }) { Text("Keep mine") }

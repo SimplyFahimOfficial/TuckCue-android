@@ -283,6 +283,8 @@ class LibraryTest {
     fun aFullDatabaseIsReportedAsFullStorage(): Unit = runBlocking {
         val item = note("fits")
         library.db.useWriterConnection { connection ->
+            // Free pages left by schema setup would let the large write succeed.
+            connection.usePrepared("VACUUM") { it.step() }
             val pages = connection.usePrepared("PRAGMA page_count") { it.step(); it.getLong(0) }
             connection.usePrepared("PRAGMA max_page_count = $pages") { it.step() }
         }

@@ -4,7 +4,7 @@
 
 TuckCue is a personal Android organizer for links, notes, screenshots, files and tasks. The goal is to find something again using words from its contents and turn dates or commitments into reminders you control.
 
-**Status** · 0.3.0: M1 to M4 are implemented and checked on emulators, including local extraction, search, suggested actions, repeating reminders, a calendar and an optional daily briefing. TuckCue has not run on a physical phone, and M0's phone and live-provider checks are still open. See the [M3/M4 report](docs/M3_M4_REPORT.md). Each CI run attaches a debug APK (`tuckcue-debug-apk`), signed with a key that changes between runs: export a backup before replacing one.
+**Status** · 0.5.0: M1 to M10 are implemented and checked on emulators and mock servers. TuckCue has **not run on a physical phone** and has **made no live provider call**, and there is no signed release. See the [M7–M10 report](docs/M7_M10_REPORT.md) and the [release notes](docs/RELEASE_NOTES.md). Each CI run attaches a debug APK (`tuckcue-debug-apk`), signed with a key that changes between runs: export a backup before replacing one.
 
 ## How it should work
 
@@ -12,15 +12,15 @@ Imagine saving a screenshot of an exam timetable. TuckCue reads the visible text
 
 The same workflow applies to notes, articles, recipes, videos and documents. When a shared link provides only a URL, TuckCue keeps the bookmark and shows what information is missing.
 
-## Planned features
+## What it does
 
-- Save from the Android Share menu, camera, file picker or a quick note.
-- Search notes, tasks, screenshot text, document pages and available transcripts in one place.
-- Organize saves with folders, collections, tags and filters.
-- Review suggested deadlines, create recurring tasks and snooze reminders.
-- Build meal plans, shopping lists, itineraries, watchlists and study queues from saved material.
-- Ask questions about selected saves and follow the answer back to its sources.
-- Export and restore an encrypted personal archive.
+- Save from the Share menu, the camera app, a file picker, a voice recording or a quick note.
+- Search notes, tasks, screenshot text, document pages and transcripts in one place, across English, Hindi and Bengali.
+- Organise with folders, collections, tags, smart collections and typed entries such as recipes, films, books and places.
+- Review suggested deadlines, set recurring reminders and snooze them.
+- Build meal plans, grocery lists, study cards and watchlists from saved material.
+- Ask questions about your saves, answered on the phone with links to the sources.
+- Export and restore an encrypted archive.
 
 ## Privacy and offline use
 
@@ -35,7 +35,7 @@ TuckCue is designed for one person, with no social feed, collaboration, advertis
 | Setting | Planned value |
 | --- | --- |
 | Application ID and Kotlin namespace | `dev.tuckcue.app` |
-| Version | `0.3.0` |
+| Version | `0.5.0` |
 | Interface | Kotlin and Jetpack Compose |
 | Storage and search | Room and SQLite full-text search |
 | Background work | WorkManager and AlarmManager |
@@ -56,6 +56,9 @@ The scripts in `scripts/` uninstall TuckCue, clear its data, change the clock, d
 - [M0 report](docs/M0_FEASIBILITY.md) records decisions, measurements, limits and the device checklist.
 - [M1/M2 report](docs/M1_M2_REPORT.md) maps requirements to the implementation and lists what is unverified.
 - [M3/M4 report](docs/M3_M4_REPORT.md) covers extraction, search, actions and reminders.
+- [M5/M6 report](docs/M5_M6_REPORT.md) covers retrieval, import, cloud analysis and what is unverified.
+- [M7–M10 report](docs/M7_M10_REPORT.md) covers multimedia, knowledge, the assistant, UI, performance, reviews and what is unverified.
+- [Release notes](docs/RELEASE_NOTES.md).
 - [Release signing](docs/RELEASE_SIGNING.md) explains how to create and keep the signing key.
 - [Android architecture](docs/ARCHITECTURE.md) defines the data model and processing queue.
 - [AI providers](docs/AI_PROVIDERS.md) compares routing, quotas and costs.

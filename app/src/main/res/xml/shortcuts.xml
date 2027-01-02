@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Each opens MainActivity at one screen; see MainActivity.openFrom. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="note"
+        android:enabled="true"
+        android:icon="@drawable/ic_note"
+        android:shortcutShortLabel="@string/shortcut_note">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="dev.tuckcue.app.MainActivity"
+            android:targetPackage="dev.tuckcue.app">
+            <extra
+                android:name="route"
+                android:value="note" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="task"
+        android:enabled="true"
+        android:icon="@drawable/ic_task"
+        android:shortcutShortLabel="@string/shortcut_task">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="dev.tuckcue.app.MainActivity"
+            android:targetPackage="dev.tuckcue.app">
+            <extra
+                android:name="route"
+                android:value="task" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="record"
+        android:enabled="true"
+        android:icon="@drawable/ic_audio"
+        android:shortcutShortLabel="@string/shortcut_record">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="dev.tuckcue.app.MainActivity"
+            android:targetPackage="dev.tuckcue.app">
+            <extra
+                android:name="route"
+                android:value="record" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="ask"
+        android:enabled="true"
+        android:icon="@drawable/ic_search"
+        android:shortcutShortLabel="@string/shortcut_ask">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="dev.tuckcue.app.MainActivity"
+            android:targetPackage="dev.tuckcue.app">
+            <extra
+                android:name="route"
+                android:value="ask" />
+        </intent>
+    </shortcut>
+</shortcuts>

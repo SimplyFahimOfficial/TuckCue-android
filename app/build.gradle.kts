@@ -14,8 +14,8 @@ android {
         applicationId = "dev.tuckcue.app"
         minSdk = 28
         targetSdk = 37
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 6
+        versionName = "0.6.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // These only make sense when a script has prepared the device for them.
         testInstrumentationRunnerArguments["notAnnotation"] = "dev.tuckcue.app.ScriptOnly"
@@ -101,9 +101,11 @@ dependencies {
     implementation(libs.tesseract)
     implementation(libs.serialization.json)
     implementation(libs.coroutines.android)
+    // Maintained HTML parser; OkHttp for its DNS hook, which plain HttpURLConnection lacks.
+    implementation(libs.jsoup)
+    implementation(libs.okhttp)
 
     testImplementation(libs.junit)
-    testImplementation(libs.jsoup)
 
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.compose.ui.test)

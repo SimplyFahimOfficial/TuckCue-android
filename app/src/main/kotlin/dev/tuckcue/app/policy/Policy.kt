@@ -14,6 +14,10 @@ enum class Dispatch { SEND, BLOCKED_PRIVATE, NEEDS_CONSENT, WAIT_OFFLINE, WAIT_Q
 
 /** The single check that runs before any item content may leave the device. */
 object Policy {
+    /**
+     * [reviewedExcerpt] is redacted text the owner read and approved for this revision. It is the only
+     * way anything about a private item is sent, and it is never granted by standing consent.
+     */
     fun decide(
         item: Item,
         providerId: String,
@@ -21,12 +25,14 @@ object Policy {
         online: Boolean,
         paused: Boolean,
         withinBudget: Boolean,
+        reviewedExcerpt: Boolean = false,
     ): Dispatch {
-        if (item.privacy == Privacy.PRIVATE) return Dispatch.BLOCKED_PRIVATE
-        val allowed = consent != null && consent.providerId == providerId &&
-            ((item.privacy == Privacy.PUBLIC && consent.standingForPublic) || (item.id to item.revision) in consent.approved)
+        val approved = consent != null && consent.providerId == providerId && (item.id to item.revision) in consent.approved
+        if (item.privacy == Privacy.PRIVATE && !(reviewedExcerpt && approved)) return Dispatch.BLOCKED_PRIVATE
+        val standing = consent != null && consent.providerId == providerId &&
+            item.privacy == Privacy.PUBLIC && consent.standingForPublic
         return when {
-            !allowed -> Dispatch.NEEDS_CONSENT
+            !approved && !standing -> Dispatch.NEEDS_CONSENT
             paused -> Dispatch.PAUSED
             !online -> Dispatch.WAIT_OFFLINE
             !withinBudget -> Dispatch.WAIT_QUOTA
@@ -35,32 +41,17 @@ object Policy {
     }
 }
 
-/** Daily allowance that resets at 00:00 UTC, keeping a share back for interactive work. */
-class UsageLedger(private val dailyLimit: Long, reserve: Double = 0.2, private val now: () -> Long = System::currentTimeMillis) {
-    private val spendable = (dailyLimit * (1 - reserve)).toLong()
-    private var day = 0L
-    private var used = 0L
+/** Daily limits on what TuckCue sends, counted by UTC day. Automatic work leaves a share for the owner. */
+object Budget {
+    const val DAY = 86_400_000L
+    private const val AUTOMATIC_SHARE = 0.8
 
-    private fun roll() {
-        val today = now() / 86_400_000
-        if (today != day) {
-            day = today
-            used = 0
-        }
-    }
+    fun day(now: Long) = now / DAY
 
-    @Synchronized fun canSpend(estimate: Long): Boolean {
-        roll()
-        return used + estimate <= spendable
-    }
+    fun nextDay(now: Long) = (now / DAY + 1) * DAY
 
-    @Synchronized fun record(amount: Long) {
-        roll()
-        used += amount
-    }
-
-    @Synchronized fun remaining(): Long {
-        roll()
-        return (dailyLimit - used).coerceAtLeast(0)
+    fun allows(usedRequests: Int, usedTokens: Long, estimate: Long, requests: Int, tokens: Int, automatic: Boolean): Boolean {
+        val share = if (automatic) AUTOMATIC_SHARE else 1.0
+        return usedRequests + 1 <= (requests * share).toInt() && usedTokens + estimate <= (tokens * share).toLong()
     }
 }

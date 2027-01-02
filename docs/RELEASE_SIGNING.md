@@ -25,7 +25,7 @@ TUCKCUE_KEY_PASSWORD=…
 
 ## Build in CI
 
-Add repository secrets `TUCKCUE_KEYSTORE_BASE64` (`base64 -w0 tuckcue-release.jks`), `TUCKCUE_KEYSTORE_PASSWORD`, `TUCKCUE_KEY_ALIAS` and `TUCKCUE_KEY_PASSWORD`. The `Signed release` job runs on pushes to `main` and manual runs only, and uploads `tuckcue-release-apk`. Anyone who can push a workflow change to a branch and start it manually can use these secrets, so keep write access to yourself.
+Add repository secrets `TUCKCUE_KEYSTORE_BASE64` (`base64 -w0 tuckcue-release.jks`), `TUCKCUE_KEYSTORE_PASSWORD`, `TUCKCUE_KEY_ALIAS` and `TUCKCUE_KEY_PASSWORD`. The `Signed release` job runs on pushes to `main` and manual runs only, and uploads `tuckcue-release-apk`. Without the secrets it shows as **skipped** and no signed APK exists; the `Check for a signing key` job says so in its summary. Anyone who can push a workflow change to a branch and start it manually can use these secrets, so keep write access to yourself.
 
 ## Moving from a debug build
 

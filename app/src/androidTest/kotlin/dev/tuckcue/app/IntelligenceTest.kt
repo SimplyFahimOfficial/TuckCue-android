@@ -1,10 +1,13 @@
 package dev.tuckcue.app
 
+import android.app.Notification
 import android.app.NotificationManager
+import android.content.Context
 import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.tuckcue.app.analysis.AnalysisPipeline
+import dev.tuckcue.app.assistant.ResurfacingPrefs
 import dev.tuckcue.app.extract.ContentExtractor
 import dev.tuckcue.app.extract.Ocr
 import dev.tuckcue.app.storage.AnalysisStatus
@@ -302,6 +305,59 @@ class IntelligenceTest {
         task(today.plusDays(1))
         note("Collect the synthetic parcel")
         assertEquals(BriefingCounts(1, 1, 0, 1), Briefing.counts(library.db, today))
+    }
+
+    @Test
+    fun theBriefingPostsOnceADayOutsideQuietHoursAndHidesTitlesWhileLocked(): Unit = runBlocking {
+        app.ready.await()
+        allowNotifications()
+        val manager = targetContext.getSystemService(NotificationManager::class.java)
+        fun prefs(name: String) = targetContext.getSharedPreferences(name, Context.MODE_PRIVATE)
+        fun reset() {
+            app.lock.set(false)
+            prefs("resurfacing").edit().clear().commit()
+            Briefing.set(targetContext, false)
+            prefs("briefing").edit().clear().commit()
+            manager.cancel(-1)
+        }
+        fun posted() = manager.activeNotifications.find { it.id == -1 }?.notification
+        fun text() = posted()?.extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+        reset()
+        try {
+            ResurfacingPrefs(targetContext).on = true
+            Briefing.set(targetContext, true)
+            for (name in listOf("one", "two")) {
+                repository.insert(Item(kind = Kind.NOTE, title = "Synthetic forgotten $name", createdAt = 1))
+            }
+            val day = LocalDate.of(2031, 3, 10)
+            repository.insert(Item(kind = Kind.TASK, title = "t", createdAt = 1, dueDay = day.toEpochDay()))
+            suspend fun deliver(at: LocalDateTime) = Briefing.deliver(targetContext, library.db, at)
+            suspend fun shownSoFar() = repository.knowledge.resurfaced().size
+
+            deliver(day.atTime(6, 0))
+            assertNull("quiet hours", posted())
+            assertEquals(0, shownSoFar())
+
+            // Quiet hours did not use up the day.
+            deliver(day.atTime(9, 0))
+            eventually { posted() != null }
+            assertTrue(text()!!, "1 due today" in text()!! && "Synthetic forgotten" in text()!!)
+            assertEquals(1, posted()!!.actions.size)
+
+            manager.cancel(-1)
+            eventually { posted() == null }
+            deliver(day.atTime(15, 0))
+            assertEquals(1, shownSoFar())
+            assertNull("once a day", posted())
+
+            app.lock.set(true, 0)
+            deliver(day.plusDays(1).atTime(9, 0))
+            eventually { posted() != null }
+            assertTrue(text()!!, "1 to look at again" in text()!! && "Synthetic" !in text()!!)
+            assertTrue(posted()!!.actions.isNullOrEmpty())
+        } finally {
+            reset()
+        }
     }
 
     private fun allowNotifications() {

@@ -1,19 +1,20 @@
 package dev.tuckcue.app.analysis
 
 import android.util.Log
+import androidx.room3.withWriteTransaction
 import dev.tuckcue.app.extract.ContentExtractor
 import dev.tuckcue.app.extract.Extraction
 import dev.tuckcue.app.extract.LocalFacts
-import dev.tuckcue.app.policy.Consent
-import dev.tuckcue.app.policy.Dispatch
 import dev.tuckcue.app.capture.Importer
-import dev.tuckcue.app.policy.Policy
-import dev.tuckcue.app.policy.UsageLedger
 import dev.tuckcue.app.storage.AnalysisStatus
+import dev.tuckcue.app.storage.Attachment
 import dev.tuckcue.app.storage.CaptureStatus
+import dev.tuckcue.app.storage.ContentSegment
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Repository
+import dev.tuckcue.app.storage.SegmentKind
+import dev.tuckcue.app.storage.transcript
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -21,16 +22,15 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Saved item → local extraction → facts and index → optional approved AI → validated metadata.
- * Each stage writes only if the item still has the revision it read. M0 wires no AI provider.
+ * Saved item → local extraction → facts and index. All of it stays on the phone; AI requests are a
+ * separate queue ([AiQueue]) that only explicit approval or consent can fill.
+ * Each stage writes only if the item still has the revision it read.
  */
 class AnalysisPipeline(
     private val repository: Repository,
     private val extractor: ContentExtractor,
-    private val provider: AiProvider? = null,
-    private val consent: () -> Consent? = { null },
-    private val online: () -> Boolean = { false },
-    private val ledger: UsageLedger? = null,
+    /** Replaceable so a test can act while an added file is being read. */
+    private val readFile: suspend (Item) -> Extraction = extractor::extract,
 ) {
     private val mutex = Mutex()
 
@@ -46,7 +46,6 @@ class AnalysisPipeline(
             }
         }
         readAttachments(itemId)
-        provider?.let { remote(it, itemId) }
     }
 
     private suspend fun readAttachments(itemId: Long) {
@@ -60,22 +59,40 @@ class AnalysisPipeline(
                 repository.setAttachmentText(file.id, previous, AnalysisStatus.FAILED, "Reading stopped unexpectedly twice.")
                 continue
             }
-            repository.library.update(file.copy(status = AnalysisStatus.RUNNING, attempts = file.attempts + 1))
+            // A merge may have moved the file, or the owner removed it, since the list was read.
+            val current = updateAttachment(file.id) { it.copy(status = AnalysisStatus.RUNNING, attempts = it.attempts + 1) }
+                ?: continue
             val asItem = item.copy(
-                kind = Importer.kindFor(file.mime, file.name), attachment = file.file, mime = file.mime, sizeBytes = file.sizeBytes,
+                kind = Importer.kindFor(file.mime, file.name), title = file.name, attachment = file.file, mime = file.mime,
+                sizeBytes = file.sizeBytes,
             )
             try {
-                val result = extractor.extract(asItem)
+                // A transcript is what is known about a recording; reading the file again cannot replace it.
+                val spoken = repository.transcript(current.itemId, file.id)
+                val result = if (spoken.isEmpty()) readFile(asItem) else heard(current.itemId, file.id, spoken)
                 repository.setAttachmentText(file.id, result.text, result.status, result.note)
             } catch (e: CancellationException) {
                 // Stopped by the system, not by the file, so it does not count as an attempt.
-                withContext(NonCancellable) { repository.library.update(file.copy(status = AnalysisStatus.PENDING)) }
+                withContext(NonCancellable) {
+                    updateAttachment(file.id) { it.copy(status = AnalysisStatus.PENDING, attempts = maxOf(0, it.attempts - 1)) }
+                }
                 throw e
             } catch (e: Throwable) {
                 Log.e("TuckCue", "Attachment reading failed: ${e.javaClass.simpleName}")
                 repository.setAttachmentText(file.id, previous, AnalysisStatus.FAILED, "Reading failed (${e.javaClass.simpleName}).")
             }
         }
+    }
+
+    /** Changes the row as it is now. Null if it is gone. */
+    private suspend fun updateAttachment(id: Long, change: (Attachment) -> Attachment): Attachment? =
+        repository.db.withWriteTransaction {
+            repository.library.attachment(id)?.let(change)?.also { repository.library.update(it) }
+        }
+
+    private suspend fun heard(itemId: Long, attachmentId: Long, spoken: String): Extraction {
+        val note = transcriptNote(repository.knowledge.segments(itemId), attachmentId)
+        return Extraction(spoken, status = if (note.isEmpty()) AnalysisStatus.LOCAL_COMPLETE else AnalysisStatus.PARTIAL, note = note)
     }
 
     private suspend fun local(item: Item) {
@@ -100,10 +117,12 @@ class AnalysisPipeline(
         if (!started) return
         try {
             // Editing the words around a fully read file does not read the file again.
-            val result = if (item.attachment != null && item.extractorVersion == READ) {
-                Extraction(item.extractedText)
-            } else {
-                extractor.extract(item)
+            val spoken = repository.transcript(item.id, 0)
+            val result = when {
+                // A transcript is what is known about a recording; reading the file again cannot replace it.
+                spoken.isNotEmpty() -> heard(item.id, 0, spoken)
+                item.attachment != null && item.extractorVersion == READ -> Extraction(item.extractedText)
+                else -> extractor.extract(item)
             }
             val facts = LocalFacts.of(item, result.text, result.note == LocalFacts.HARD_TO_READ)
             repository.applyAnalysis(item.id, item.revision, facts) { current ->
@@ -133,64 +152,24 @@ class AnalysisPipeline(
         }
     }
 
-    private suspend fun remote(provider: AiProvider, itemId: Long) {
-        val stored = repository.items.get(itemId) ?: return
-        if (stored.deletedAt != null) return
-        // Folders and collections can only make an item stricter.
-        val item = stored.copy(privacy = repository.effectivePrivacy(stored))
-        if (item.aiRevision >= item.revision || item.analysisStatus == AnalysisStatus.FAILED) return
-        // Source text only: earlier AI summaries are never fed back in.
-        val source = listOf("body" to item.body, "extracted" to item.extractedText)
-            .filter { it.second.isNotBlank() }
-            .map { Segment(it.first, it.second.take(MAX_SEGMENT)) }
-        if (source.isEmpty()) return
-
-        suspend fun status(status: AnalysisStatus, note: String) {
-            repository.applyAnalysis(item.id, item.revision, null) { it.copy(analysisStatus = status, analysisNote = note) }
-        }
-
-        when (Policy.decide(item, provider.id, consent(), online(), provider.paused, withinBudget = ledger?.canSpend(ESTIMATED_TOKENS) ?: true)) {
-            Dispatch.BLOCKED_PRIVATE -> return
-            Dispatch.NEEDS_CONSENT -> return status(AnalysisStatus.AWAITING_CONSENT, "Waiting for your approval.")
-            Dispatch.WAIT_OFFLINE -> return status(AnalysisStatus.QUEUED, "Waiting for a connection.")
-            Dispatch.WAIT_QUOTA -> return status(AnalysisStatus.QUEUED, "Daily allowance used. Waiting.")
-            Dispatch.PAUSED -> return status(AnalysisStatus.QUEUED, "Provider paused. Check the key.")
-            Dispatch.SEND -> Unit
-        }
-        val outcome = provider.extract(source)
-        // Tokens are spent whether or not the result is still wanted.
-        if (outcome is AiOutcome.Success) ledger?.record(outcome.usage.inputTokens + outcome.usage.outputTokens)
-        when (outcome) {
-            is AiOutcome.Success -> repository.applyAnalysis(item.id, item.revision, null) { current ->
-                // Privacy may have changed while the request was in flight.
-                if (repository.effectivePrivacy(current) != item.privacy) {
-                    current
-                } else {
-                    current.copy(
-                        title = outcome.extraction.title?.takeUnless { current.titleEdited } ?: current.title,
-                        summary = outcome.extraction.summary.orEmpty(),
-                        tags = outcome.extraction.tags.joinToString(", "),
-                        aiRevision = current.revision,
-                        analysisStatus = AnalysisStatus.AI_COMPLETE,
-                        analysisNote = "",
-                    )
-                }
-            }
-            is AiOutcome.RateLimited -> status(AnalysisStatus.QUEUED, "Rate limited. Will wait.")
-            AiOutcome.AuthFailed -> status(AnalysisStatus.QUEUED, "Provider rejected the key.")
-            is AiOutcome.Retryable -> status(AnalysisStatus.QUEUED, outcome.reason)
-            is AiOutcome.Rejected -> status(AnalysisStatus.PARTIAL, "AI result discarded. Local results are kept.")
-        }
-    }
-
     companion object {
-        private const val MAX_SEGMENT = 12_000
-        private const val ESTIMATED_TOKENS = 2_500L
         const val RETRYING = "Retrying."
         private const val MAX_ATTEMPTS = 2
         /** [Item.extractorVersion]: read completely, so its text can be reused; or read with gaps. */
         private const val READ = 1
         private const val READ_PARTLY = 2
+
+        /** What the file's newest transcript says is missing from it; empty for nothing. */
+        fun transcriptNote(segments: List<ContentSegment>, attachmentId: Long): String {
+            val lines = segments.filter { it.kind == SegmentKind.TRANSCRIPT && it.attachmentId == attachmentId }
+            // Every part counts. A corrected line keeps the mark of an old run, so it counts only if newest.
+            val checked = lines.filterNot { it.edited } + listOfNotNull(lines.maxByOrNull { it.createdAt })
+            return when {
+                checked.any { it.source.endsWith(MediaQueue.UNFINISHED_SOURCE) } -> MediaQueue.UNFINISHED
+                checked.any { MediaQueue.PARTIAL_SOURCE in it.source } -> MediaQueue.PARTIAL
+                else -> ""
+            }
+        }
 
         fun placeholderTitle(kind: Kind) = kind.name.lowercase().replaceFirstChar { it.uppercase() }
     }

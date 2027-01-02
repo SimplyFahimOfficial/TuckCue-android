@@ -4,3 +4,5 @@
 # Tink references optional compile-time annotations that are not on the runtime classpath.
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.annotation.**
+# jsoup can use re2j when present; it is not.
+-dontwarn com.google.re2j.**
