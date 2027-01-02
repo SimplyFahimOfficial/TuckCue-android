@@ -86,12 +86,12 @@ object Lexicon {
         plant|paudha|पौधा|पौधे|গাছ|চারা
         fridge|refrigerator|फ्रिज|ফ্রিজ
         washing machine|washer|laundry machine
-        ac|a c|air conditioner|air conditioning|एसी|এসি
+        ac|air conditioner|air conditioning|एसी|এসি
         tv|television|टीवी|টিভি
         tap|faucet|नल
         repair|repairing|repaired|fix|fixing|fixed|mend|mending|theek karna|ठीक करना|marammat|मरम्मत|মেরামত|সারানো|sarano
 
-        electricity|power|bijli|बिजली|বিদ্যুৎ|কারেন্ট
+        electricity|bijli|बिजली|বিদ্যুৎ|কারেন্ট
         water|paani|pani|पानी|জল|পানি
         gas|lpg|गैस|গ্যাস
         internet|broadband|wifi|wi fi|fibre|fiber|इंटरनेट|वाईफाई|ইন্টারনেট|ওয়াইফাই
@@ -147,12 +147,13 @@ object Lexicon {
         poem|poetry|kavita|kobita|कविता|কবিতা
         rain|barish|baarish|brishti|बारिश|বৃষ্টি
 
-        mango|aam|आम|আম
+        mango|आम|আম
+        aam|आम|আম
         pickle|achar|achaar|अचार|আচার
         mustard|sarson|shorshe|sorshe|सरसों|সর্ষে|সরষে
         mustard oil|sarson ka tel|sarson tel|shorsher tel|सरसों का तेल|सरसों तेल|সর্ষের তেল|সরষের তেল|সর্ষে তেল
         oil|तेल|তেল
-        fish|machli|machhli|maach|mach|मछली|মাছ
+        fish|machli|machhli|maach|मछली|মাছ
         chicken|murgi|murga|मुर्गी|मुर्गा|চিকেন|মুরগি
         mutton|meat|gosht|मांस|गोश्त|মাংস
         vegetable|veggies|sabzi|sabji|सब्जी|सब्ज़ी|সবজি
@@ -165,8 +166,10 @@ object Lexicon {
         sugar|chini|cheeni|चीनी|চিনি
         salt|namak|नमक|লবণ|নুন
         flour|atta|maida|आटा|मैदा|আটা|ময়দা
-        lentil|dal|daal|दाल|ডাল
-        curd|yogurt|yoghurt|dahi|doi|दही|দই
+        lentil|daal|दाल|ডাল
+        dal|daal|दाल|ডাল
+        curd|yogurt|yoghurt|dahi|दही|দই
+        doi|दही|দই
         tea|chai|cha|चाय|চা
         coffee|कॉफी|कॉफ़ी|কফি
         sweet|mithai|mishti|मिठाई|মিষ্টি
@@ -179,7 +182,8 @@ object Lexicon {
         grocery|groceries|ration|kirana|किराना|রেশন|মুদি
 
         dog|puppy|kutta|कुत्ता|कुत्ते|কুকুর
-        cat|kitten|billi|बिल्ली|বিড়াল
+        cat|kitten|बिल्ली|বিড়াল
+        billi|बिल्ली|বিড়াল
         pet|paltu|पालतू|পোষা|পোষ্য
 
         bangalore|bengaluru|blr|बेंगलुरु|বেঙ্গালুরু
@@ -235,6 +239,21 @@ object Lexicon {
 
     /** A broad word and the narrower ones it should also find. Never the other way round. */
     private val BROADER = """
+        fish > mach
+        mach > fish, maach, মাছ
+        mango > aam
+        aam > mango
+        lentil > dal
+        dal > lentil
+        curd|yogurt|yoghurt|dahi > doi
+        doi > curd, yogurt, dahi
+        cat|kitten > billi
+        billi > cat, kitten
+        uncle > mama, kaka
+        mama|kaka > uncle
+        computer > pc
+        pc > computer, desktop
+        power > electricity, bijli
         pet|animal > dog, puppy, cat, kitten, vet, veterinary, rabies, paws, parrot, aquarium, kennel, leash
         painting|paint|art|artwork|drawing|sketching > brush, easel, canvas, turpentine, palette, acrylic, watercolour, watercolor, sketch, bristle, pigment, emulsion, crayon
         exercise|fitness|workout|training > gym, squat, lunge, push up, pushup, deadlift, dumbbell, barbell, yoga, running, jog, jogging, cardio, stretch, plank, cycling, swimming, strength, sun salutation
@@ -308,6 +327,13 @@ object Lexicon {
             "কখন কিভাবে কেমন করতে হবে চাই " +
             "kaise kaisa kab kya kitna kitni karna karni karne kare karein banaye banate banana chahiye niye jonno kothay kobe ki"
         ).split(' ').map(::fold).toSet() - "banana"
+
+    /** Words that only shape a question: never searched for beside other words. */
+    val ASKING: Set<String> = (
+        "about after again ask did get give go going got is many mean means meant more most much my need needed needs say see should " +
+            "some take tell to use using want wanted which who why please चाहिए करना करनी करने कैसे कब क्या कितना " +
+            "কখন কিভাবে কেমন করতে হবে চাই kaise kaisa kab kya kitna kitni karna karni karne kare karein chahiye kobe ki"
+        ).split(' ').map(::fold).toSet()
 
     private val rows = (listOf(SAME, BROADER) + DOMAIN_TABLES).flatMap { table ->
         table.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith('#') }

@@ -200,7 +200,7 @@ internal val DOMAIN_TABLES: List<String > = listOf(
     premium|प्रीमियम|প্রিমিয়াম
     claim|insurance claim|क्लेम|ক্লেম
     due date|last date|deadline|अंतिम तिथि|आखिरी तारीख|শেষ তারিখ
-    utility bill|electricity bill|water bill|gas bill
+    utility bill|utility bills
     utility bill > electricity bill, water bill, gas bill, broadband bill, phone bill
     banking|bank > passbook, cheque, ifsc, neft, atm, fixed deposit, savings account, net banking
     tax > itr, gst, tds, form 16, pan, property tax, income tax
@@ -357,7 +357,9 @@ internal val DOMAIN_TABLES: List<String > = listOf(
     relative|relatives|rishtedar|रिश्तेदार|আত্মীয়
     family|parivar|परिवार|পরিবার
     neighbour|neighbor|padosi|पड़ोसी|প্রতিবেশী
-    uncle|chacha|mama|kaka|चाचा|मामा|কাকা|মামা
+    uncle|chacha|चाचा|मामा|কাকা|মামা
+    mama|मामा|মামা
+    kaka|কাকা
     aunt|aunty|chachi|mausi|mashi|pishi|चाची|मौसी|মাসি|পিসি|কাকিমা
     nephew|bhatija|भतीजा|ভাইপো
     niece|bhatiji|भतीजी|ভাইঝি
@@ -463,7 +465,7 @@ internal val DOMAIN_TABLES: List<String > = listOf(
     """
     # technology
     laptop|notebook computer|लैपटॉप|ল্যাপটপ
-    computer|pc|desktop|कंप्यूटर|কম্পিউটার
+    computer|desktop|कंप्यूटर|কম্পিউটার
     charger|charging cable|चार्जर|চার্জার
     headphones|headphone|earphones|earphone|earbuds|headset|हेडफोन|ইয়ারফোন|হেডফোন
     camera|कैमरा|ক্যামেরা
@@ -484,6 +486,8 @@ internal val DOMAIN_TABLES: List<String > = listOf(
     sim|sim card|सिम|সিম
     artificial intelligence|ai|machine learning
     ott password|wifi password|wi fi password
+    power bank|powerbank
+    power cut|powercut|load shedding|बिजली कटौती|লোডশেডিং
     computer|hardware > laptop, monitor, keyboard, mouse, ram, ssd, hard disk, printer, webcam
     account security|security > password, otp, two factor, cvv
     storage > ssd, hard disk, pen drive, memory card, cloud
