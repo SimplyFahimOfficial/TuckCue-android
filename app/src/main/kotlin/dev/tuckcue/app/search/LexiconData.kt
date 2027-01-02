@@ -329,7 +329,8 @@ internal val DOMAIN_TABLES: List<String > = listOf(
     id proof|identity proof|पहचान पत्र|পরিচয়পত্র
     address proof|पता प्रमाण|ঠিকানার প্রমাণ
     birth certificate|जन्म प्रमाणपत्र|জন্ম সনদ
-    driving licence|driving license|dl|ड्राइविंग लाइसेंस|ড্রাইভিং লাইসেন্স
+    driving licence|driving license|ड्राइविंग लाइसेंस|ড্রাইভিং লাইসেন্স
+    dl > driving licence, driving license
     ration card|राशन कार्ड|রেশন কার্ড
     voter id|voter card|epic card|मतदाता पहचान पत्र|ভোটার কার্ড
     pan card|पैन कार्ड|প্যান কার্ড

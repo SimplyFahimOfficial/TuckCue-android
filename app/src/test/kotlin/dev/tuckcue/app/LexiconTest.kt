@@ -140,6 +140,15 @@ class LexiconTest {
     }
 
     @Test
+    fun aTwoLetterAbbreviationFindsTheLongNameButNotTheReverse() {
+        fun searched(query: String) = QueryPlan.of(SearchQuery.parse(query).terms).flatMap { it.all }
+            .map { it.removeSuffix(Multilingual.EXACT.toString()).lowercase() }
+        // "dl" is also a unit, as in "g/dL" on a blood report.
+        assertTrue("dl" !in searched("my driving licence"))
+        assertTrue("driving licence" in searched("dl"))
+    }
+
+    @Test
     fun planningStaysQuick() {
         val queries = listOf(
             "pay electricity bill", "how do I fix a leaking tap", "बिजली का बिल कब भरना है", "sweet dishes to cook",
