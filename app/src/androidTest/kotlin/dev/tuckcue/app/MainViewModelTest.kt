@@ -222,11 +222,11 @@ class MainViewModelTest {
         val watching = launch(Dispatchers.Default) { model.detail.collect {} }
         try {
             model.open(Route.item(item.id))
-            eventually { model.detail.value?.second?.item?.id == item.id }
+            eventually { model.detail.value[item.id]?.item?.id == item.id }
             model.open(Route.edit(item.id))
             // Long enough for an emptied state to arrive.
             delay(500)
-            assertEquals(item.id, model.detail.value?.second?.item?.id)
+            assertEquals(item.id, model.detail.value[item.id]?.item?.id)
         } finally {
             watching.cancel()
         }

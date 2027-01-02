@@ -539,7 +539,9 @@ interface ReminderDao {
     /** Emits whenever anything a search reads has changed, not only the item rows. */
     @Query(
         "SELECT (SELECT count(*) FROM items) + (SELECT count(*) FROM facts) + " +
-            "(SELECT count(*) FROM attachments) + (SELECT count(*) FROM memberships)",
+            "(SELECT count(*) FROM attachments) + (SELECT count(*) FROM memberships) + " +
+            // Card and plan edits reach the index; a plan line without an item is searched where it is.
+            "(SELECT count(*) FROM search_doc) + (SELECT count(*) FROM plan_entries)",
     )
     fun observeSearchable(): Flow<Long>
 

@@ -57,9 +57,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -530,31 +530,36 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     /**
-     * The id of the item screen last shown, with its state or null if there is no such item. Kept
-     * while a screen opened from it is in front, so coming back does not start from nothing.
+     * The state of the last two item screens on the stack, by id; null for an item that is not there.
+     * Two, so a back gesture can show the one it leads to, and kept while a screen opened from an item
+     * is in front, so coming back does not start from nothing.
      */
-    val detail: StateFlow<Pair<Long, DetailState?>?> = ready.flatMapLatest { stack }
-        .mapNotNull { routes -> Route.id(routes.last(), Route.ITEM) }
+    val detail: StateFlow<Map<Long, DetailState?>> = ready.flatMapLatest { stack }
+        .map { routes -> routes.mapNotNull { Route.id(it, Route.ITEM) }.takeLast(2).distinct() }
+        .filter { it.isNotEmpty() }
         .distinctUntilChanged()
-        .flatMapLatest { id ->
-            val stored = combine(
-                app.repository.items.observe(id),
-                app.repository.reminders.observeFor(id),
-                app.repository.library.observeAttachments(id),
-                app.repository.library.observeCollectionsOf(id),
-                app.repository.library.observeFolders(),
-            ) { item, reminders, attachments, collections, folders ->
-                item?.let {
-                    DetailState(
-                        it, reminders, emptyList(), SearchQuery.parse(query.value).terms,
-                        attachments, collections, folders.find { folder -> folder.id == it.folderId },
-                    )
-                }
+        .flatMapLatest { ids -> combine(ids.map(::detailOf)) { it.toMap() } }
+        .flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    private fun detailOf(id: Long): Flow<Pair<Long, DetailState?>> {
+        val stored = combine(
+            app.repository.items.observe(id),
+            app.repository.reminders.observeFor(id),
+            app.repository.library.observeAttachments(id),
+            app.repository.library.observeCollectionsOf(id),
+            app.repository.library.observeFolders(),
+        ) { item, reminders, attachments, collections, folders ->
+            item?.let {
+                DetailState(
+                    it, reminders, emptyList(), SearchQuery.parse(query.value).terms,
+                    attachments, collections, folders.find { folder -> folder.id == it.folderId },
+                )
             }
-            combine(stored, app.repository.items.observeFacts(id)) { state, facts ->
-                id to state?.copy(facts = facts.filter { it.state != FactState.DISMISSED })
-            }
-        }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+        }
+        return combine(stored, app.repository.items.observeFacts(id)) { state, facts ->
+            id to state?.copy(facts = facts.filter { it.state != FactState.DISMISSED })
+        }
+    }
 
     // ---- What was read, and what to do about it
 
@@ -819,11 +824,13 @@ class MainViewModel @JvmOverloads constructor(
 
     /** The newest places whose item is still there, with its title. */
     val continueReading: StateFlow<List<Pair<ReadingPlace, String>>> = library(emptyList()) {
-        // The one-row page only reports that an item changed, so one moved to the trash drops out.
-        combine(places, app.repository.items.observePage(1)) { all, _ -> all }.mapLatest { all ->
+        // Only reports that an item or file changed, so a trashed item or removed file drops out.
+        combine(places, app.repository.reminders.observeSearchable()) { all, _ -> all }.mapLatest { all ->
             val found = ArrayList<Pair<ReadingPlace, String>>()
             for (place in all) {
                 val item = app.repository.items.get(place.itemId)?.takeIf { it.deletedAt == null } ?: continue
+                // The screen would open another file in place of a removed one.
+                if (place.attachmentId != 0L && app.repository.library.attachment(place.attachmentId)?.itemId != item.id) continue
                 found += place to item.title
                 if (found.size == 3) break
             }

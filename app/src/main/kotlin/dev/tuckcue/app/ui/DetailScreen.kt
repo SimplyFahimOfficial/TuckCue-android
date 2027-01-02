@@ -184,8 +184,7 @@ private fun privacyMeaning(privacy: Privacy) = when (privacy) {
 @Composable
 fun DetailScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long, pickers: Pickers) {
     val current by viewModel.detail.collectAsStateWithLifecycle()
-    val loaded = current?.takeIf { it.first == id }
-    val state = loaded?.second
+    val state = current[id]
     TopBar("Saved item", onBack = viewModel::back) {
         val item = state?.item ?: return@TopBar
         if (item.deletedAt == null && item.captureStatus != CaptureStatus.COPYING) {
@@ -193,7 +192,7 @@ fun DetailScreen(viewModel: MainViewModel, online: OnlineViewModel, id: Long, pi
         }
     }
     when {
-        loaded == null -> Loading()
+        id !in current -> Loading()
         state == null -> EmptyState(R.drawable.ic_file, "This item is gone", "It was deleted, or merged into another item.")
         else -> Detail(viewModel, online, state, pickers)
     }
