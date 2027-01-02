@@ -103,6 +103,9 @@ Example of a candidate before user confirmation
 - A cover is a downscaled JPEG without the original's metadata, encrypted in the attachment store and counted by `attachmentUses`.
 - A manual merge cannot be undone. Before it, the app runs the merge in a transaction it rolls back and lists what is combined and what is lost.
 - Backup format 6 adds the schema 8 data and reads formats 1 to 5. A restored item that a private folder or collection covered in the backup becomes private itself if the phone's copy of that folder or collection no longer is. A task already on the phone keeps its own blockers.
+- Schema 9, auto-migrated from 8: `ai_history` (AI results a newer one replaced, deleted with their item; those not made from a public page alone also go when the owner's words or files change) and `aliases` (the owner's search words).
+- Backup format 7 adds both tables and reads formats 1 to 6. Older versions of TuckCue refuse it.
+- Files shared together are recorded in `import_batches` and `import_entries` with an empty address. Like other import records they are not in backups.
 
 ## Failure cases to preserve
 

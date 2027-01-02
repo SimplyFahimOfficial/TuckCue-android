@@ -31,6 +31,9 @@
 
 ## Library, import and notifications
 
+- Earlier AI results stay on the phone, and in encrypted backups, until deleted. Those made from the owner's words or files go when those change, as the current result does.
+- The study review reminder is off by default. It says how many cards are due and nothing from them.
+- Files shared together are listed by name under Imports until the items are deleted or the record is removed.
 - Reading positions for "Continue reading" are kept in app preferences, which are not encrypted. They hold item ids, line or page numbers and times, never titles or text, and are not in backups.
 - Links saved out of a note are as private as the note, so a private note's links are not fetched.
 - A selection can be exported as a readable copy. Like the full one it is unencrypted and warns first.
