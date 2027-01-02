@@ -97,6 +97,9 @@ class AttachmentStore(private val context: Context, private val vault: Vault) {
 
     fun exists(name: String): Boolean = File(dir, name).isFile
 
+    /** Size on disk, encrypted: a little over the file's own. */
+    fun storedBytes(name: String): Long = File(dir, name).length()
+
     fun delete(name: String) {
         File(dir, name).delete()
     }

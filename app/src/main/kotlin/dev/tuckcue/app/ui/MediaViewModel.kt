@@ -205,6 +205,14 @@ class MediaViewModel(application: Application, private val saved: SavedStateHand
     /** The item the last recording became. */
     val recorded = MutableStateFlow<Long?>(null)
     private var recorder: MediaRecorder? = null
+
+    /** Counts departures from the recording screen, so a save that finishes after one opens nothing. */
+    private var recordingVisit = 0
+
+    fun leftRecording() {
+        recordingVisit++
+        recorded.value = null
+    }
     private var recordingFile: File? = null
 
     /** Call only with the microphone permission granted. False if the microphone cannot be used. */
@@ -258,7 +266,8 @@ class MediaViewModel(application: Application, private val saved: SavedStateHand
             return
         }
         if (failed) say("Recording stopped by a microphone error. What was recorded is kept, but may not play.")
-        save(MediaTemp.keep(app, file, "Recording ${stamp()}.m4a"), "Recording") { if (open) recorded.value = it }
+        val visit = recordingVisit
+        save(MediaTemp.keep(app, file, "Recording ${stamp()}.m4a"), "Recording") { if (open && visit == recordingVisit) recorded.value = it }
     }
 
     private fun stamp() = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss"))

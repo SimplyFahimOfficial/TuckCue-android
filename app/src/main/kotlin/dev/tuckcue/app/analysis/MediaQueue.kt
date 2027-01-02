@@ -139,19 +139,18 @@ class MediaQueue(
     }
 
     suspend fun cancel(itemId: Long, requestId: String) {
-        SendCheck.changed()
         knowledge.dropMediaJob(itemId, requestId)
+        SendCheck.changed()
     }
 
     suspend fun clear() {
-        SendCheck.changed()
         knowledge.clearMediaJobs()
+        SendCheck.changed()
     }
 
     /** Holds [requestId] until [retry]. The parts already transcribed are kept. */
     suspend fun pause(itemId: Long, requestId: String) {
-        SendCheck.changed()
-        repository.db.withWriteTransaction {
+        repository.withdrawing {
             knowledge.mediaJob(itemId)?.takeIf { it.requestId == requestId }?.let {
                 knowledge.put(it.copy(note = PAUSED, nextAttemptAt = AiQueue.NEVER))
             }
@@ -242,16 +241,19 @@ class MediaQueue(
         val sending = job.copy(attempts = job.attempts + 1, note = "Sending…")
         val day = Budget.day(time)
         var fits = true
-        val stillWanted = repository.db.withWriteTransaction {
-            // Another kind of request may have taken the rest of the day since the check above.
-            fits = fits(provider, estimate, seconds)
-            val unchanged = knowledge.mediaJob(job.itemId) == job && current(job) != null &&
-                settings.mode == NetworkMode.CLOUD && credentials.has(provider) && settings.paused(provider) == null
-            if (unchanged && fits) {
-                knowledge.put(sending)
-                meter.reserve(day, provider, estimate, seconds)
+        // A cancellation delivered as this commits would keep the reservation for ever.
+        val stillWanted = withContext(NonCancellable) {
+            repository.db.withWriteTransaction {
+                // Another kind of request may have taken the rest of the day since the check above.
+                fits = fits(provider, estimate, seconds)
+                val unchanged = knowledge.mediaJob(job.itemId) == job && current(job) != null &&
+                    settings.mode == NetworkMode.CLOUD && credentials.has(provider) && settings.paused(provider) == null
+                if (unchanged && fits) {
+                    knowledge.put(sending)
+                    meter.reserve(day, provider, estimate, seconds)
+                }
+                unchanged
             }
-            unchanged
         }
         if (!stillWanted) return null
         if (!fits) return note(job, "$BUDGET_NOTE. Waiting until it resets.", Budget.nextDay(time))
@@ -540,9 +542,10 @@ class MediaQueue(
         return null
     }
 
-    /** Updates a job only while it is still the one that was read: a cancelled one stays cancelled. */
+    /** Updates a job only while it is still the one that was read and is not held: cancelled and paused stay so. */
     private suspend fun rewrite(job: MediaJob) = repository.db.withWriteTransaction {
-        if (knowledge.mediaJob(job.itemId)?.requestId == job.requestId) knowledge.put(job)
+        val stored = knowledge.mediaJob(job.itemId)
+        if (stored?.requestId == job.requestId && stored.nextAttemptAt != AiQueue.NEVER) knowledge.put(job)
     }
 
     private suspend fun drop(job: MediaJob) {

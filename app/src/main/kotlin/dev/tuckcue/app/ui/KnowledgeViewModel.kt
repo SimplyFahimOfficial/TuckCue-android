@@ -70,6 +70,16 @@ class KnowledgeViewModel(application: Application) : AndroidViewModel(applicatio
     /** Runs [write] on the DAO directly, for changes that need nothing else. */
     fun write(change: suspend KnowledgeDao.() -> Unit) = act { repository.knowledge.change(); null }
 
+    /** The owner confirmed what a picture was read as. */
+    fun useReading(itemId: Long, type: EntryType, name: String) = act {
+        val now = System.currentTimeMillis()
+        if (repository.knowledge.entry(itemId) == null) setEntry(itemId, type, null, emptyMap(), "", now)
+        else updateEntry(itemId, now) { it.copy(type = type) }
+        if (repository.edit(itemId, now) { it.copy(title = name.take(120), titleEdited = true) } == null) return@act null
+        AnalysisWorker.enqueue(app, itemId)
+        "Saved as ${type.label}."
+    }
+
     /** Makes a note, queues it for reading like any other, and opens it. */
     fun makeNote(open: (String) -> Unit, nothing: String, make: suspend Organizer.() -> Item?) = act {
         val note = make() ?: return@act nothing

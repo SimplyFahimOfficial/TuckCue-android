@@ -108,7 +108,10 @@ class SourceClientTest {
         page("/next", body = "secret".toByteArray())
         assertTrue(fetch("/signed") is Fetch.Refused)
         assertEquals(null, hits["/next"])
-        assertTrue(fetch("/signed", manual = true) is Fetch.Ok)
+        // Asking for a link allows that link only, not a signed one the site sends it to.
+        assertTrue(fetch("/signed", manual = true) is Fetch.Refused)
+        assertEquals(null, hits["/next"])
+        assertTrue(fetch("/next?token=abc", manual = true) is Fetch.Ok)
 
         redirect("/members", "/accounts/login/?next=/members")
         assertEquals(401, (fetch("/members") as Fetch.Status).code)
@@ -208,5 +211,14 @@ class SourceClientTest {
         val rules = FetchRules({ it.toHttpUrlOrNull() }, { null }, { true })
         val result = runBlocking { SourceClient({ Gate.OPEN }, rules).fetch("http://127.0.0.1:$port/", Accept.HTML, false) { true } }
         assertTrue(result is Fetch.Failed)
+    }
+
+    @Test
+    fun theExemptionForALinkAskedForDoesNotFollowItsRedirects() {
+        redirect("/start", url("/reset-password?token=0123456789abcdef"))
+        page("/reset-password", body = "<title>secret</title>".toByteArray())
+        val result = fetch("/start", manual = true) as Fetch.Refused
+        assertTrue(result.reason, "127.0.0.1" in result.reason)
+        assertEquals(null, hits["/reset-password"])
     }
 }

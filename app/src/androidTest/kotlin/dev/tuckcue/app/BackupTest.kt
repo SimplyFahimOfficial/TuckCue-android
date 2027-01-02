@@ -1,5 +1,7 @@
 package dev.tuckcue.app
 
+import dev.tuckcue.app.storage.PlanEntry
+import dev.tuckcue.app.storage.StudyCard
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.builtins.ListSerializer
@@ -368,6 +370,46 @@ class BackupTest {
             }
             assertTrue(failure.message, "Restore did not finish" in failure.message!! && "passphrase" !in failure.message!!)
             assertEquals(0, target.repository.items.all().size)
+        }
+    }
+
+    @Test
+    fun restoredStudyCardsAndPlanLinesAreSearchable(): Unit = runBlocking {
+        val item = note("synthetic owner")
+        repository.knowledge.insert(StudyCard(itemId = item.id, front = "quokkaline", back = "answer", dueDay = 1, createdAt = 1))
+        repository.knowledge.insert(PlanEntry(plan = "Meals", itemId = item.id, note = "zebrafinch"))
+        val out = ByteArrayOutputStream()
+        backup().export(out, passphrase)
+        TestLibrary().use { clean ->
+            Backup(clean.repository).restore(out.toByteArray().inputStream(), passphrase)
+            assertEquals(1, clean.repository.search("quokkaline", literal = true).second.size)
+            assertEquals(1, clean.repository.search("zebrafinch", literal = true).second.size)
+        }
+    }
+
+    @Test
+    fun aCoverChangedDuringTheExportDoesNotFailIt(): Unit = runBlocking {
+        // Enough text that hardly compresses for the archive to be written out between the cover's check and its entry.
+        val item = note((1..8_000).joinToString(" ") { java.util.UUID.randomUUID().toString() })
+        repository.setCover(item.id, "first cover".toByteArray())
+        val bytes = ByteArrayOutputStream()
+        var changed = false
+        val out = object : OutputStream() {
+            override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                bytes.write(b, off, len)
+                if (!changed && len > 1_000) {
+                    changed = true
+                    runBlocking(Dispatchers.Default) { repository.setCover(item.id, "second cover".toByteArray()) }
+                }
+            }
+        }
+        backup().export(out, passphrase)
+        assertTrue(changed)
+        TestLibrary().use { clean ->
+            Backup(clean.repository).restore(bytes.toByteArray().inputStream(), passphrase)
+            val cover = clean.repository.items.all().single().cover!!
+            assertEquals("first cover", clean.repository.attachments.read(cover).use { it.readBytes().decodeToString() })
         }
     }
 }

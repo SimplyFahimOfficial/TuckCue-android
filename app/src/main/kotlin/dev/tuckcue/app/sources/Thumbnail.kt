@@ -30,3 +30,15 @@ fun thumbnail(bytes: ByteArray): ByteArray? {
     decoded.recycle()
     return out.toByteArray()
 }
+
+private const val ROW_EDGE = 360
+
+/**
+ * How far a stored picture is scaled down for a row or card. Both edges are bounded: scaled by its
+ * short edge alone, a tall screenshot would be larger than the whole cache.
+ */
+fun rowSample(width: Int, height: Int): Int {
+    var sample = 1
+    while (minOf(width, height) / (sample * 2) >= ROW_EDGE || maxOf(width, height) / sample > 4 * ROW_EDGE) sample *= 2
+    return sample
+}

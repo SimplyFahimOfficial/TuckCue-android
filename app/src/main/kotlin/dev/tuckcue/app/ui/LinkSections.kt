@@ -49,6 +49,7 @@ import dev.tuckcue.app.analysis.AiFact
 import dev.tuckcue.app.analysis.ProviderId
 import dev.tuckcue.app.network.NetworkMode
 import dev.tuckcue.app.sources.Recipe
+import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.storage.AiResult
 import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Item
@@ -97,7 +98,11 @@ fun LinkSection(viewModel: MainViewModel, online: OnlineViewModel, item: Item) {
     if (!ready) return
     val context = LocalContext.current
     val mode = remember(version) { online.online.settings.mode }
-    val private = item.privacy == dev.tuckcue.app.storage.Privacy.PRIVATE
+    // A private folder or collection makes the link private too. Null until that is known.
+    val private by produceState<Boolean?>(null, item) {
+        val repository = (context.applicationContext as App).repository
+        value = repository.privacyToSend(item) == Privacy.PRIVATE
+    }
     val current = source
     var removing by rememberSaveable(item.id) { mutableStateOf(false) }
     if (removing) {
@@ -135,14 +140,14 @@ fun LinkSection(viewModel: MainViewModel, online: OnlineViewModel, item: Item) {
             if (current?.pending == true && current.state != LinkState.OFFLINE_PENDING) LinearProgressIndicator(Modifier.fillMaxWidth())
             when {
                 mode == NetworkMode.OFFLINE -> Text("Offline mode: nothing is fetched.", style = MaterialTheme.typography.bodySmall)
-                private -> Text("Private: this link is not fetched.", style = MaterialTheme.typography.bodySmall)
+                private == true -> Text("Private: this link is not fetched.", style = MaterialTheme.typography.bodySmall)
             }
             if (item.deletedAt == null) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                     if (current != null && (current.article.isNotEmpty() || current.recipe.isNotEmpty())) {
                         OutlinedButton(onClick = { online.highlight = null; viewModel.open(Route.reader(item.id)) }) { Text("Read offline") }
                     }
-                    if (mode != NetworkMode.OFFLINE && !private && current?.pending != true) {
+                    if (mode != NetworkMode.OFFLINE && private == false && current?.pending != true) {
                         TextButton(onClick = { online.retrieve(item.id) }) {
                             Text(
                                 when {

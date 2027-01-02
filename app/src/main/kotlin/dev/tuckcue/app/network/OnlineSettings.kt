@@ -16,6 +16,8 @@ class OnlineSettings(private val prefs: SharedPreferences) {
     val version = MutableStateFlow(0)
 
     private fun edit(change: SharedPreferences.Editor.() -> Unit) {
+        // Told before as well: the new value can be read before commit returns.
+        SendCheck.changed()
         // commit, not apply: a withdrawn consent must survive the process ending right after.
         prefs.edit().apply(change).commit()
         SendCheck.changed()

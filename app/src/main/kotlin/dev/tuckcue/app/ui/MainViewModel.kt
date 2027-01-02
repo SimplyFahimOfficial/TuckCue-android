@@ -1,5 +1,6 @@
 package dev.tuckcue.app.ui
 
+import kotlinx.coroutines.flow.emitAll
 import android.app.Application
 import java.time.LocalDate
 import kotlinx.coroutines.sync.withLock
@@ -458,7 +459,8 @@ class MainViewModel @JvmOverloads constructor(
                 emptyList()
             }
             ListState(
-                results, about, searching = true, loading = false, snippets = snippets, more = results.size >= limit,
+                app.repository.listed(results), about, searching = true, loading = false, snippets = snippets,
+                more = results.size >= limit,
                 chips = chips, planned = planned,
             )
         }
@@ -610,6 +612,24 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    fun tasksFrom(uuid: String): Flow<List<Item>> = flow {
+        app.ready.await()
+        emitAll(app.repository.items.observeTasksFrom(uuid))
+    }
+
+    /** The owner takes the note's new wording and date for a task made from its old one. */
+    fun updateTask(taskId: Long, fact: Fact) = run {
+        app.repository.edit(taskId, System.currentTimeMillis()) {
+            it.copy(title = fact.text.trim().take(120), body = fact.text.trim(), dueDay = fact.value.takeIf { day -> day != NO_DAY } ?: it.dueDay)
+        } ?: return@run
+        app.repository.decide(fact.id, FactState.ACCEPTED)
+        AnalysisWorker.enqueue(app, taskId)
+        message.value = "Task updated."
+    }
+
+    /** The task stays as it is; the changed line is not offered again. */
+    fun keepTask(fact: Fact) = run { app.repository.decide(fact.id, FactState.ACCEPTED) }
+
     fun setTags(id: Long, text: String) = run {
         app.repository.modify(id) { it.copy(userTags = Tags.store(text.split(',', ' '))) }
     }
@@ -686,10 +706,18 @@ class MainViewModel @JvmOverloads constructor(
 
     fun removeFromCollection(ids: Collection<Long>, collectionId: Long) = run {
         val members = ids.filter { id -> app.repository.library.collectionsOf(id).any { it.id == collectionId } }
+        // Leaving forgets the place in the manual order, so it is kept for Undo.
+        val places = app.repository.library.memberships().filter { it.collectionId == collectionId && it.itemId in members }
         members.forEach { app.repository.library.leave(collectionId, it) }
         app.repository.dropChangedJobs()
         if (members.isNotEmpty()) {
-            undoable.value = "Removed ${members.size} from the collection." to { addToCollection(members, collectionId); Unit }
+            undoable.value = "Removed ${members.size} from the collection." to {
+                run {
+                    addToCollection(members, collectionId).join()
+                    places.forEach { app.repository.library.setPosition(collectionId, it.itemId, it.position) }
+                }
+                Unit
+            }
         }
     }
 
@@ -827,6 +855,20 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Writes one stored file, decrypted, where the owner chose. */
+    fun saveCopy(stored: String, uri: Uri) = run {
+        try {
+            withContext(Dispatchers.IO) {
+                val output = app.contentResolver.openOutputStream(uri, "wt") ?: error("No output")
+                output.use { out -> app.repository.attachments.read(stored).use { it.copyTo(out) } }
+            }
+            message.value = "Copy saved. It is not encrypted."
+        } catch (e: Exception) {
+            discard(uri)
+            throw e
+        }
+    }
+
     // The application scope: leaving the screen must not abandon an import, export or restore.
     private fun run(block: suspend () -> Unit): Job {
         return actions.launch {
@@ -949,12 +991,8 @@ class MainViewModel @JvmOverloads constructor(
 
     fun setDone(id: Long, done: Boolean) = run {
         val now = System.currentTimeMillis()
-        if (done && app.repository.items.get(id)?.let { it.recurrence != Recurrence.NONE } == true) {
-            // It moves to its next day and keeps its reminders.
-            app.repository.setDone(id, true, now)
-            app.reminders.dismiss(id)
-        } else if (done) {
-            app.reminders.deleteItem(id) { app.repository.setDone(id, true, now) != null }
+        if (done) {
+            app.reminders.complete(app.repository, id, now)
         } else {
             app.repository.setDone(id, false, now)
             app.reminders.rearm(id)
@@ -1248,12 +1286,17 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     /** [fact] is the suggestion being acted on; it stays open unless a reminder was really set. */
-    fun remind(itemId: Long, text: String, at: LocalDateTime, recurrence: Recurrence, interval: Int = 1, fact: Long? = null) = run {
-        if (schedule(itemId, text, at, recurrence, interval) && fact != null) app.repository.decide(fact, FactState.ACCEPTED)
+    fun remind(
+        itemId: Long, text: String, at: LocalDateTime, recurrence: Recurrence, interval: Int = 1, fact: Long? = null,
+        fixed: ZoneId? = null,
+    ) = run {
+        if (schedule(itemId, text, at, recurrence, interval, fixed) && fact != null) app.repository.decide(fact, FactState.ACCEPTED)
     }
 
-    private suspend fun schedule(itemId: Long, text: String, at: LocalDateTime, recurrence: Recurrence, interval: Int): Boolean {
-        val reminder = app.reminders.create(itemId, text, at, recurrence, interval)
+    private suspend fun schedule(
+        itemId: Long, text: String, at: LocalDateTime, recurrence: Recurrence, interval: Int, fixed: ZoneId? = null,
+    ): Boolean {
+        val reminder = app.reminders.create(itemId, text, at, recurrence, interval, fixed)
         message.value = when {
             reminder == null -> "That time has passed. Pick a later one."
             !app.reminders.notificationsEnabled() -> "Saved, but notifications are off, so it cannot alert you."

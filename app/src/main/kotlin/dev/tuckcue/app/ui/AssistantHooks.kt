@@ -406,7 +406,7 @@ fun ResurfacingSettings() {
         },
         current / 60, current % 60, android.text.format.DateFormat.is24HourFormat(context),
     ).show()
-    Text("Quiet hours for summaries. Reminders you set are not affected.", style = MaterialTheme.typography.bodySmall)
+    Text("Quiet hours for summaries. They also delay the daily briefing. Reminders you set are not affected.", style = MaterialTheme.typography.bodySmall)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
         TextButton(onClick = { pick(from) { from = it; prefs.quietFrom = it } }) { Text("From ${formatMinutes(from)}") }
         TextButton(onClick = { pick(to) { to = it; prefs.quietTo = it } }) { Text("Until ${formatMinutes(to)}") }

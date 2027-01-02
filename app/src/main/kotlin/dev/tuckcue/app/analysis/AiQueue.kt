@@ -159,13 +159,13 @@ class AiQueue(
      * alone; without it, whatever waits for the item goes.
      */
     suspend fun cancel(itemId: Long, requestId: String? = null) {
-        SendCheck.changed()
         if (requestId == null) online.dropJob(itemId) else online.dropJob(itemId, requestId)
+        SendCheck.changed()
     }
 
     suspend fun clear() {
-        SendCheck.changed()
         online.clearJobs()
+        SendCheck.changed()
     }
 
     /** Withdraws automatic consent and cancels everything waiting, approved or automatic. */
@@ -275,19 +275,22 @@ class AiQueue(
         val sending = job.copy(attempts = job.attempts + 1, note = "Sending…")
         val day = Budget.day(time)
         var fits = true
-        val stillWanted = repository.db.withWriteTransaction {
-            // Another kind of request may have taken the rest of the day since the check above.
-            fits = meter.fits(meter.used(day, provider), provider, estimate, job.auto)
-            val current = repository.items.get(job.itemId)
-            val unchanged = online.job(job.itemId) == job && current != null && current.deletedAt == null &&
-                current.revision == job.revision && repository.privacyToSend(current) == job.privacy &&
-                settings.provider == provider && settings.model(provider) == job.model &&
-                (!job.auto || settings.consent == provider) && settings.mode == NetworkMode.CLOUD
-            if (unchanged && fits) {
-                online.put(sending)
-                meter.reserve(day, provider, estimate)
+        // A cancellation delivered as this commits would keep the reservation for ever.
+        val stillWanted = withContext(NonCancellable) {
+            repository.db.withWriteTransaction {
+                // Another kind of request may have taken the rest of the day since the check above.
+                fits = meter.fits(meter.used(day, provider), provider, estimate, job.auto)
+                val current = repository.items.get(job.itemId)
+                val unchanged = online.job(job.itemId) == job && current != null && current.deletedAt == null &&
+                    current.revision == job.revision && repository.privacyToSend(current) == job.privacy &&
+                    settings.provider == provider && settings.model(provider) == job.model &&
+                    (!job.auto || settings.consent == provider) && settings.mode == NetworkMode.CLOUD
+                if (unchanged && fits) {
+                    online.put(sending)
+                    meter.reserve(day, provider, estimate)
+                }
+                unchanged
             }
-            unchanged
         }
         // Whatever changed it also asks for another run.
         if (!stillWanted) return null
@@ -478,8 +481,10 @@ class AiQueue(
         if (settings.coolUntil(provider) > time) return "The provider asked TuckCue to wait. Try again later."
         val estimate = estimate(SYNTHETIC)
         val day = Budget.day(time)
-        val allowed = repository.db.withWriteTransaction {
-            meter.fits(usage(provider), provider, estimate, automatic = false).also { if (it) meter.reserve(day, provider, estimate) }
+        val allowed = withContext(NonCancellable) {
+            repository.db.withWriteTransaction {
+                meter.fits(usage(provider), provider, estimate, automatic = false).also { if (it) meter.reserve(day, provider, estimate) }
+            }
         }
         if (!allowed) return "$BUDGET_NOTE. Raise the daily budget or try tomorrow."
         val model = settings.model(provider)

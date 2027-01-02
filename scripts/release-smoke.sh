@@ -170,7 +170,8 @@ ui tap 'Settings'
 ui tap 'Export encrypted backup'
 ui form smokepass123 'Export' 'Passphrase' 2
 ui tap 'Save'
-ui wait 'Encrypted backup written\..*' 180
+# The snackbar can be gone before the next look, so wait for the line that stays.
+ui wait 'Last encrypted backup: .*' 180
 say "encrypted backup written"
 # The new backup is the one file that was not there before.
 new=$(comm -13 <(cut -d' ' -f3- "$work/before" | sort) <(backups | cut -d' ' -f3- | sort))

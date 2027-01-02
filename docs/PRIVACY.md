@@ -1,6 +1,6 @@
 # Privacy and recovery
 
-**Default to local analysis until cloud setup.** After setup recommend automatic analysis for approved public source types. Previews for screenshots and voice. Private for personal notes, tasks, messages, bills, identity documents, precise locations and private collections. To request remote help on a private item, create a separate reviewed redacted excerpt, with no inherited identifiers. Keep the original private. Mixed groups inherit the strictest setting. No automatic provider switching.
+**Default to local analysis until cloud setup.** After setup recommend automatic analysis for approved public source types. Previews for screenshots and voice. Private for personal notes, tasks, messages, bills, identity documents, precise locations and private collections. To request remote help on a private item's text, create a separate reviewed redacted excerpt, with no inherited identifiers. A recording or picture of a private item cannot be redacted: after the owner reviews it on the send screen and ticks the box, the selected media is sent whole and unredacted. Keep the original private. Mixed groups inherit the strictest setting. No automatic provider switching.
 
 | Mode | What can leave the device |
 |---|---|
@@ -20,7 +20,7 @@
 
 ## What M8 adds
 
-- Catalog lookup is the one new destination. Only when the owner taps it and confirms the words shown, the words go to openlibrary.org (books) or www.wikidata.org (films and series). For films and series, Wikidata is then asked, by its own identifier for each match (at most ten), what that match is, so that other things with the same name are left out. It needs a mode other than Offline and passes the same network policy as page retrieval. Nothing else from the item is sent.
+- Catalog lookup is the one new destination. Only when the owner taps it and confirms the words shown, the words go to openlibrary.org (books) or www.wikidata.org (films and series). For films and series, Wikidata is then asked, by its own identifier for each match (at most ten), what that match is, so that other things with the same name are left out. It needs a mode other than Offline and passes the same network policy as page retrieval. Nothing else from the item is sent. A private item can be looked up too: the words the owner confirms, which may come from its title, are then sent to that catalog.
 - "Open in maps" passes saved coordinates or a saved address to the maps app you choose.
 
 ## What M9 adds
@@ -104,4 +104,4 @@ The M0 build declares no `INTERNET` permission, so it cannot send anything. Data
 
 Consent applies to a specific destination, input type and purpose. Check the most restrictive policy across the item, attachments, collection and retrieved assistant context. A provider failure never grants permission to send the same request elsewhere. See [AI providers](AI_PROVIDERS.md).
 
-For private records, keep search and date extraction on the phone. When the user approves a redacted excerpt, transmit that excerpt alone. Warn that redaction can miss identifying context. Withdrawing permission cancels pending work. It cannot recover data already transmitted.
+For private records, keep search and date extraction on the phone. When the user approves a redacted excerpt, transmit that excerpt alone. Warn that redaction can miss identifying context. The exceptions are the two the owner confirms each time: a private recording or picture reviewed and ticked on the send screen is sent as it is, and a catalog lookup sends the confirmed words. Withdrawing permission cancels pending work. It cannot recover data already transmitted.

@@ -344,4 +344,19 @@ class MediaQueueTest {
         assertEquals(MediaQueue.PARTIAL, item(item.id).analysisNote)
         assertEquals(AnalysisStatus.PARTIAL, item(item.id).analysisStatus)
     }
+
+    @Test
+    fun aRecordingPausedWhileConnectingStaysPausedAndIsNotSent() = test {
+        val item = recording()
+        assertNull(approve(item))
+        transport.connecting = { online.media.pause(item.id, mediaJob(item.id)!!.requestId) }
+        online.run()
+        transport.connecting = {}
+        time += 60_000
+        online.run()
+        assertTrue(transport.uploads.isEmpty())
+        assertEquals(AiQueue.NEVER, mediaJob(item.id)!!.nextAttemptAt)
+        assertEquals(MediaQueue.PAUSED, mediaJob(item.id)!!.note)
+        assertEquals(0L, usage()!!.audioSeconds)
+    }
 }

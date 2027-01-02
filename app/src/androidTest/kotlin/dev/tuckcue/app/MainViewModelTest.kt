@@ -1,5 +1,9 @@
 package dev.tuckcue.app
 
+import dev.tuckcue.app.storage.LinkState
+import dev.tuckcue.app.storage.Source
+import kotlinx.coroutines.flow.first
+import dev.tuckcue.app.storage.ItemCollection
 import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -244,5 +248,53 @@ class MainViewModelTest {
         model.undoable.value!!.second()
         settle()
         assertEquals(before, now())
+    }
+
+    @Test
+    fun undoingABulkRemovalPutsTheCollectionBackInItsOrder(): Unit = runBlocking {
+        app.ready.await()
+        val library = app.repository.library
+        val collection = library.insert(ItemCollection(name = "collection $run"))
+        val ids = (1..3).map { app.repository.insert(Item(kind = Kind.NOTE, title = "item $it $run", body = "item $it $run", createdAt = it.toLong())).id }
+        ids.forEach { library.join(collection, it) }
+        app.repository.reorder(collection, ids)
+        val model = model()
+        try {
+            model.removeFromCollection(listOf(ids[0], ids[1]), collection)
+            settle()
+            model.undoable.value!!.second()
+            settle()
+            assertEquals(ids, app.repository.items.observeInCollection(collection, 10).first().map { it.id })
+        } finally {
+            app.repository.deleteCollection(collection)
+        }
+    }
+
+    @Test
+    fun aSearchResultKeepsItsLinkPreview(): Unit = runBlocking {
+        TestLibrary().use { library ->
+            val repository = library.repository
+            val link = repository.insert(Item(kind = Kind.URL, title = "quokkaline page", sourceUrl = "https://example.com/a", createdAt = 1))
+            val picture = repository.attachments.write("synthetic".byteInputStream())
+            repository.online.put(Source(link.id, LinkState.ARTICLE, url = link.sourceUrl!!, imageFile = picture.name))
+            val found = repository.search("quokkaline", literal = true).second
+            assertEquals(listOf(picture.name), repository.listed(found).map { it.thumbnail })
+        }
+    }
+
+    @Test
+    fun aStoredFileCanBeSavedOut(): Unit = runBlocking {
+        app.ready.await()
+        val stored = app.repository.attachments.write("synthetic document $run".byteInputStream())
+        val out = java.io.File(app.cacheDir, "copy-$run.docx")
+        try {
+            val model = model()
+            model.saveCopy(stored.name, Uri.fromFile(out))
+            settle()
+            assertEquals("synthetic document $run", out.readText())
+        } finally {
+            out.delete()
+            app.repository.attachments.delete(stored.name)
+        }
     }
 }
