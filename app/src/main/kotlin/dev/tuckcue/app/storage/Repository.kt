@@ -526,12 +526,17 @@ class Repository(
         taskFrom(source, title, due, now)
     }
 
-    suspend fun taskFrom(source: Item, title: String, due: Long?, now: Long): Item = insert(
-        Item(
-            kind = Kind.TASK, title = title.trim().take(120), titleEdited = true, body = title.trim(), dueDay = due,
-            sourceUuid = source.uuid, privacy = effectivePrivacy(source), createdAt = now,
-        ),
-    )
+    suspend fun taskFrom(source: Item, title: String, due: Long?, now: Long): Item = db.withWriteTransaction {
+        val task = insert(
+            Item(
+                kind = Kind.TASK, title = title.trim().take(120), titleEdited = true, body = title.trim(), dueDay = due,
+                sourceUuid = source.uuid, privacy = effectivePrivacy(source), createdAt = now,
+            ),
+        )
+        // Lists the task on the item it came from.
+        knowledge.insert(Relation(fromId = task.id, toId = source.id, kind = RelationKind.TASK_FOR, createdAt = now))
+        task
+    }
 
     /**
      * Saves each web link written in a note as its own link item, skipping those already held. Each is

@@ -26,13 +26,12 @@ private fun kindLabel(kind: Kind) = when (kind) {
 }
 
 fun readingLabel(status: AnalysisStatus) = when (status) {
-    AnalysisStatus.PENDING -> "saved, waiting to read"
+    // Nothing sets the last two; old rows and backups may still name them. A waiting AI request has its own panel.
+    AnalysisStatus.PENDING, AnalysisStatus.AWAITING_CONSENT, AnalysisStatus.QUEUED -> "saved, waiting to read"
     AnalysisStatus.RUNNING -> "saved, reading…"
     AnalysisStatus.LOCAL_COMPLETE -> "ready"
     AnalysisStatus.PARTIAL -> "partly read"
     AnalysisStatus.AI_COMPLETE -> "ready, with AI results"
-    AnalysisStatus.AWAITING_CONSENT -> "waiting for your approval"
-    AnalysisStatus.QUEUED -> "waiting to be sent"
     AnalysisStatus.UNSUPPORTED -> "saved, cannot be read"
     AnalysisStatus.FAILED -> "could not be read"
 }
