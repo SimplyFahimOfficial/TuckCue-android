@@ -37,18 +37,23 @@ object Redactor {
 
     private val LINK = Regex("(?i)\\bhttps?://[^\\s<>\"']+")
 
+    /** Any other link: one with "//" after its scheme, or of a scheme that needs none. */
+    private val APP_LINK = Regex(
+        "(?i)\\b(?:[a-z][a-z0-9+.-]*://|(?:tel|sms|mailto|geo|msteams):)[^\\s<>\"']+",
+    )
+
     /** A link written without its scheme: "www.host.tld" or "host.tld/path". Email addresses are left to their rule. */
     private val BARE_LINK = Regex(
         "(?i)(?<![\\p{L}\\p{N}@._-])(?:www\\.[^\\s<>\"']+|(?!(?:mr|mrs|ms|dr|dept|prof)\\.[\\p{L}\\p{N}-]+/)(?:[\\p{L}\\p{N}-]+\\.)+\\p{L}{2,}(?<!\\.js)(?::\\d+)?/[^\\s<>\"']*)",
     )
 
-    /** [dropLinks] removes whole links; otherwise only their query and fragment, which often carry tokens. */
+    /** [dropLinks] removes whole links of any scheme; otherwise only their query and fragment, which often carry tokens. */
     fun redact(text: String, dropLinks: Boolean = false): Redaction {
         val found = LinkedHashMap<String, Int>()
         var highRisk = false
-        var out = LINK.replace(text) { match ->
+        var out = if (dropLinks) APP_LINK.replace(text) { "[link]".also { found.merge("link", 1, Int::plus) } } else text
+        out = LINK.replace(out) { match ->
             when {
-                dropLinks -> "[link]".also { found.merge("link", 1, Int::plus) }
                 '?' in match.value || '#' in match.value || '@' in match.value ->
                     match.value.substringBefore('?').substringBefore('#').replace(Regex("//[^/@]*@"), "//")
                         .also { found.merge("link details", 1, Int::plus) }

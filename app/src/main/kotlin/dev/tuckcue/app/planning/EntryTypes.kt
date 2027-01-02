@@ -35,7 +35,7 @@ object EntryTypes {
         EntryType.STUDY -> listOf(FieldSpec("subject", "Subject"), creator("Author"), url)
         EntryType.RECIPE -> listOf(
             FieldSpec("servings", "Servings"), FieldSpec("ingredients", "Ingredients, one per line", multiline = true),
-            creator("Author"), url,
+            FieldSpec("method", "Method, one step per line", multiline = true), creator("Author"), url,
         )
         EntryType.PRODUCT -> listOf(price, currency, rating, review, url)
         EntryType.PLACE -> listOf(

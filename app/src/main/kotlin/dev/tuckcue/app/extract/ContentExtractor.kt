@@ -44,7 +44,7 @@ class ContentExtractor(
             !attachments.exists(name) -> Extraction(status = AnalysisStatus.FAILED, note = "The stored file is missing.")
             item.kind == Kind.IMAGE -> image(item, name)
             item.kind == Kind.PDF -> pdf(item, name)
-            isSubtitles(item) -> attachments.read(name).bufferedReader().use { reader ->
+            Documents.isSubtitles(item.mime, item.title) -> attachments.read(name).bufferedReader().use { reader ->
                 val raw = reader.readUpTo(MAX_XML)
                 val text = Documents.subtitles(raw.toString())
                 document(Documents.Text(text.take(MAX_TEXT), raw.length >= MAX_XML || text.length > MAX_TEXT))
@@ -63,9 +63,6 @@ class ContentExtractor(
         }
     }
 
-    private fun isSubtitles(item: Item) = item.mime?.lowercase() in SUBTITLE_TYPES ||
-        item.title.substringAfterLast('.', "").lowercase() in setOf("srt", "vtt")
-
     /** How long a recording or video plays, or "" if the phone cannot tell. */
     private fun length(item: Item, name: String): String = try {
         clock(durationMs(attachments, MediaFile(item.id, 0, name, item.title, item.mime, item.sizeBytes, item.kind)))
@@ -73,14 +70,21 @@ class ContentExtractor(
         ""
     }
 
-    /** Which of the item's files [name] is; 0 is its own. */
-    private suspend fun attachmentId(item: Item, name: String): Long =
-        repository?.library?.attachments(item.id)?.find { it.file == name }?.id ?: 0
+    /**
+     * Which of the item's files [name] is; 0 is its own, null if it is no longer either. Asked before the
+     * file is read: one removed during a long reading would otherwise pass for the item's own.
+     */
+    private suspend fun attachmentId(item: Item, name: String): Long? {
+        val repository = repository ?: return null
+        return repository.library.attachments(item.id).find { it.file == name }?.id
+            ?: 0L.takeIf { repository.items.get(item.id)?.attachment == name }
+    }
 
     private suspend fun image(item: Item, name: String): Extraction {
         if (item.sizeBytes > MAX_IMAGE_BYTES) {
             return Extraction(status = AnalysisStatus.UNSUPPORTED, note = "Image is too large to read.")
         }
+        val attachmentId = attachmentId(item, name)
         val bytes = attachments.read(name).use { it.readBytes() }
         var dimensions = ""
         // ImageDecoder applies EXIF orientation.
@@ -99,8 +103,7 @@ class ContentExtractor(
         }
         val read = try { ocr.recognize(bitmap) } finally { bitmap.recycle() }
         // Where on the picture each paragraph is, so that a search result can show it.
-        if (repository != null && read.blocks.isNotEmpty()) {
-            val attachmentId = attachmentId(item, name)
+        if (repository != null && attachmentId != null) {
             for (block in read.blocks.take(MAX_REGIONS)) {
                 repository.putReading(
                     ContentSegment(
@@ -133,6 +136,7 @@ class ContentExtractor(
 
     /** Stores each page it reads as a PAGE segment, and reads none of those again after a restart. */
     private suspend fun pdf(item: Item, name: String): Extraction {
+        val attachmentId = attachmentId(item, name)
         val descriptor = attachments.openSeekable(name, item.sizeBytes)
         val renderer = try {
             PdfRenderer(descriptor)
@@ -141,7 +145,6 @@ class ContentExtractor(
             val why = if (e is SecurityException) "Password-protected PDF." else "This PDF cannot be opened; it may be damaged."
             return Extraction(status = AnalysisStatus.UNSUPPORTED, note = why)
         }
-        val attachmentId = attachmentId(item, name)
         val known = repository?.knowledge?.segments(item.id).orEmpty()
             .filter { it.kind == SegmentKind.PAGE && it.attachmentId == attachmentId }
             .mapNotNull { segment -> segment.page?.let { it to segment.text } }.toMap()
@@ -162,7 +165,7 @@ class ContentExtractor(
                     layer.ifBlank { ocr.recognize(page).also { hard = it.hardToRead }.text }
                 }.trim()
                 text.appendLine(page)
-                if (page.isNotEmpty()) {
+                if (page.isNotEmpty() && attachmentId != null) {
                     repository?.putReading(
                         ContentSegment(
                             itemId = item.id, attachmentId = attachmentId, kind = SegmentKind.PAGE, page = index + 1,
@@ -209,7 +212,6 @@ class ContentExtractor(
 
     companion object {
         private const val PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-        private val SUBTITLE_TYPES = setOf("application/x-subrip", "application/srt", "text/srt", "text/vtt")
         private const val MAX_REGIONS = 40
         private val OFFICE = mapOf(
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document" to Regex("word/document\\.xml"),

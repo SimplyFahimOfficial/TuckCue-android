@@ -133,7 +133,9 @@ class PlanningUnitsTest {
         val film = (Catalogs.search(fetcher, Catalog.WIKIDATA, "Dune", EntryType.MOVIE) { true } as Lookup.Found).candidates.single()
         assertEquals("Denis Villeneuve", film.creator)
         assertEquals("2021", film.year)
-        assertEquals(4, asked.size)
+        // The search, what each of three matches is, and the running time of the film kept.
+        assertEquals(5, asked.size)
+        assertTrue(asked.last(), asked.last().endsWith("property=P2047&entity=Q2"))
         // The same host, and nothing the client would refuse without the owner asking for that link.
         asked.forEach {
             assertTrue(it.startsWith("https://www.wikidata.org/w/api.php?"))

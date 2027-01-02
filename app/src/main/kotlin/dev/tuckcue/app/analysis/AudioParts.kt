@@ -1,5 +1,7 @@
 package dev.tuckcue.app.analysis
 
+import kotlin.math.ceil
+
 /**
  * How a long recording is cut. Part i owns the time from ends[i-1] to ends[i] and is sent from
  * [OVERLAP_MS] earlier, so a word at the cut is heard whole by one of the two parts.
@@ -47,7 +49,7 @@ object AudioParts {
     /**
      * What one part adds to the transcript. [lines] are in the recording's time; [before] is the text
      * already kept up to [boundaryMs]. Lines heard only in the overlap are dropped, and a line running
-     * across the cut loses the words the part before already gave.
+     * across the cut loses the words the part before already gave. Untimed text is kept whole.
      */
     fun stitch(before: String, lines: List<SpokenLine>, boundaryMs: Long): List<SpokenLine> {
         if (boundaryMs <= 0) return lines
@@ -55,10 +57,16 @@ object AudioParts {
         return lines.mapNotNull { line ->
             when {
                 line.startMs >= boundaryMs -> line
+                // Without a measured length nothing shows the words were only in the overlap.
+                line.endMs <= line.startMs -> line.copy(startMs = boundaryMs, endMs = boundaryMs)
                 line.endMs <= boundaryMs -> null
                 else -> {
                     val said = words(line.text)
-                    val repeated = (minOf(tail.size, said.size) downTo 1).firstOrNull { count ->
+                    // Only words spoken before the cut can be repeats. Speech is uneven, so half as many again
+                    // are allowed; beyond that the words are kept, as digits and choruses do repeat.
+                    val share = (boundaryMs - line.startMs).toDouble() / (line.endMs - line.startMs)
+                    val most = ceil(said.size * share * 1.5).toInt()
+                    val repeated = (minOf(tail.size, said.size, most) downTo 1).firstOrNull { count ->
                         tail.takeLast(count) == said.take(count).map(::plain)
                     } ?: 0
                     val rest = said.drop(repeated).joinToString(" ")

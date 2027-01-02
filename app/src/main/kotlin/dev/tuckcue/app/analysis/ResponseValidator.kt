@@ -1,5 +1,6 @@
 package dev.tuckcue.app.analysis
 
+import dev.tuckcue.app.extract.LocalAnalyzer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -44,8 +45,8 @@ class InvalidResponseException(reason: String) : Exception(reason)
 /**
  * Model output is untrusted data. A reply with the wrong shape, types or lengths is rejected whole. A
  * fact whose quoted words, name or number are not in the content is left out, so every fact shown can
- * be traced to what was actually sent. A description stating a number or currency its quote does not
- * is replaced by the quote.
+ * be traced to what was actually sent. A description stating a number or currency its quote does not,
+ * or a task worded with more than its quote says, is replaced by the quote.
  */
 object ResponseValidator {
     const val SCHEMA_VERSION = 2
@@ -54,6 +55,12 @@ object ResponseValidator {
         "ingredient", "step",
     )
     val CATEGORIES = listOf("article", "recipe", "video", "product", "event", "reference", "message", "receipt", "note", "other")
+
+    /** Types that tell the owner something to do or know, so a word or two of quote cannot support them. */
+    private val ASSERTS = setOf("keypoint", "deadline", "task", "reminder", "step")
+    private const val MIN_QUOTE = 6
+    /** Their description becomes a task or reminder as it stands. */
+    private val TASKS = setOf("task", "reminder")
 
     /** Names that must appear in the content as written, not only be supported by a quote. */
     private val NAMED = setOf("person", "place", "organization")
@@ -110,17 +117,20 @@ object ResponseValidator {
             val quoted = normalize(quote)
             val written = if (quoted.length >= 2) occurrences(source, tokens, quoted) else null
             val traceable = written != null &&
+                (type !in ASSERTS || quoted.count { it != ' ' } >= MIN_QUOTE) &&
                 (type !in NAMED || normalize(text) in source) &&
-                (number == null || states(written, number))
+                (number == null || written.any { stated(source, it)?.compareTo(number) == 0 })
             if (!traceable) {
                 dropped++
                 null
             } else {
                 // A date the quoted words do not spell out in full (say "Friday") was worked out, so it is not kept.
                 val stated = date?.takeIf { it in statedDates(quoted) }
-                val shown = if (type in NAMED || saysNoMore(normalize(text), quoted)) text else quote.take(500)
+                val faithful = saysNoMore(normalize(text), quoted) && (type !in TASKS || words(quoted).containsAll(words(normalize(text))))
+                val shown = if (type in NAMED || faithful) text else quote.take(500)
                 val money = currency?.takeIf { it in currencies(quoted) || Regex("(?<!\\p{L})${it.lowercase()}(?!\\p{L})") in quoted }
-                AiFact(type, shown.trim(), number?.toPlainString(), money, stated?.toString(), time?.toString(), quote.trim())
+                val clock = time?.takeIf { it in statedTimes(quoted) }
+                AiFact(type, shown.trim(), number?.toPlainString(), money, stated?.toString(), clock?.toString(), quote.trim())
             }
         }
         val category = root.text("category", 30, optional = true)?.lowercase()
@@ -191,6 +201,36 @@ object ResponseValidator {
         return found
     }
 
+    private val CLOCK = Regex(
+        "(?<![\\d:.])(\\d{1,2})(?:[:.]([0-5]\\d))? ?([ap])\\.?m(?!\\p{L})" +
+            "|(?<![\\d:.])([01]?\\d|2[0-3]):([0-5]\\d)(?![\\d:]| ?[ap]\\.?m)",
+    )
+
+    /**
+     * The times of day the words state. shortcut: clock figures, noon and midnight only; "5 बजे" does not
+     * say morning or evening and is dropped, add such forms when the source text needs them.
+     */
+    private fun statedTimes(normalized: String): Set<LocalTime> {
+        val found = HashSet<LocalTime>()
+        CLOCK.findAll(normalized).forEach {
+            val (h12, minute, half, h24, minute24) = it.destructured
+            if (h24.isNotEmpty()) {
+                found += LocalTime.of(h24.toInt(), minute24.toInt())
+            } else if (h12.toInt() in 1..12) {
+                found += LocalTime.of(h12.toInt() % 12 + if (half == "p") 12 else 0, minute.ifEmpty { "0" }.toInt())
+            }
+        }
+        if (Regex("\\bnoon\\b").containsMatchIn(normalized)) found += LocalTime.NOON
+        if (Regex("\\bmidnight\\b").containsMatchIn(normalized)) found += LocalTime.MIDNIGHT
+        return found
+    }
+
+    private val FILLER = setOf("a", "an", "the", "to", "of", "for", "on", "in", "at", "by", "and", "your", "my", "please")
+
+    /** The words that carry a claim; a plural is the same word. */
+    private fun words(normalized: String): Set<String> = normalized.split(Regex("[^\\p{L}\\p{M}\\p{N}]+"))
+        .filter { it.isNotEmpty() && it !in FILLER }.mapTo(HashSet()) { it.removeSuffix("s") }
+
     /**
      * A number as written, with whatever is attached to it: grouping and decimal marks, fractions,
      * ratios, and space-separated thousands such as "1 500".
@@ -209,24 +249,38 @@ object ResponseValidator {
      * "15 January", "500" from "1,500" and "50" from "50.99" do not count. Returns the numbers written
      * there, or null if it never stands whole.
      */
-    private fun occurrences(source: String, tokens: List<MatchResult>, quoted: String): List<String>? {
-        var found: MutableList<String>? = null
+    private fun occurrences(source: String, tokens: List<MatchResult>, quoted: String): List<MatchResult>? {
+        var found: MutableList<MatchResult>? = null
         var at = source.indexOf(quoted)
         while (at >= 0) {
             val end = at + quoted.length
             val touched = tokens.filter { it.range.first < end && it.range.last >= at }
             if (touched.all { it.range.first >= at && it.range.last < end }) {
-                (found ?: mutableListOf<String>().also { found = it }) += touched.map { it.value }
+                (found ?: mutableListOf<MatchResult>().also { found = it }) += touched
             }
             at = source.indexOf(quoted, at + 1)
         }
         return found
     }
 
-    private fun states(written: List<String>, number: BigDecimal): Boolean = written.any { value(it)?.compareTo(number) == 0 }
-
     private fun value(written: String): BigDecimal? =
         written.takeIf(WRITTEN_NUMBER::matches)?.filterNot { it == ',' || it == '\'' || it == ' ' }?.toBigDecimalOrNull()
+
+    /** A scale word after a number, or after the range it starts: "5 lakh", "5-10 lakh". */
+    private val SCALED = Regex("(?: ?(?:-|to) ?(\\d+(?:\\.\\d+)?))?( ?(?:${LocalAnalyzer.SCALE_WORDS})|l)(?![\\p{L}\\p{M}])")
+    private val MONEY_BEFORE = Regex("(?:₹|৳|(?<!\\p{L})(?:rs\\.?|inr)) ?$")
+
+    /** The number [token] of [text] states, scale word included; null if it states none. */
+    private fun stated(text: String, token: MatchResult): BigDecimal? {
+        val number = value(token.value) ?: return null
+        val scale = SCALED.matchAt(text, token.range.last + 1) ?: return number
+        val (upper, word) = scale.destructured
+        // "500 to 1 lakh" is not a range of lakhs.
+        if (upper.isNotEmpty() && upper.toBigDecimal() <= number) return number
+        // A bare "l" is litres; after money it is lakh.
+        if (word == "l" && !MONEY_BEFORE.containsMatchIn(text.substring(0, token.range.first).takeLast(8))) return number
+        return number * LocalAnalyzer.multiplier(word, number, text).toBigDecimal()
+    }
 
     /** Marks of money, each with the codes it can stand for. */
     private val CURRENCIES = listOf(
@@ -245,15 +299,16 @@ object ResponseValidator {
 
     /** True if [text] states no number or currency that [quoted] does not; both normalised. */
     private fun saysNoMore(text: String, quoted: String): Boolean {
-        val written = NUMERIC_TOKEN.findAll(quoted).map { it.value }.toList()
+        val written = NUMERIC_TOKEN.findAll(quoted).toList()
         val dates = statedDates(quoted)
         // A date written another way is the same date.
-        val values = written.mapNotNull(::value) + dates.flatMap { listOf(it.dayOfMonth, it.year) }.map(Int::toBigDecimal)
+        val values = written.mapNotNull { stated(quoted, it) } + dates.flatMap { listOf(it.dayOfMonth, it.year) }.map(Int::toBigDecimal)
         val rest = listOf(ISO, NUMERIC).fold(text) { left, form ->
             form.replace(left) { if (statedDates(it.value).let { day -> day.isNotEmpty() && dates.containsAll(day) }) " " else it.value }
         }
         val numbers = NUMERIC_TOKEN.findAll(rest).all { match ->
-            match.value in written || value(match.value)?.let { number -> values.any { it.compareTo(number) == 0 } } == true
+            val number = stated(rest, match)
+            if (number == null) written.any { it.value == match.value } else values.any { it.compareTo(number) == 0 }
         }
         val quotedMoney = currencies(quoted)
         return numbers && CURRENCIES.all { (mark, codes) -> mark !in text || codes.any { it in quotedMoney } }
