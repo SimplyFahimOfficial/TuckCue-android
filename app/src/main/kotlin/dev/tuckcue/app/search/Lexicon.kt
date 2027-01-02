@@ -331,7 +331,7 @@ object Lexicon {
     /** Words that only shape a question: never searched for beside other words. */
     val ASKING: Set<String> = (
         "about after again ask did get give go going got is many mean means meant more most much my need needed needs say see should " +
-            "some take tell to use using want wanted which who why please चाहिए करना करनी करने कैसे कब क्या कितना " +
+            "some take tell to use using cook make made making want wanted which who why please चाहिए करना करनी करने कैसे कब क्या कितना " +
             "কখন কিভাবে কেমন করতে হবে চাই kaise kaisa kab kya kitna kitni karna karni karne kare karein chahiye kobe ki"
         ).split(' ').map(::fold).toSet()
 

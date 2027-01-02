@@ -98,6 +98,17 @@ class SearchBehaviourTest {
     }
 
     @Test
+    fun aTypedSlashStillMeansTheAppliance() {
+        assertEquals(listOf("AC servicing"), FakeIndex.of("AC servicing").titles("A/C service"))
+    }
+
+    @Test
+    fun cookingVerbsNarrowNothing() {
+        val titles = FakeIndex.of("Sweet cake to cook", "Sweet banana bread").titles("something sweet to cook")
+        assertEquals(2, titles.size)
+    }
+
+    @Test
     fun endingsDoNotMakeOtherWords() {
         assertEquals(emptyList<String>(), FakeIndex.of("Wed class at six").titles("wedding"))
         assertEquals(emptyList<String>(), FakeIndex.of("Even numbers").titles("evening"))
@@ -127,6 +138,7 @@ class SearchBehaviourTest {
         ask("notes saved before friday").let { assertNull(it.saved?.from) }
         ask("bills due before friday").let { assertEquals(day(3, 10) to day(3, 12), it.due?.from to it.due?.to) }
         ask("bills between 500 and 1000").let { assertEquals(50_000L to 100_000L, it.minAmount to it.maxAmount) }
+        ask("bills not due this week").let { assertTrue(it.due.toString(), it.due?.outside == true && it.terms.isEmpty()) }
         ask("notes not from last week").let {
             assertEquals(emptyList<String>(), it.terms)
             assertTrue(it.saved.toString(), it.chips().any { chip -> chip.type == Chip.Type.SAVED && "not" in chip.label })

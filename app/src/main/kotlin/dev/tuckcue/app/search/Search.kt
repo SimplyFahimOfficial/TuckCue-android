@@ -389,7 +389,7 @@ class Search(private val index: SearchIndex) {
         suspend fun everyWord(required: List<Group>, label: SearchQuery.Match? = null) {
             // A known phrase also finds items that say its words apart.
             val apart = required.flatMap { group ->
-                if (literal || group.literal || ' ' !in group.typed) {
+                if (literal || group.literal || ' ' !in group.typed || group.typed.split(' ').any { it.length < 2 }) {
                     listOf(group)
                 } else {
                     group.typed.split(' ').filterNot { Lexicon.fold(it) in Interpreter.STOPWORDS }.map { QueryPlan.word(it, whole = true) }

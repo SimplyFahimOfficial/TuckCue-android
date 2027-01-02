@@ -410,7 +410,7 @@ object Interpreter {
             fun word(back: Int) = words.tokens.getOrNull(start - back)?.takeIf { !it.used }
             val lead = word(1)
             val negation = lead?.takeIf { it.folded in NEGATIONS }
-                ?: word(2)?.takeIf { it.folded in NEGATIONS && lead?.folded in setOf("from", "in") }
+                ?: word(2)?.takeIf { it.folded in NEGATIONS && lead?.folded in setOf("from", "in", "due", "saved", "added") }
             val range = when {
                 lead?.folded == "since" -> Days(days.from, now, "since ${days.words}")
                 lead?.folded == "before" && days.from != null ->

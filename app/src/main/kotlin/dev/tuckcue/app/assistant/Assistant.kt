@@ -386,7 +386,9 @@ class Assistant(
                     args += to
                 }
             }
-            add(any.joinToString(" OR ", if (due.outside) "NOT (" else "(", ")") to args)
+            // No due date makes the comparison NULL, and NOT NULL would drop the item instead of keeping it.
+            val within = any.joinToString(" OR ", "(", ")")
+            add((if (due.outside) "NOT coalesce($within, 0)" else within) to args)
         }
         if (request.deadline) {
             add(

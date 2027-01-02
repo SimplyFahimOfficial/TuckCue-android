@@ -123,6 +123,8 @@ object QueryPlan {
 
     /** [phrase] as the lexicon knows it, trying the singular of its last word. */
     private fun lookup(phrase: String): String? {
+        // Typed "A/C" means the appliance too, but "ac" must not find a bank's "A/c".
+        if (phrase == "a c") return "ac"
         if (Lexicon.knows(phrase)) return phrase
         val head = phrase.substringBeforeLast(' ', "")
         val last = phrase.substringAfterLast(' ')
