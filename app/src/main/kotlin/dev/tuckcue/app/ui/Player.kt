@@ -16,10 +16,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -42,6 +40,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import dev.tuckcue.app.App
+import dev.tuckcue.app.R
 import dev.tuckcue.app.extract.MediaFile
 import dev.tuckcue.app.extract.mediaSource
 import kotlinx.coroutines.delay
@@ -233,8 +232,11 @@ fun PlayerControls(playback: Playback, name: String, video: Boolean) {
             },
         )
         FlowRow(itemVerticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(onClick = playback::toggle, enabled = playback.prepared) { Text(if (playback.playing) "Pause" else "Play") }
-            TextButton(onClick = { playback.seekTo(playback.position - 10_000) }, enabled = playback.prepared) { Text("Back 10 s") }
+            LabelledIcon(
+                if (playback.playing) R.drawable.ic_pause else R.drawable.ic_play, if (playback.playing) "Pause" else "Play",
+                enabled = playback.prepared, onClick = playback::toggle,
+            )
+            LabelledIcon(R.drawable.ic_replay, "Back 10 s", enabled = playback.prepared) { playback.seekTo(playback.position - 10_000) }
             Text("${clock(playback.position)} / ${clock(playback.duration)}", style = MaterialTheme.typography.labelLarge)
         }
     }

@@ -45,6 +45,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tuckcue.app.App
+import dev.tuckcue.app.R
 import dev.tuckcue.app.extract.MediaProblem
 import dev.tuckcue.app.extract.PdfPages
 import dev.tuckcue.app.extract.mediaFiles
@@ -111,16 +112,16 @@ fun PdfScreen(viewModel: MainViewModel, id: Long, at: Place? = null) {
                 label = { Text("Search in this document") }, singleLine = true,
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.xs), itemVerticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { go(page - 1) }, enabled = page > 0) { Text("Previous") }
+                LabelledIcon(R.drawable.ic_back, "Previous", enabled = page > 0) { go(page - 1) }
                 TextButton(onClick = { jumping = true }) { Text("Page ${page + 1} of ${pdf.count}") }
-                TextButton(onClick = { go(page + 1) }, enabled = page < pdf.count - 1) { Text("Next") }
-                TextButton(onClick = { zoom = (zoom - 0.5f).coerceAtLeast(1f) }, enabled = zoom > 1f) { Text("Zoom out") }
-                TextButton(onClick = { zoom = (zoom + 0.5f).coerceAtMost(3f) }, enabled = zoom < 3f) { Text("Zoom in") }
-                TextButton(onClick = { textOf = page + 1 }) { Text("Page text") }
+                LabelledIcon(R.drawable.ic_forward, "Next", enabled = page < pdf.count - 1) { go(page + 1) }
+                LabelledIcon(R.drawable.ic_zoom_out, "Zoom out", enabled = zoom > 1f) { zoom = (zoom - 0.5f).coerceAtLeast(1f) }
+                LabelledIcon(R.drawable.ic_zoom_in, "Zoom in", enabled = zoom < 3f) { zoom = (zoom + 0.5f).coerceAtMost(3f) }
+                LabelledIcon(R.drawable.ic_note, "Page text") { textOf = page + 1 }
                 if (progress == null) {
-                    TextButton(onClick = { media.readPages(file) }) { Text("Read pages for search") }
+                    LabelledIcon(R.drawable.ic_search, "Read pages for search") { media.readPages(file) }
                 } else {
-                    TextButton(onClick = media::stopReadingPages) { Text("Stop reading") }
+                    LabelledIcon(R.drawable.ic_close, "Stop reading", onClick = media::stopReadingPages)
                 }
             }
             progress?.let { (done, total) ->

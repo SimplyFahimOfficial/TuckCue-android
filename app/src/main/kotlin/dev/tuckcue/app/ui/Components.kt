@@ -1,5 +1,6 @@
 package dev.tuckcue.app.ui
 
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -112,6 +113,17 @@ fun iconFor(kind: Kind) = when (kind) {
 @Composable
 fun ActionIcon(@DrawableRes icon: Int, description: String, enabled: Boolean = true, onClick: () -> Unit) {
     IconButton(onClick = onClick, enabled = enabled) { Icon(painterResource(icon), description) }
+}
+
+/** An action drawn as an icon over its name, so a row of controls stays compact and still says what each does. */
+@Composable
+fun LabelledIcon(@DrawableRes icon: Int, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    TextButton(onClick, enabled = enabled, shape = MaterialTheme.shapes.medium, contentPadding = PaddingValues(Space.s)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(painterResource(icon), null)
+            Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
+        }
+    }
 }
 
 /** A filter chip with a check when selected: the fill colour alone is hard to see. */

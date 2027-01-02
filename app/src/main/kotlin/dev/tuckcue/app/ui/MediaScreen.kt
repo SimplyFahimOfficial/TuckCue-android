@@ -1,5 +1,6 @@
 package dev.tuckcue.app.ui
 
+import dev.tuckcue.app.R
 import dev.tuckcue.app.storage.candidateOf
 import dev.tuckcue.app.storage.EntryType
 import android.graphics.Bitmap
@@ -127,22 +128,21 @@ fun MediaScreen(viewModel: MainViewModel, id: Long, at: Place? = null) {
             when (file.kind) {
                 Kind.IMAGE -> PictureActions(media, file, area, { area = it }, ::send)
                 Kind.VIDEO -> Column {
+                    val video = playback!!
                     val reading by media.reading.collectAsStateWithLifecycle()
                     val frames by media.frameProgress.collectAsStateWithLifecycle()
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                        OutlinedButton(
-                            enabled = !reading && playback!!.prepared,
-                            onClick = { playback!!.pause(); media.readFrame(file, playback.position) },
-                        ) { Text("Read text in this frame") }
-                        OutlinedButton(
-                            enabled = !reading && playback!!.prepared,
-                            onClick = { media.readFrames(file) },
-                        ) { Text("Read text in 6 frames") }
-                        OutlinedButton(
-                            enabled = playback!!.prepared,
-                            onClick = { send(Selection(file.attachmentId, Part.FRAME, atMs = playback.position)) },
-                        ) { Text("Send this frame…") }
-                        OutlinedButton(onClick = { send(Selection(file.attachmentId, Part.TRACK)) }) { Text("Transcribe the sound…") }
+                        LabelledIcon(R.drawable.ic_image, "Read text in this frame", enabled = !reading && video.prepared) {
+                            video.pause()
+                            media.readFrame(file, video.position)
+                        }
+                        LabelledIcon(R.drawable.ic_grid, "Read text in 6 frames", enabled = !reading && video.prepared) {
+                            media.readFrames(file)
+                        }
+                        LabelledIcon(R.drawable.ic_send, "Send this frame…", enabled = video.prepared) {
+                            send(Selection(file.attachmentId, Part.FRAME, atMs = video.position))
+                        }
+                        LabelledIcon(R.drawable.ic_audio, "Transcribe the sound…") { send(Selection(file.attachmentId, Part.TRACK)) }
                     }
                     frames?.let { (done, total) ->
                         if (total > 0) Text("Reading frame ${done + 1} of $total on this phone", style = MaterialTheme.typography.bodySmall)
@@ -150,16 +150,14 @@ fun MediaScreen(viewModel: MainViewModel, id: Long, at: Place? = null) {
                     if (reading) LinearProgressIndicator(Modifier.fillMaxWidth())
                     Text("The video itself is never uploaded.", style = MaterialTheme.typography.bodySmall)
                 }
-                else -> OutlinedButton(onClick = { send(Selection(file.attachmentId, Part.AUDIO)) }) { Text("Transcribe…") }
+                else -> LabelledIcon(R.drawable.ic_audio, "Transcribe…") { send(Selection(file.attachmentId, Part.AUDIO)) }
             }
         }
         job?.let { waiting -> item(key = "job") { MediaJobPanel(waiting) } }
         segmentList(own, playback, showArea, onEdit = { editing = it })
         if (file.kind == Kind.AUDIO || file.kind == Kind.VIDEO) {
             item(key = "delete") {
-                TextButton(onClick = { deleting = true }) {
-                    Text(if (file.kind == Kind.AUDIO) "Delete recording" else "Delete video")
-                }
+                LabelledIcon(R.drawable.ic_delete, if (file.kind == Kind.AUDIO) "Delete recording" else "Delete video") { deleting = true }
             }
         }
     }
