@@ -28,6 +28,8 @@ data class Candidate(
     /** The catalog's one-line description. */
     val about: String = "",
     val url: String = "",
+    /** Running time in whole minutes, for a film whose record gives one. */
+    val runtime: String = "",
 )
 
 sealed interface Lookup {
@@ -103,22 +105,35 @@ object Catalogs {
 
     // The description is the catalog's own sentence, such as "2010 film directed by A. Person".
     private val YEAR = Regex("\\b(?:18|19|20)\\d\\d\\b")
-    private val BY = Regex("\\b(?:directed |created )?by ([^,;()]+)$")
+    // Not a bare "by": "based on the novel by X" names the novelist.
+    private val BY = Regex("\\b(?:directed|created) by ([^,;()]+)$")
 
-    private fun claimsUrl(id: String) = "https://www.wikidata.org/w/api.php?action=wbgetclaims&format=json&property=P31&entity=$id"
+    private fun claimsUrl(id: String, property: String) =
+        "https://www.wikidata.org/w/api.php?action=wbgetclaims&format=json&property=$property&entity=$id"
 
-    /** The classes an entity is an instance of. Null if the reply is unreadable. */
-    private fun classes(bytes: ByteArray): Set<String>? {
+    /** The statements of one property. Null if the reply is unreadable. */
+    private fun claims(bytes: ByteArray, property: String): List<JsonObject>? {
         if (bytes.size > Accept.JSON.maxBytes) return null
         val root = runCatching { Json.parseToJsonElement(bytes.decodeToString()) }.getOrNull() as? JsonObject ?: return null
         val claims = root["claims"] as? JsonObject ?: return null
-        val instances = claims["P31"] as? JsonArray ?: return emptySet()
-        return instances.mapNotNull {
-            val snak = (it as? JsonObject)?.get("mainsnak") as? JsonObject
-            val value = (snak?.get("datavalue") as? JsonObject)?.get("value") as? JsonObject
-            text(value?.get("id")).takeIf(ENTITY::matches)
-        }.toSet()
+        return (claims[property] as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
     }
+
+    private fun value(claim: JsonObject): JsonObject? =
+        ((claim["mainsnak"] as? JsonObject)?.get("datavalue") as? JsonObject)?.get("value") as? JsonObject
+
+    /** The classes an entity is an instance of. */
+    private fun classes(bytes: ByteArray): Set<String>? =
+        claims(bytes, "P31")?.mapNotNull { claim -> text(value(claim)?.get("id")).takeIf(ENTITY::matches) }?.toSet()
+
+    /** The preferred running time (P2047) given in minutes (Q7727), or "". Other units are not converted. */
+    private fun minutes(bytes: ByteArray): String = claims(bytes, "P2047").orEmpty()
+        .filter { text(it["rank"]) != "deprecated" }
+        .sortedByDescending { text(it["rank"]) == "preferred" }
+        .firstNotNullOfOrNull { claim ->
+            value(claim)?.takeIf { text(it["unit"]).endsWith("/Q7727") }
+                ?.let { text(it["amount"]).removePrefix("+") }?.takeIf { Regex("[1-9]\\d{0,3}").matches(it) }
+        }.orEmpty()
 
     private fun text(value: JsonElement?, string: Boolean = true): String =
         (value as? JsonPrimitive)?.takeIf { it.isString == string }?.content?.let { clean(it) }.orEmpty()
@@ -132,7 +147,8 @@ object Catalogs {
 
     /**
      * For Wikidata, each match is then asked what it is an instance of, and only films are kept for a film
-     * and only series for a series. Only the catalog's own identifiers are sent in those requests.
+     * and only series for a series. Kept films are then asked their running time, which is left blank if
+     * that fails. Only the catalog's own identifiers are sent in those requests.
      */
     suspend fun search(
         fetcher: Fetcher,
@@ -155,9 +171,16 @@ object Catalogs {
             for (candidate in found) {
                 if (kept.size == MAX_RESULTS) break
                 val id = candidate.url.substringAfterLast('/').takeIf(ENTITY::matches) ?: continue
-                if (get(claimsUrl(id), ::classes).any { it in wanted }) kept += candidate
+                if (get(claimsUrl(id, "P31"), ::classes).any { it in wanted }) kept += candidate
             }
-            Lookup.Found(kept)
+            if (type != EntryType.MOVIE) return Lookup.Found(kept)
+            Lookup.Found(
+                kept.map {
+                    val url = claimsUrl(it.url.substringAfterLast('/'), "P2047")
+                    val reply = fetcher.fetch(url, Accept.JSON, manual = false, allowed = allowed) as? Fetch.Ok
+                    it.copy(runtime = reply?.let { ok -> minutes(ok.bytes) }.orEmpty())
+                },
+            )
         } catch (e: Stopped) {
             e.failure
         }
@@ -199,7 +222,10 @@ object Catalogs {
 
     /** Only details still blank are filled; what the owner typed stays. */
     fun fill(fields: Map<String, String>, candidate: Candidate): Map<String, String> {
-        val offered = mapOf("creator" to candidate.creator, "year" to candidate.year, "about" to candidate.about, "url" to candidate.url)
+        val offered = mapOf(
+            "creator" to candidate.creator, "year" to candidate.year, "runtime" to candidate.runtime,
+            "about" to candidate.about, "url" to candidate.url,
+        )
         return fields + offered.filter { (key, value) -> value.isNotEmpty() && fields[key].isNullOrBlank() }
     }
 }
