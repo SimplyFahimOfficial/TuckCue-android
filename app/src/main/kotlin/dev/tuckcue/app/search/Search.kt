@@ -371,8 +371,9 @@ class Search(private val index: SearchIndex) {
         fun sql(groups: List<List<String>>, idsOnly: Boolean = false, ranked: Boolean = true) =
             query.toSql(limit, groups, folderId, collectionId, extra = extra, idsOnly = idsOnly, ranked = ranked)
         if (query.terms.isEmpty()) return query to index.items(sql(emptyList()))
-        // A pasted paragraph must not become hundreds of conditions.
-        val typed = query.terms.take(MAX_TERMS)
+        // A pasted paragraph must not become hundreds of conditions. Literal matching keeps every word, so a long
+        // link or value is not matched on its beginning alone.
+        val typed = if (literal) query.terms else query.terms.take(MAX_TERMS)
         var groups = if (literal) typed.map { Group(it, Multilingual.expand(it)) } else QueryPlan.of(typed)
         // A phrase nothing says is searched for word by word.
         if (!literal) {

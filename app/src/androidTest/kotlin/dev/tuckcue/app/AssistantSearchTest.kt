@@ -12,6 +12,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.tuckcue.app.assistant.Assistant
 import dev.tuckcue.app.assistant.Chip
 import dev.tuckcue.app.assistant.Interpreter
+import dev.tuckcue.app.extract.LocalFacts
 import dev.tuckcue.app.planning.Organizer
 import dev.tuckcue.app.search.SearchQuery
 import dev.tuckcue.app.storage.Entry
@@ -115,6 +116,30 @@ class AssistantSearchTest {
         entry(long, EntryType.MOVIE, mapOf("runtime" to "190"))
         assertEquals(listOf("Short one"), ask("films under two hours").hits.map { it.item.title })
         assertEquals(setOf("Long one"), titles("films over 2 hours"))
+    }
+
+    /** The SQL of the newer filters, which only the packaged SQLite can judge. */
+    @Test
+    fun untimedFilmsAreNamedAndNegatedDatesKeepWhatHasNoDate(): Unit = runBlocking {
+        entry(add("Timed"), EntryType.MOVIE, mapOf("runtime" to "95"))
+        entry(add("Untimed"), EntryType.MOVIE, emptyMap())
+        val result = Assistant(repository).library("films under two hours", 50)
+        assertEquals(listOf("Timed"), result.items.map { it.title })
+        assertTrue(result.note!!, "Untimed" in result.note!! && "“Timed”" !in result.note!!)
+        assertTrue("Untimed" in ask("films under two hours").note!!)
+
+        entry(add("Undated bill"), EntryType.BILL, emptyMap())
+        entry(add("Due now"), EntryType.BILL, mapOf("date" to today.toString()))
+        assertEquals(setOf("Undated bill"), titles("bills not due this week"))
+        assertEquals(emptySet<String>(), titles("bills not saved this week"))
+    }
+
+    @Test
+    fun aSavedAnswerAddsNoDatesEvenWhenReadAgain(): Unit = runBlocking {
+        val note = organizer.noteFrom("What is due?", "Pay Rs 900 by 5 March 2030", emptyList(), 5)
+        repository.update(note.copy(meta = LocalFacts.SAVED_ANSWER))
+        repository.refreshFacts(note.id)
+        assertEquals(emptyList<Any>(), repository.items.facts(note.id))
     }
 
     @Test

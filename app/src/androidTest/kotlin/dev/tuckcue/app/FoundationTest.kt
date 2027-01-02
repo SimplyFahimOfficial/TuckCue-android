@@ -228,7 +228,8 @@ class FoundationTest {
         assertEquals("Page 23 · the zebrafinch appendix", page.text)
         assertEquals("zebrafinch", page.text.substring(page.highlights.single()))
         assertEquals("1:23 · a wombatron remark", snippet("wombatron").text)
-        assertEquals("a quibblesome sign", snippet("quibblesome").text)
+        // An AI's reading says it is one.
+        assertEquals("AI reading · a quibblesome sign", snippet("quibblesome").text)
     }
 
     @Test

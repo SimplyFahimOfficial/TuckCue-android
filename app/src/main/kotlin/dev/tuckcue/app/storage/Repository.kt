@@ -852,26 +852,28 @@ class Repository(
             val page = if (item.linkState == null) null else online.source(item.id)
             val own = listOf(item.body, item.extractedText, item.sourceUrl.orEmpty(), item.summary, page?.description.orEmpty(), page?.article.orEmpty()) +
                 EntryFields.read(item.custom).map { "${it.key}: ${it.value}" }
-            // An AI's reading of a picture is never quoted as the item's own words, as in [Assistant.textOf].
-            val segments = knowledge.segments(item.id).filter { it.kind != SegmentKind.VISION || it.edited }
+            val segments = knowledge.segments(item.id)
             val snippet = finder.snippet(listOf(item.body))
                 // Before the extracted text, which repeats transcripts and pages without saying where they are.
-                ?: segments.firstNotNullOfOrNull { placedSnippet(it, finder) }
+                ?: segments.filter { it.page != null || it.startMs != null }.firstNotNullOfOrNull { segmentSnippet(it, finder) }
                 ?: finder.snippet(own)
                 ?: finder.snippet(library.attachments(item.id).map { it.extractedText.orEmpty() })
-                ?: finder.snippet(segments.map { it.text })
+                ?: segments.firstNotNullOfOrNull { segmentSnippet(it, finder) }
                 ?: finder.snippet(studyAndPlanText(item.id))
             snippet?.let { item.id to it }
         }.toMap()
     }
 
-    /** A match inside a page or a recording, led by "Page N" or its time. */
-    private fun placedSnippet(segment: ContentSegment, finder: Snippet.Finder): Snippet? {
+    /**
+     * A match inside a page, a recording or a picture, led by "Page N" or its time. An AI's reading of a picture
+     * says so, so that its guess is not quoted as the item's own words.
+     */
+    private fun segmentSnippet(segment: ContentSegment, finder: Snippet.Finder): Snippet? {
+        val found = finder.snippet(listOf(segment.text)) ?: return null
         val place = segment.page?.let { "Page $it" }
             ?: segment.startMs?.let { "${it / 60_000}:${"%02d".format(it / 1000 % 60)}" }
-            ?: return null
-        val found = finder.snippet(listOf(segment.text)) ?: return null
-        val lead = "$place · "
+        val guess = "AI reading".takeIf { segment.kind == SegmentKind.VISION && !segment.edited }
+        val lead = listOfNotNull(guess, place).joinToString("") { "$it · " }
         return Snippet(lead + found.text, found.highlights.map { it.first + lead.length..it.last + lead.length })
     }
 
