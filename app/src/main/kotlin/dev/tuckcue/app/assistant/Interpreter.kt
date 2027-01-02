@@ -64,6 +64,8 @@ data class Request(
     val maxAmount: Long? = null,
     val currency: String = "INR",
     val tags: List<String> = emptyList(),
+    /** The [terms] that were typed in quotes. */
+    val quoted: Set<String> = emptySet(),
     /** "this collection": the one chosen on screen. */
     val thisCollection: Boolean = false,
     val collectionName: String? = null,
@@ -126,6 +128,7 @@ data class Request(
     /** This follow-up applied on top of [previous]: what it names replaces, the rest stays. */
     fun narrowing(previous: Request) = copy(
         terms = (previous.terms + terms).distinct(),
+        quoted = previous.quoted + quoted,
         without = (previous.without + without).distinct(),
         kinds = kinds.ifEmpty { previous.kinds },
         entryType = entryType ?: previous.entryType,
@@ -595,10 +598,10 @@ object Interpreter {
             val target = words.tokens.getOrNull(i + 1)?.takeIf { !it.used && it.folded !in STOPWORDS && it.folded.none(Char::isDigit) }
                 ?: return@forEachIndexed
             val alone = words.tokens.none { !it.used && it !== target && it.folded !in STOPWORDS }
-            val excludes = if (token.folded == "no") {
+            val excludes = target.folded !in NEVER_EXCLUDED && if (token.folded == "no") {
                 named
             } else {
-                (named || alone) && target.folded !in NEVER_EXCLUDED && !target.folded.endsWith("ing") && !target.folded.endsWith("ed")
+                (named || alone) && !target.folded.endsWith("ing") && !target.folded.endsWith("ed")
             }
             if (excludes) {
                 token.used = true
@@ -615,7 +618,7 @@ object Interpreter {
         if (toDo && kinds.isEmpty() && entry == null) kinds += Kind.TASK
 
         request = request.copy(
-            terms = terms, without = without.distinct(), newest = newest, kinds = kinds, entryType = entry, tags = tags,
+            terms = terms, quoted = quoted.toSet(), without = without.distinct(), newest = newest, kinds = kinds, entryType = entry, tags = tags,
             // A question with words of its own is a new one unless it opens by pointing back.
             followUp = follow && (terms.isEmpty() || pointsBack),
             // A named type makes "unwatched" unambiguous.
@@ -639,7 +642,7 @@ object Interpreter {
     private val NEGATIONS = setOf("not", "except")
 
     /** Said after "not" about the thing asked for, not to leave it out. */
-    private val NEVER_EXCLUDED = setOf("paid", "sent", "done", "sure", "well", "good", "yet", "here", "there", "able", "found", "come")
+    private val NEVER_EXCLUDED = setOf("paid", "sent", "done", "sure", "well", "good", "yet", "here", "there", "able", "found", "come", "objection", "claim", "cost", "entry")
 
     private fun currency(text: String): String {
         val unit = text.lowercase()

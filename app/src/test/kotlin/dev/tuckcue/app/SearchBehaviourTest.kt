@@ -65,7 +65,7 @@ class SearchBehaviourTest {
         }
         assertEquals(listOf("horror"), ask("something not horror").without)
         assertEquals(listOf("horror"), ask("films that are not horror").without)
-        for (question in listOf("washing machine not working", "room no 12", "no objection certificate", "flat rent not paid")) {
+        for (question in listOf("washing machine not working", "room no 12", "no objection certificate", "flat rent not paid", "no objection pdf")) {
             assertEquals(question, emptyList<String>(), ask(question).without)
         }
         assertEquals(emptyList<String>(), FakeIndex.of("A horror story").titles("not horror"))
@@ -84,6 +84,9 @@ class SearchBehaviourTest {
         val index = FakeIndex.of("Visa for a tourist", "Tourist visa", "Tourist permit visa")
         assertEquals(listOf("Tourist visa"), index.titles("\"tourist visa\""))
         assertEquals(listOf("tourist visa"), ask("find \"tourist visa\"").terms)
+        // One quoted word takes no synonym either.
+        assertEquals(listOf("Holiday"), FakeIndex.of("Vacation", "Holiday").titles("\"holiday\""))
+        assertEquals(setOf("holiday"), ask("find \"holiday\"").quoted)
     }
 
     @Test

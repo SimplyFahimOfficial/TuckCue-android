@@ -28,20 +28,20 @@ object QueryPlan {
     val SOFT = setOf("will", "may")
 
     /** Groups the words of a query: known phrases become one group, words that carry nothing are dropped. */
-    fun of(terms: List<String>): List<Group> {
+    fun of(terms: List<String>, quoted: Set<String> = emptySet()): List<Group> {
         val folded = terms.map(Lexicon::fold)
         val groups = mutableListOf<Group>()
         val empty = mutableListOf<String>()
         var i = 0
         while (i < terms.size) {
-            // Only a quoted phrase arrives as one term with spaces.
-            if (' ' in terms[i]) {
+            // A quoted word or phrase; only a phrase arrives with spaces.
+            if (terms[i] in quoted || ' ' in terms[i]) {
                 groups += Group(terms[i], listOf(terms[i].lowercase() + Multilingual.EXACT), literal = true)
                 i++
                 continue
             }
             val length = (minOf(Lexicon.LONGEST, terms.size - i) downTo 2).firstOrNull { n ->
-                terms.subList(i, i + n).none { ' ' in it } && lookup(folded.subList(i, i + n).joinToString(" ")) != null
+                terms.subList(i, i + n).none { ' ' in it || it in quoted } && lookup(folded.subList(i, i + n).joinToString(" ")) != null
             }
             if (length != null) {
                 groups += phrase(terms.subList(i, i + length))

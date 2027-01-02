@@ -85,7 +85,8 @@ class Assistant(
             }
         }
 
-        val dated = request.due != null || request.deadline
+        // "Not due this week" asks for no date as evidence: what has none is not due then either.
+        val dated = request.due?.outside == false || request.deadline
         val evidence = if (dated) found.mapNotNull { item -> dated(item, request.due)?.let { item to it } } else emptyList()
         val matched = if (dated) evidence.sortedBy { it.second.day }.map { it.first } else found
         var note = listOfNotNull(
@@ -207,7 +208,7 @@ class Assistant(
 
     private suspend fun retrieve(request: Request, collection: Long?): Pair<SearchQuery, List<Item>> {
         val query = SearchQuery(
-            terms = request.terms, tags = request.tags, currency = request.currency,
+            terms = request.terms, quoted = request.quoted, tags = request.tags, currency = request.currency,
             minAmount = request.minAmount, maxAmount = request.maxAmount,
             savedFromDay = request.saved?.takeUnless { it.outside }?.from, savedToDay = request.saved?.takeUnless { it.outside }?.to,
             sort = if (request.newest) SearchQuery.Sort.NEWEST else SearchQuery.Sort.RELEVANCE,
@@ -222,8 +223,7 @@ class Assistant(
 
     /** The date that makes [item] due in [range] (any date if null), with the words it came from. */
     private suspend fun dated(item: Item, range: Days?): Dated? {
-        fun inside(day: Long) = range == null ||
-            (day >= (range.from ?: Long.MIN_VALUE + 1) && day <= (range.to ?: Long.MAX_VALUE)) != range.outside
+        fun inside(day: Long) = range == null || (day >= (range.from ?: Long.MIN_VALUE + 1) && day <= (range.to ?: Long.MAX_VALUE))
         item.dueDay?.takeIf(::inside)?.let { return Dated(it, "Due ${show(it)}", "") }
         repository.reminders.forItem(item.id)
             .filter { it.state == dev.tuckcue.app.storage.ReminderState.SCHEDULED || it.state == dev.tuckcue.app.storage.ReminderState.FIRED }
@@ -278,6 +278,7 @@ class Assistant(
         val money = request.minAmount != null || request.maxAmount != null
         val query = typed.copy(
             terms = request.terms,
+            quoted = request.quoted,
             matched = request.terms,
             tags = typed.tags + request.tags,
             currency = if (money) request.currency else typed.currency,

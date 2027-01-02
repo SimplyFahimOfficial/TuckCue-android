@@ -49,6 +49,8 @@ data class SearchQuery(
     val related: Boolean = false,
     /** Typed words nothing says, with the spellings searched instead. */
     val substituted: Map<String, List<String>> = emptyMap(),
+    /** The [terms] that were typed in quotes. */
+    val quoted: Set<String> = emptySet(),
 ) {
     enum class Sort { RELEVANCE, NEWEST, OLDEST, TITLE }
 
@@ -253,7 +255,7 @@ data class SearchQuery(
                 if (updated != null) query = updated else terms += value
             }
             terms += quoted
-            return query.copy(terms = terms, matched = terms)
+            return query.copy(terms = terms, matched = terms, quoted = quoted.toSet())
         }
 
         /** [input] without its quoted phrases, and the words of each of those, to be matched as typed. */
@@ -374,7 +376,7 @@ class Search(private val index: SearchIndex) {
         // A pasted paragraph must not become hundreds of conditions. Literal matching keeps every word, so a long
         // link or value is not matched on its beginning alone.
         val typed = if (literal) query.terms else query.terms.take(MAX_TERMS)
-        var groups = if (literal) typed.map { Group(it, Multilingual.expand(it)) } else QueryPlan.of(typed)
+        var groups = if (literal) typed.map { Group(it, Multilingual.expand(it)) } else QueryPlan.of(typed, query.quoted)
         // A phrase nothing says is searched for word by word.
         if (!literal) {
             groups = groups.flatMap { group ->
