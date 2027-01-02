@@ -1,6 +1,7 @@
 package dev.tuckcue.app.assistant
 
 import dev.tuckcue.app.extract.LocalAnalyzer
+import dev.tuckcue.app.search.SearchQuery
 import dev.tuckcue.app.storage.EntryType
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Tags
@@ -16,7 +17,13 @@ enum class Intent { FIND, COUNT, RANDOM, SUMMARIZE }
 enum class Progress(val label: String) { NOT_DONE("not finished"), DONE("finished"), ACTIVE("started"), WANT("wanted") }
 
 /** Both ends are included; null is open. */
-data class Days(val from: Long?, val to: Long?, val words: String) {
+data class Days(
+    val from: Long?,
+    val to: Long?,
+    val words: String,
+    /** "not last week": every day but these. */
+    val outside: Boolean = false,
+) {
     fun describe(): String {
         fun show(day: Long) = LocalDate.ofEpochDay(day).format(DAY)
         val range = when {
@@ -25,7 +32,7 @@ data class Days(val from: Long?, val to: Long?, val words: String) {
             from == to -> show(from)
             else -> "${show(from)} to ${show(to)}"
         }
-        return "$words ($range)"
+        return "${if (outside) "not " else ""}$words ($range)"
     }
 
     private companion object {
@@ -180,6 +187,11 @@ object Interpreter {
         fun claim(index: Int): String? =
             tokens.getOrNull(index)?.takeIf { !it.used && it.folded !in STOPWORDS }?.also { it.used = true }?.typed
 
+        fun startsWith(at: Int, phrases: Array<String>) = phrases.any { phrase ->
+            val parts = parts(phrase)
+            at + parts.size <= tokens.size && parts.indices.all { same(tokens[at + it].folded, parts[it]) }
+        }
+
         fun has(vararg phrases: String) = phrases.any { phrase ->
             val parts = parts(phrase)
             (0..tokens.size - parts.size).any { start -> parts.indices.all { same(tokens[start + it].folded, parts[it]) } }
@@ -208,9 +220,11 @@ object Interpreter {
     private val ENDINGS = setOf("ে", "ের", "র", "টা", "টি", "গুলো", "গুলি", "গুলোর", "তে", "কে", "য়", "ें", "ों", "े", "ो", "एं", "याँ", "यों", "ं")
         .map { LocalAnalyzer.normalize(it).replace("\u093C", "") }.toSet()
 
-    fun interpret(question: String, today: LocalDate, previous: Request? = null): Request {
+    /** [keep] holds words searched for although they usually carry nothing. */
+    fun interpret(question: String, today: LocalDate, previous: Request? = null, keep: Set<String> = emptySet()): Request {
+        val (unquoted, quoted) = SearchQuery.unquote(LocalAnalyzer.normalize(question))
         // "today's" is "today"; "haven't" is "havent".
-        var text = LocalAnalyzer.normalize(question).replace(rx("(?i)['’]s\\b"), "").replace("'", "").replace("’", "")
+        var text = unquoted.replace(rx("(?i)['’]s\\b"), "").replace("'", "").replace("’", "")
             // "A/C" is one word, not "a" and "c".
             .replace(rx("(?i)\\b([a-z])/([a-z])\\b"), "$1$2")
         var request = Request()
@@ -232,20 +246,31 @@ object Interpreter {
             }
         }
 
+        // "between 500 and 1000". Two years, with no currency, are not amounts.
+        rx("(?i)\\bbetween\\s+$MONEY\\s+(?:and|to|-)\\s+$SECOND_MONEY(?!\\s*[ap]\\.?m\\b)").find(text)?.let { match ->
+            val low = match.groups["n"]!!.value.toBigDecimalOrNull() ?: return@let
+            val high = match.groups["m"]!!.value.toBigDecimalOrNull() ?: return@let
+            val lowScale = match.groups["s"]?.value
+            val highScale = match.groups["t"]?.value
+            val years = listOf(low, high).all { it >= BigDecimal(1900) && it <= BigDecimal(2100) }
+            if (low > high && lowScale == highScale || years && match.value.none { it in "₹$€£" }) return@let
+            fun minor(number: BigDecimal, scale: String?) =
+                number.multiply(BigDecimal.valueOf(LocalAnalyzer.multiplier(scale, number))).movePointRight(2).toLong()
+            // "between 1 and 2 lakh" is lakhs at both ends.
+            request = request.copy(
+                minAmount = minor(low, lowScale ?: highScale), maxAmount = minor(high, highScale), currency = currency(match.value),
+            )
+            text = text.removeRange(match.range)
+        }
+
         // Amounts first: their digits must not become search words.
         fun amount(pattern: Regex, max: Boolean) {
             val match = pattern.find(text) ?: return
             val number = match.groups["n"]!!.value.toBigDecimalOrNull() ?: return
             val times = LocalAnalyzer.multiplier(match.groups["s"]?.value, number)
             val minor = number.multiply(BigDecimal.valueOf(times)).movePointRight(2).toLong()
-            val unit = match.value.lowercase()
-            val currency = when {
-                "$" in unit || "usd" in unit || "dollar" in unit -> "USD"
-                "€" in unit || "eur" in unit -> "EUR"
-                "£" in unit || "gbp" in unit || "pound" in unit -> "GBP"
-                else -> "INR"
-            }
-            request = if (max) request.copy(maxAmount = minor, currency = currency) else request.copy(minAmount = minor, currency = currency)
+            val unit = currency(match.value)
+            request = if (max) request.copy(maxAmount = minor, currency = unit) else request.copy(minAmount = minor, currency = unit)
             text = text.removeRange(match.range)
         }
         amount(rx("(?i)\\b(?:under|below|less than|up ?to|at most|cheaper than)\\s+$MONEY"), true)
@@ -258,37 +283,40 @@ object Interpreter {
 
         // ---- Left out: "without X", "with no X", "बिना X", and "X के बिना" or "X ছাড়া". Never searched for.
         val without = mutableListOf<String>()
+        /** Leaves out what is named from [start]: "a or b", "green chilli". */
+        fun leaveOut(start: Int) {
+            var at = words.skip(start, EXCLUSION_FILLERS)
+            while (true) {
+                // "green chilli" or "baking powder" is one thing, and none of its words may be required. Only a
+                // known first half takes the next word, or "without egg yesterday" would stop leaving out egg.
+                val parts = mutableListOf(words.claim(at) ?: break)
+                while (parts.size < 3 && words.tokens.getOrNull(at + 1)?.folded.let { next ->
+                        next !in NEVER_JOINED && (fold(parts.last()) in MODIFIERS || next in SECOND_HALVES)
+                    }
+                ) {
+                    parts += words.claim(at + 1)?.also { at++ } ?: break
+                }
+                without += parts.joinToString(" ")
+                if (words.tokens.getOrNull(at + 1)?.folded !in setOf("or", "and", "nor")) break
+                at = words.skip(at + 2, EXCLUSION_FILLERS)
+            }
+        }
         while (true) {
             val at = words.take("ছাড়া", "ছাড়াই", "के बिना", "के बगैर")
             if (at < 0) break
             words.claim(at - 1)?.let(without::add)
         }
-        for (phrase in listOf("without", "with no", "बिना", "बगैर")) {
+        for (phrase in listOf("without", "with no", "बिना", "बगैर", "bina", "except")) {
             while (true) {
-                var at = words.take(phrase).takeIf { it >= 0 } ?: break
-                at += phrase.split(' ').size
-                at = words.skip(at, EXCLUSION_FILLERS)
-                while (true) {
-                    // "green chilli" or "baking powder" is one thing, and none of its words may be required. Only a
-                    // known first half takes the next word, or "without egg yesterday" would stop leaving out egg.
-                    val parts = mutableListOf(words.claim(at) ?: break)
-                    while (parts.size < 3 && words.tokens.getOrNull(at + 1)?.folded.let { next ->
-                            next !in NEVER_JOINED && (fold(parts.last()) in MODIFIERS || next in SECOND_HALVES)
-                        }
-                    ) {
-                        parts += words.claim(at + 1)?.also { at++ } ?: break
-                    }
-                    without += parts.joinToString(" ")
-                    if (words.tokens.getOrNull(at + 1)?.folded !in setOf("or", "and", "nor")) break
-                    at = words.skip(at + 2, EXCLUSION_FILLERS)
-                }
+                val at = words.take(phrase).takeIf { it >= 0 } ?: break
+                leaveOut(at + phrase.split(' ').size)
             }
         }
 
-        val follow = previous != null && words.has(
-            "those", "these", "them", "of these", "the ones", "only", "just the", "उनमें", "इनमें", "उनमे", "इनमे", "सिर्फ", "केवल", "শুধু", "ওগুলোর", "এগুলোর",
-            "ওগুলো", "এগুলো",
-        )
+        val follow = previous != null && words.has(*FOLLOW_UPS)
+        // Whether the question opens by pointing back, as in "show me only the tax one".
+        val pointsBack = words.tokens.indices.takeWhile { it == 0 || words.tokens[it - 1].folded in LEAD_INS }
+            .any { words.startsWith(it, FOLLOW_UPS) }
 
         request = request.copy(
             intent = when {
@@ -378,10 +406,27 @@ object Interpreter {
             }
             val finished = request.progress == Progress.DONE && isTask() && !near(dueWords) && !near(savedWords) &&
                 (days.from == null || days.from <= now)
+            // "since Monday", "before Friday", "not last week", "not from last month".
+            fun word(back: Int) = words.tokens.getOrNull(start - back)?.takeIf { !it.used }
+            val lead = word(1)
+            val negation = lead?.takeIf { it.folded in NEGATIONS }
+                ?: word(2)?.takeIf { it.folded in NEGATIONS && lead?.folded in setOf("from", "in") }
+            val range = when {
+                lead?.folded == "since" -> Days(days.from, now, "since ${days.words}")
+                lead?.folded == "before" && days.from != null ->
+                    // Something still to come is due up to that day; something saved was saved before it.
+                    if (forDue && days.from > now) Days(now, days.to, "before ${days.words}") else Days(null, days.from - 1, "before ${days.words}")
+                negation != null -> days.copy(outside = true)
+                else -> days
+            }
+            if (range !== days) {
+                lead?.used = true
+                negation?.used = true
+            }
             when {
-                finished -> completed = days
-                forDue -> due = days
-                else -> saved = days
+                finished -> completed = range
+                forDue -> due = range
+                else -> saved = range
             }
         }
 
@@ -395,6 +440,7 @@ object Interpreter {
 
         date(day(2, "the day after tomorrow"), "day after tomorrow", "परसों", "পরশু")
         date(day(1, "tomorrow"), "tomorrow", "tmrw", "आने वाले कल", "আগামীকাল", "আগামী কাল")
+        date(day(-2, "the day before yesterday"), "day before yesterday")
         date(day(-1, "yesterday"), "yesterday", "बीते कल", "গতকাল", "গত কাল")
         // "kal" and কাল mean both: the past if the question is about something already done.
         date(if (past) day(-1, "yesterday") else day(1, "tomorrow"), "कल", "কাল", "kal")
@@ -470,7 +516,7 @@ object Interpreter {
             if (start >= 0) place(start, days)
         }
         // "in March", "in March 2026": the latest one begun, or the next one for something due.
-        rx("(?i)\\b(?:in|during|from) (january|february|march|april|may|june|july|august|september|october|november|december)(?: (\\d{4}))?\\b")
+        rx("(?i)\\b(?:(?:in|during|from) |(?<=\\bsince |\\bbefore ))(january|february|march|april|may|june|july|august|september|october|november|december)(?: (\\d{4}))?\\b")
             .find(text)?.let { match ->
                 val month = MONTHS.indexOf(match.groupValues[1].lowercase()) + 1
                 var start = LocalDate.of(match.groupValues[2].toIntOrNull() ?: today.year, month, 1)
@@ -485,7 +531,8 @@ object Interpreter {
         // A weekday is the coming one, or the latest one for something already saved or "last Friday".
         rx("(?i)\\b(?:(next|last|this|on) )?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\b").find(text)?.let { match ->
             val weekday = DayOfWeek.valueOf(match.groupValues[2].uppercase())
-            val back = match.groupValues[1].lowercase() == "last" || (anySaved && !anyDue)
+            val since = text.substring(0, match.range.first).trimEnd().endsWith("since", ignoreCase = true)
+            val back = since || match.groupValues[1].lowercase() == "last" || (anySaved && !anyDue)
             val date = today.with(if (back) TemporalAdjusters.previous(weekday) else TemporalAdjusters.nextOrSame(weekday))
             val at = words.take(match.value)
             if (at >= 0) place(at, span(date, date, match.value))
@@ -541,20 +588,67 @@ object Interpreter {
         val tags = words.tokens.filter { !it.used && it.typed.startsWith("#") && it.typed.length > 1 }
             .onEach { it.used = true }.flatMap { Tags.list(Tags.store(listOf(it.typed))) }
 
-        words.tokens.filter { !it.used && it.folded in STOPWORDS }.forEach { it.used = true }
-        val terms = words.tokens.filter { !it.used }
-            .flatMap { it.typed.split('-', '_', '#') }.filter { it.isNotEmpty() && fold(it) !in STOPWORDS }.distinct()
+        // "no egg" and "not horror", only where they cannot be a number or a complaint ("not working").
+        val named = entry != null || kinds.isNotEmpty()
+        words.tokens.forEachIndexed { i, token ->
+            if (token.used || token.folded != "no" && token.folded != "not") return@forEachIndexed
+            val target = words.tokens.getOrNull(i + 1)?.takeIf { !it.used && it.folded !in STOPWORDS && it.folded.none(Char::isDigit) }
+                ?: return@forEachIndexed
+            val alone = words.tokens.none { !it.used && it !== target && it.folded !in STOPWORDS }
+            val excludes = if (token.folded == "no") {
+                named
+            } else {
+                (named || alone) && target.folded !in NEVER_EXCLUDED && !target.folded.endsWith("ing") && !target.folded.endsWith("ed")
+            }
+            if (excludes) {
+                token.used = true
+                leaveOut(i + 1)
+            }
+        }
+
+        words.tokens.filter { !it.used && it.folded in STOPWORDS && it.folded !in keep }.forEach { it.used = true }
+        val terms = (
+            words.tokens.filter { !it.used }.flatMap { it.typed.split('-', '_', '#') }
+                .filter { it.isNotEmpty() && (fold(it) !in STOPWORDS || fold(it) in keep) } + quoted
+            ).distinct()
 
         if (toDo && kinds.isEmpty() && entry == null) kinds += Kind.TASK
 
         request = request.copy(
-            terms = terms, without = without.distinct(), newest = newest, kinds = kinds, entryType = entry, tags = tags, followUp = follow,
+            terms = terms, without = without.distinct(), newest = newest, kinds = kinds, entryType = entry, tags = tags,
+            // A question with words of its own is a new one unless it opens by pointing back.
+            followUp = follow && (terms.isEmpty() || pointsBack),
             // A named type makes "unwatched" unambiguous.
             media = if (entry != null) emptySet() else request.media,
         )
-        if (!follow) return request
+        if (!request.followUp) return request
         val narrowed = request.narrowing(previous!!)
         return if (request.intent == Intent.FIND && previous.intent == Intent.SUMMARIZE) narrowed.copy(intent = Intent.SUMMARIZE) else narrowed
+    }
+
+    private val FOLLOW_UPS = arrayOf(
+        "those", "these", "them", "of these", "the ones", "only", "just the", "उनमें", "इनमें", "उनमे", "इनमे", "सिर्फ", "केवल", "শুধু", "ওগুলোর", "এগুলোর",
+        "ওগুলো", "এগুলো",
+    )
+
+    /** What may come before the word that points back. */
+    private val LEAD_INS = (
+        "show me and now but also then so can you please just which what of about from in out list give see the मुझे अब और এখন আর"
+        ).split(' ').toSet()
+
+    private val NEGATIONS = setOf("not", "except")
+
+    /** Said after "not" about the thing asked for, not to leave it out. */
+    private val NEVER_EXCLUDED = setOf("paid", "sent", "done", "sure", "well", "good", "yet", "here", "there", "able", "found", "come")
+
+    private fun currency(text: String): String {
+        val unit = text.lowercase()
+        return when {
+            "$" in unit || "usd" in unit || "dollar" in unit -> "USD"
+            "€" in unit || "eur" in unit -> "EUR"
+            "£" in unit || "gbp" in unit || "pound" in unit -> "GBP"
+            else -> "INR"
+        }
     }
 
     /** A number followed by one of these counts something other than money. */
@@ -565,6 +659,9 @@ object Interpreter {
         "(?!\\d|\\.\\d|\\s?%|\\s?(?:$MEASURES)(?![\\p{L}\\p{M}]))" +
         "(?:(?<s>\\s?(?:${LocalAnalyzer.SCALE_WORDS})|l)(?![\\p{L}\\p{M}]))?" +
         "(?:\\s?(?:rupees|rs|inr|usd|dollars|eur|pounds|रुपये|रुपए|টাকা))?"
+
+    /** [MONEY] again, under group names of its own. */
+    private val SECOND_MONEY = MONEY.replace("(?<n>", "(?<m>").replace("(?<s>", "(?<t>")
 
     private val TO_DO_WHEN = Regex(
         "(?i)\\b(?:(?:what )?(?:do|did) i (?:have|need) to do|have i got to do|(?:what )?should i do|to do)\\b(?= (?:today|tonight|tomorrow|this week|this weekend))",

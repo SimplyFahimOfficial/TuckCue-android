@@ -1,7 +1,10 @@
 package dev.tuckcue.app.assistant
 
 import dev.tuckcue.app.planning.EntryTypes
+import dev.tuckcue.app.search.Group
 import dev.tuckcue.app.search.Multilingual
+import dev.tuckcue.app.search.QueryPlan
+import dev.tuckcue.app.search.Ranker
 import dev.tuckcue.app.search.Search
 import dev.tuckcue.app.search.SearchQuery
 import dev.tuckcue.app.storage.AnalysisStatus
@@ -44,7 +47,7 @@ data class Answer(
 )
 
 /** What the Library shows for a search; [chips] are the filters read from ordinary words. */
-data class LibraryResult(val query: SearchQuery, val items: List<Item>, val chips: List<Chip> = emptyList())
+data class LibraryResult(val query: SearchQuery, val items: List<Item>, val chips: List<Chip> = emptyList(), val note: String? = null)
 
 class Assistant(
     private val repository: Repository,
@@ -87,11 +90,8 @@ class Assistant(
         val matched = if (dated) evidence.sortedBy { it.second.day }.map { it.first } else found
         var note = listOfNotNull(
             widened,
-            "No saved item has all of these words. These are the closest, so they may not answer the question."
-                .takeIf { query.match == SearchQuery.Match.CLOSEST },
-            "Some of these match related words rather than yours.".takeIf { query.match == SearchQuery.Match.RELATED },
-            "Only films and series with a running time typed in are counted."
-                .takeIf { request.minRuntime != null || request.maxRuntime != null },
+            query.caveat(),
+            untimed(Search(repository.db), query, request, zone(), LIMIT, null, collection),
             "Anything that mentions an excluded word is left out.".takeIf { request.without.isNotEmpty() },
             "Completed tasks are left out.".takeIf { request.kinds == setOf(Kind.TASK) && request.progress == null },
             "Only items marked with a type and a status are counted.".takeIf { request.progress != null && Kind.TASK !in request.kinds },
@@ -130,7 +130,12 @@ class Assistant(
         if (request.intent == Intent.SUMMARIZE) {
             note = listOfNotNull(note, incomplete(hits.take(SUMMARISED).map { it.item })).joinToString(" ").ifEmpty { null }
         }
+        val nothingSays = query.substituted.keys.joinToString(" or ") { "“$it”" }
         val headline = when {
+            query.substituted.isNotEmpty() && request.intent == Intent.COUNT ->
+                "No saved item says $nothingSays. $count saved $items ${if (matched.size == 1) "matches" else "match"} another spelling."
+            query.substituted.isNotEmpty() && request.intent == Intent.FIND ->
+                "No saved item says $nothingSays. Found $count $items with another spelling."
             request.intent == Intent.SUMMARIZE && summary.all { it.sentences.isEmpty() } ->
                 "I found $count $items but none has readable text to summarise."
             request.intent == Intent.SUMMARIZE ->
@@ -204,7 +209,7 @@ class Assistant(
         val query = SearchQuery(
             terms = request.terms, tags = request.tags, currency = request.currency,
             minAmount = request.minAmount, maxAmount = request.maxAmount,
-            savedFromDay = request.saved?.from, savedToDay = request.saved?.to,
+            savedFromDay = request.saved?.takeUnless { it.outside }?.from, savedToDay = request.saved?.takeUnless { it.outside }?.to,
             sort = if (request.newest) SearchQuery.Sort.NEWEST else SearchQuery.Sort.RELEVANCE,
         )
         // A count is of the words asked for, not of narrower or nearly matching ones.
@@ -217,7 +222,8 @@ class Assistant(
 
     /** The date that makes [item] due in [range] (any date if null), with the words it came from. */
     private suspend fun dated(item: Item, range: Days?): Dated? {
-        fun inside(day: Long) = range == null || (day >= (range.from ?: Long.MIN_VALUE + 1) && day <= (range.to ?: Long.MAX_VALUE))
+        fun inside(day: Long) = range == null ||
+            (day >= (range.from ?: Long.MIN_VALUE + 1) && day <= (range.to ?: Long.MAX_VALUE)) != range.outside
         item.dueDay?.takeIf(::inside)?.let { return Dated(it, "Due ${show(it)}", "") }
         repository.reminders.forItem(item.id)
             .filter { it.state == dev.tuckcue.app.storage.ReminderState.SCHEDULED || it.state == dev.tuckcue.app.storage.ReminderState.FIRED }
@@ -266,7 +272,7 @@ class Assistant(
         suspend fun plain() = search.run(typed, limit, folderId, collectionId).let { LibraryResult(it.first, it.second) }
         val words = text.split(Regex("\\s+")).filter { it.isNotEmpty() && !SearchQuery.FILTER.matches(it) }
         if (words.size < 2) return plain()
-        var request = Interpreter.interpret(words.joinToString(" "), LocalDate.now(zone))
+        var request = Interpreter.interpret(words.joinToString(" "), LocalDate.now(zone), keep = QueryPlan.SOFT)
         if (request.chips().all { it.type == Chip.Type.TERM }) return plain()
         removed.forEach { label -> request.chips().find { it.label == label }?.let { request = request.without(it) } }
         val money = request.minAmount != null || request.maxAmount != null
@@ -277,19 +283,54 @@ class Assistant(
             currency = if (money) request.currency else typed.currency,
             minAmount = request.minAmount ?: typed.minAmount,
             maxAmount = request.maxAmount ?: typed.maxAmount,
-            savedFromDay = request.saved?.from ?: typed.savedFromDay,
-            savedToDay = request.saved?.to ?: typed.savedToDay,
+            savedFromDay = request.saved?.takeUnless { it.outside }?.from ?: typed.savedFromDay,
+            savedToDay = request.saved?.takeUnless { it.outside }?.to ?: typed.savedToDay,
             sort = if (request.newest && typed.sort == SearchQuery.Sort.RELEVANCE) SearchQuery.Sort.NEWEST else typed.sort,
         )
         val (ran, found) = search.run(query, limit, folderId, collectionId, extra = conditions(request, zone))
-        if (removed.isEmpty()) {
+        val note = untimed(search, query, request, zone, limit, folderId, collectionId)
+        // A filter that finds nothing is an answer. Only titles that say the words may join the results.
+        val strict = request.without.isNotEmpty() || money || request.progress != null ||
+            request.minRuntime != null || request.maxRuntime != null
+        if (removed.isEmpty() && !strict) {
+            val literal = plain().items
             // A title like "The Day After Tomorrow" is not a date.
-            val literal = plain()
             val phrase = words.joinToString(" ")
-            val titled = literal.items.any { it.title.contains(phrase, ignoreCase = true) }
-            if (titled || (found.isEmpty() && literal.items.isNotEmpty() && literal.query.match == SearchQuery.Match.ALL)) return literal
+            var titled = literal.filter { it.title.contains(phrase, ignoreCase = true) }
+            // A type word such as "file" must not hide a title that says every word typed.
+            if (request.saved == null && request.due == null && request.completed == null && !request.deadline) {
+                val each = typed.terms.map { Group(it, listOf(it)) }
+                titled = titled + literal.filter { Ranker.titleHits(it.title, each) == each.size }
+            }
+            if (titled.isNotEmpty()) {
+                val shown = (titled + found).distinctBy { it.id }.take(limit)
+                return LibraryResult(ran.copy(matched = (typed.terms + ran.matched).distinct()), shown, request.chips(), note)
+            }
         }
-        return LibraryResult(ran, found, request.chips())
+        return LibraryResult(ran, found, request.chips(), note)
+    }
+
+    /** Which films and series a running-time filter could not judge, by name. */
+    private suspend fun untimed(
+        search: Search,
+        query: SearchQuery,
+        request: Request,
+        zone: ZoneId,
+        limit: Int,
+        folderId: Long?,
+        collectionId: Long?,
+    ): String? {
+        if (request.minRuntime == null && request.maxRuntime == null) return null
+        // The same question without the running time, among those that have none.
+        val others = conditions(request.copy(minRuntime = null, maxRuntime = null), zone) + (
+            "items.id IN (SELECT itemId FROM entries WHERE type IN ('MOVIE', 'SERIES') AND " +
+                "CAST(coalesce(json_extract(CASE WHEN json_valid(fields) THEN fields END, '$.runtime'), 0) AS INTEGER) <= 0)" to
+                emptyList()
+            )
+        val titles = search.run(query, limit, folderId, collectionId, extra = others).second.map { "“${it.title}”" }
+        if (titles.isEmpty()) return "Only films and series with a running time typed in are counted."
+        val more = if (titles.size > NAMED) " and ${titles.size - NAMED} more" else ""
+        return "Not listed, because no running time is typed in: ${titles.take(NAMED).joinToString()}$more."
     }
 
     /** Filters the search box has no syntax for. Only names of TuckCue's own enums are written into the SQL. */
@@ -306,15 +347,20 @@ class Assistant(
         val taskOnly = request.kinds == setOf(Kind.TASK)
         fun millis(day: Long) = LocalDate.ofEpochDay(day).atStartOfDay(zone).toInstant().toEpochMilli()
         request.without.forEach { word ->
-            // Whole words only, so leaving out "egg" does not leave out "eggplant".
-            val forms = (Multilingual.expand(word) + "${word}s" + "${word}es")
-                .map { it.removeSuffix(Multilingual.EXACT.toString()) + Multilingual.EXACT }
-            add("items.id NOT IN (SELECT rowid FROM search_doc WHERE search_doc MATCH ?)" to listOf(SearchQuery.matchExpression(listOf(forms))))
+            val forms = SearchQuery.matchExpression(listOf(QueryPlan.excluded(word)))
+            add("items.id NOT IN (SELECT rowid FROM search_doc WHERE search_doc MATCH ?)" to listOf(forms))
+        }
+        request.saved?.takeIf { it.outside }?.let {
+            add(
+                "(items.createdAt < ? OR items.createdAt >= ?)" to
+                    listOf(it.from?.let(::millis) ?: 0L, it.to?.let { to -> millis(to + 1) } ?: Long.MAX_VALUE),
+            )
         }
         request.completed?.let {
             // "More than 2 weeks ago" has no start.
+            val within = "items.completedAt >= ? AND items.completedAt < ?"
             add(
-                "items.completedAt >= ? AND items.completedAt < ?" to
+                (if (it.outside) "items.completedAt IS NOT NULL AND NOT ($within)" else within) to
                     listOf(it.from?.let(::millis) ?: 0L, it.to?.let { to -> millis(to + 1) } ?: Long.MAX_VALUE),
             )
         }
@@ -340,7 +386,7 @@ class Assistant(
                     args += to
                 }
             }
-            add(any.joinToString(" OR ", "(", ")") to args)
+            add(any.joinToString(" OR ", if (due.outside) "NOT (" else "(", ")") to args)
         }
         if (request.deadline) {
             add(
@@ -391,6 +437,7 @@ class Assistant(
         const val SHOWN = 20
         const val SUMMARISED = 10
         private const val QUOTE = 160
+        private const val NAMED = 5
         private const val UNDATED = Long.MAX_VALUE
         private val SETTLED = Regex("(?i)already paid|paid in full|paid on|payment (received|successful|completed?)|cancelled")
     }
