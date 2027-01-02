@@ -161,11 +161,12 @@ class AnalysisPipeline(
 
         /** What the file's newest transcript says is missing from it; empty for nothing. */
         fun transcriptNote(segments: List<ContentSegment>, attachmentId: Long): String {
-            val newest = segments.filter { it.kind == SegmentKind.TRANSCRIPT && it.attachmentId == attachmentId }.maxByOrNull { it.createdAt }
+            val lines = segments.filter { it.kind == SegmentKind.TRANSCRIPT && it.attachmentId == attachmentId }
+            // Every part counts. A corrected line keeps the mark of an old run, so it counts only if newest.
+            val checked = lines.filterNot { it.edited } + listOfNotNull(lines.maxByOrNull { it.createdAt })
             return when {
-                newest == null -> ""
-                newest.source.endsWith(MediaQueue.UNFINISHED_SOURCE) -> MediaQueue.UNFINISHED
-                newest.source.endsWith(MediaQueue.PARTIAL_SOURCE) -> MediaQueue.PARTIAL
+                checked.any { it.source.endsWith(MediaQueue.UNFINISHED_SOURCE) } -> MediaQueue.UNFINISHED
+                checked.any { MediaQueue.PARTIAL_SOURCE in it.source } -> MediaQueue.PARTIAL
                 else -> ""
             }
         }
