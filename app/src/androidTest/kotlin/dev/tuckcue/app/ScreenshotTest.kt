@@ -248,7 +248,14 @@ class ScreenshotTest {
     private fun captureEmpty(night: String) {
         runBlocking {
             app.ready.await()
-            app.repository.items.all().forEach { app.repository.delete(it.id) }
+            val repository = app.repository
+            repository.items.all().forEach { repository.delete(it.id) }
+            // The other tests here leave these behind, which pushes the empty state out of a lazy list.
+            repository.library.folders().forEach { repository.library.deleteFolder(it.id) }
+            repository.library.collections().forEach { repository.library.deleteCollection(it.id) }
+            repository.knowledge.savedSearches().forEach { repository.knowledge.dropSearch(it.id) }
+            repository.knowledge.planEntries().forEach { repository.knowledge.dropPlanEntry(it.id) }
+            repository.knowledge.clearTurns()
         }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val shows = listOf("Nothing saved yet.", "Nothing saved yet.", "No tasks.", "No plans yet.", "Answers come from your library")
