@@ -283,7 +283,10 @@ object Ingredients {
                 if (recipe.factor != 1.0 && measured(read.unit)) {
                     read = read.copy(name = read.name.replace(EQUIVALENT, "").trim())
                 }
-                if (read.quantity == null && recipe.factor != 1.0 && read.name.any { it.isDigit() || it in FRACTIONS }) {
+                // A spoken amount left as written, as in "दो से तीन कप", has no digit to show it was one.
+                if (read.quantity == null && recipe.factor != 1.0 &&
+                    (read.name.any { it.isDigit() || it in FRACTIONS } || MORE_SPOKEN.containsMatchIn(read.name))
+                ) {
                     read = read.copy(name = "${read.name} (not scaled)")
                 }
                 val sum = sums.getOrPut(key(read.name) to kindOf(read)) { Sum(read.name, familyOf(read.unit)) }

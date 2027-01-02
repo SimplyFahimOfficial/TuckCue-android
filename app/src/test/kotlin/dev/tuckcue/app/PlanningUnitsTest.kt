@@ -85,6 +85,15 @@ class PlanningUnitsTest {
     }
 
     @Test
+    fun aSpokenRangeThatCannotBeScaledIsMarked() {
+        for (line in listOf("दो से तीन कप दूध", "সাত থেকে আট কাপ দুধ")) {
+            assertEquals(listOf("$line (not scaled)"), Ingredients.combine(listOf(RecipeLines(listOf(line), 2.0))))
+        }
+        // A word that only begins like a number is not an amount.
+        assertEquals(listOf("सौंफ", "আটা"), Ingredients.combine(listOf(RecipeLines(listOf("सौंफ", "আটা"), 2.0))))
+    }
+
+    @Test
     fun addsRangesWithoutCollapsingThem() {
         assertEquals(listOf("2-3 onions"), combined("1-2 onions", "1 onion"))
         assertEquals(listOf("3-5 cups पानी"), combined("2 से ३ कप पानी", "1-2 कप पानी"))
