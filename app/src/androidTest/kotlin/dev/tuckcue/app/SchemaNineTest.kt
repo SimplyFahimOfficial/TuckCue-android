@@ -3,7 +3,10 @@ package dev.tuckcue.app
 import androidx.sqlite.execSQL
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.tuckcue.app.planning.Organizer
 import dev.tuckcue.app.storage.Backup
+import dev.tuckcue.app.storage.EntryFields
+import dev.tuckcue.app.storage.EntryType
 import dev.tuckcue.app.storage.EncryptedDatabase
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
@@ -16,7 +19,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Earlier AI results and the owner's search words. */
+/** Earlier AI results, the owner's search words and their own categories. */
 @RunWith(AndroidJUnit4::class)
 class SchemaNineTest {
     private fun past(itemId: Long) = PastResult(0, itemId, "GROQ", "synthetic/model", false, 42, "{}")
@@ -39,6 +42,25 @@ class SchemaNineTest {
                 // Deleting the item takes its earlier results with it.
                 clean.repository.delete(restored.id)
                 assertEquals(emptyList<PastResult>(), clean.repository.online.history(restored.id))
+            }
+        }
+    }
+
+    @Test
+    fun anOwnersCategoryIsSearchableAndTravelsInABackup(): Unit = runBlocking {
+        val passphrase = "synthetic passphrase".toCharArray()
+        TestLibrary().use { library ->
+            TestLibrary().use { clean ->
+                val repository = library.repository
+                val item = repository.insert(Item(kind = Kind.NOTE, title = "Synthetic", body = "Synthetic", createdAt = 1))
+                Organizer(repository).setEntry(item.id, EntryType.CUSTOM, null, mapOf("category" to "Wombatron"), "", 2)
+                assertEquals(listOf(item.id), repository.search("wombatron").second.map { it.id })
+                val archive = ByteArrayOutputStream()
+                Backup(repository, iterations = 10_000).export(archive, passphrase)
+                Backup(clean.repository).restore(archive.toByteArray().inputStream(), passphrase)
+                val entry = clean.repository.knowledge.entry(clean.repository.items.all().single().id)!!
+                assertEquals(EntryType.CUSTOM, entry.type)
+                assertEquals("Wombatron", EntryFields.read(entry.fields)["category"])
             }
         }
     }

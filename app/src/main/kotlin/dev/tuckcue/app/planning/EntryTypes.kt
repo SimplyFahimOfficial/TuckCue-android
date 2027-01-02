@@ -50,7 +50,15 @@ object EntryTypes {
             creator("Payee"), price.copy(label = "Amount"), currency, FieldSpec("date", "Due (yyyy-mm-dd)"),
             FieldSpec("paidOn", "Paid on (yyyy-mm-dd)"),
         )
+        EntryType.CUSTOM -> listOf(FieldSpec(CATEGORY, "Category name"), about, rating, review, url)
     }
+
+    const val CATEGORY = "category"
+    const val MAX_CATEGORY = 60
+
+    /** What to call the type of an item: the owner's own name for their categories. */
+    fun label(type: EntryType, fields: Map<String, String>): String =
+        fields[CATEGORY]?.takeIf { type == EntryType.CUSTOM && it.isNotBlank() } ?: type.label
 
     /** Why [value] cannot be saved for [key], or null. Blank is always allowed. */
     fun problem(key: String, value: String, fields: Map<String, String>): String? {
@@ -90,6 +98,7 @@ object EntryTypes {
             EntryType.MUSIC -> Triple("Want to listen", "Listening", "Listened")
             EntryType.GUIDE -> Triple("To try", "Following", "Done")
             EntryType.BILL -> Triple("To pay", "Part paid", "Paid")
+            EntryType.CUSTOM -> Triple("Want", "In progress", "Done")
         }
         return when (status) {
             EntryStatus.WANT -> want

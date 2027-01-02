@@ -38,6 +38,7 @@ fun shelfTitle(type: EntryType) = when (type) {
     EntryType.MUSIC -> "Music to hear"
     EntryType.GUIDE -> "Guides"
     EntryType.BILL -> "Bills"
+    EntryType.CUSTOM -> "Your categories"
 }
 
 /** Types and smart collections, at the top of the Library. */
@@ -53,7 +54,8 @@ fun OrganizeSection(viewModel: MainViewModel) {
     Column {
         // One scrolling row, used shelves first, so the folders and items below stay in view.
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-            EntryType.entries.sortedByDescending { counts[it] ?: 0 }.forEach { type ->
+            // Shown once the owner has made a category; there is nothing to offer before that.
+            EntryType.entries.filter { it != EntryType.CUSTOM || it in counts }.sortedByDescending { counts[it] ?: 0 }.forEach { type ->
                 AssistChip(
                     onClick = { viewModel.open(Route.type(type.name)) },
                     label = { Text(counts[type]?.let { "${shelfTitle(type)} ($it)" } ?: shelfTitle(type)) },

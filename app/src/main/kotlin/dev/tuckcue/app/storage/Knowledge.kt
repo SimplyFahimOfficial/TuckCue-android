@@ -21,6 +21,8 @@ enum class EntryType(val label: String) {
     ARTICLE("Article"), DOCUMENT("Document"), MOVIE("Film"), SERIES("Series"), BOOK("Book"), STUDY("Study material"),
     RECIPE("Recipe"), PRODUCT("Product"), PLACE("Place"), EVENT("Event"), PROJECT("Project"),
     MUSIC("Music"), GUIDE("Guide"), BILL("Bill"),
+    /** A kind the owner named; the name is the "category" detail. */
+    CUSTOM("Your category"),
 }
 
 enum class EntryStatus { WANT, ACTIVE, DONE }

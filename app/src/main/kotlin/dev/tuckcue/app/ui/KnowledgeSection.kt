@@ -79,6 +79,7 @@ fun KnowledgeSection(viewModel: MainViewModel, item: Item) {
 @Composable
 private fun TypeDetails(viewModel: MainViewModel, knowledge: KnowledgeViewModel, item: Item, entry: Entry?) {
     val context = LocalContext.current
+    var naming by rememberSaveable { mutableStateOf(false) }
     var choosing by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf(false) }
     var looking by rememberSaveable { mutableStateOf(false) }
@@ -103,7 +104,26 @@ private fun TypeDetails(viewModel: MainViewModel, knowledge: KnowledgeViewModel,
             )
         }
     }
-    Section("What this is", summary = entry?.type?.label ?: "Not set", initiallyOpen = entry != null || suggestion != null) {
+    fun setCategory(name: String) {
+        val current = entry
+        val category = name.trim().take(EntryTypes.MAX_CATEGORY)
+        if (category.isEmpty()) return
+        knowledge.act {
+            val now = System.currentTimeMillis()
+            if (current == null) {
+                setEntry(item.id, EntryType.CUSTOM, null, mapOf(EntryTypes.CATEGORY to category), "", now)
+            } else {
+                updateEntry(item.id, now) {
+                    it.copy(type = EntryType.CUSTOM, fields = EntryFields.write(EntryFields.read(it.fields) + (EntryTypes.CATEGORY to category)))
+                }
+            }
+            null
+        }
+    }
+
+    val own by remember { knowledge.observe { observeEntries(listOf(EntryType.CUSTOM)) } }.collectAsStateWithLifecycle(emptyList())
+    val named = remember(entry) { entry?.let { EntryTypes.label(it.type, EntryFields.read(it.fields)) } }
+    Section("What this is", summary = named ?: "Not set", initiallyOpen = entry != null || suggestion != null) {
         if (entry == null) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                 suggestion?.let { AssistChip(onClick = { setType(it) }, label = { Text("Suggested: set as ${it.label.lowercase()}") }) }
@@ -112,7 +132,7 @@ private fun TypeDetails(viewModel: MainViewModel, knowledge: KnowledgeViewModel,
         } else {
             val fields = remember(entry.fields) { EntryFields.read(entry.fields) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                AssistChip(onClick = { choosing = true }, label = { Text("${entry.type.label} · change") })
+                AssistChip(onClick = { choosing = true }, label = { Text("$named · change") })
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                 EntryStatus.entries.forEach { status ->
@@ -159,9 +179,16 @@ private fun TypeDetails(viewModel: MainViewModel, knowledge: KnowledgeViewModel,
     }
     if (choosing) {
         ChoiceDialog("What is this?", onDismiss = { choosing = false }) {
-            EntryType.entries.forEach { type -> TextButton(onClick = { setType(type); choosing = false }) { Text(type.label) } }
+            EntryType.entries.filter { it != EntryType.CUSTOM }.forEach { type ->
+                TextButton(onClick = { setType(type); choosing = false }) { Text(type.label) }
+            }
+            val categories = own.map { EntryTypes.label(it.type, EntryFields.read(it.fields)) }
+                .filter { it != EntryType.CUSTOM.label }.distinctBy { it.lowercase() }.sortedBy { it.lowercase() }
+            categories.forEach { name -> TextButton(onClick = { setCategory(name); choosing = false }) { Text(name) } }
+            TextButton(onClick = { choosing = false; naming = true }) { Text("New category…") }
         }
     }
+    if (naming) TextDialog("Name the category", "", onDismiss = { naming = false }, onConfirm = ::setCategory)
     if (editing && entry != null) DetailsDialog(knowledge, item, entry) { editing = false }
     if (looking && entry != null) {
         Catalogs.of(entry.type)?.let { CatalogDialog(viewModel, knowledge, item, it, entry.type) { looking = false } }
@@ -204,7 +231,7 @@ private fun DetailsDialog(knowledge: KnowledgeViewModel, item: Item, entry: Entr
     val specs = EntryTypes.fields(entry.type)
     val problems = specs.associate { it.key to EntryTypes.problem(it.key, values[it.key].orEmpty(), values) }
     FormDialog(
-        "${entry.type.label} details",
+        "${EntryTypes.label(entry.type, values)} details",
         "Save",
         enabled = problems.values.all { it == null },
         onDismiss = onDismiss,

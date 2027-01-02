@@ -94,6 +94,15 @@ class PlanningUnitsTest {
     }
 
     @Test
+    fun anOwnersCategoryGoesByItsName() {
+        assertEquals("Plants", EntryTypes.label(EntryType.CUSTOM, mapOf("category" to "Plants")))
+        assertEquals("Your category", EntryTypes.label(EntryType.CUSTOM, mapOf("category" to " ")))
+        // A stray detail of that name renames nothing else.
+        assertEquals("Book", EntryTypes.label(EntryType.BOOK, mapOf("category" to "Plants")))
+        assertEquals("category", EntryTypes.fields(EntryType.CUSTOM).first().key)
+    }
+
+    @Test
     fun addsRangesWithoutCollapsingThem() {
         assertEquals(listOf("2-3 onions"), combined("1-2 onions", "1 onion"))
         assertEquals(listOf("3-5 cups पानी"), combined("2 से ३ कप पानी", "1-2 कप पानी"))

@@ -80,6 +80,8 @@ private fun Shelf(viewModel: MainViewModel, type: EntryType) {
             .partition { it.second != null }
         val (ahead, past) = dated.sortedBy { it.second }.partition { it.second!! >= today }
         listOf("Coming up" to ahead.map { it.first }, "No date" to undated.map { it.first }, "Past" to past.reversed().map { it.first })
+    } else if (type == EntryType.CUSTOM) {
+        all.groupBy { EntryTypes.label(type, EntryFields.read(it.entry.fields)) }.toSortedMap(String.CASE_INSENSITIVE_ORDER).toList()
     } else {
         listOf(EntryStatus.ACTIVE, EntryStatus.WANT, null, EntryStatus.DONE).map { status ->
             (status?.let { EntryTypes.statusLabel(type, it) } ?: "Not marked") to all.filter { it.entry.status == status }

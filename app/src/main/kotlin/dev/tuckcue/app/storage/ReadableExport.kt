@@ -1,5 +1,6 @@
 package dev.tuckcue.app.storage
 
+import dev.tuckcue.app.planning.EntryTypes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.addJsonObject
@@ -45,7 +46,8 @@ class ReadableExport(private val repository: Repository) {
                             fields.forEach { (key, value) -> appendLine("$key: $value") }
                         }
                         repository.knowledge.entry(item.id)?.let { entry ->
-                            appendLine("\n## ${entry.type.label}${entry.status?.let { " (${it.name.lowercase()})" }.orEmpty()}\n")
+                            val type = EntryTypes.label(entry.type, EntryFields.read(entry.fields))
+                            appendLine("\n## $type${entry.status?.let { " (${it.name.lowercase()})" }.orEmpty()}\n")
                             EntryFields.read(entry.fields).forEach { (key, value) -> appendLine("$key: $value") }
                         }
                         val read = repository.knowledge.segments(item.id)
