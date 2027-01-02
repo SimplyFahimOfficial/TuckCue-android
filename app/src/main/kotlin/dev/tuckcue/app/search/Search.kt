@@ -262,7 +262,49 @@ data class SearchQuery(
     }
 }
 
-class Search(private val db: TuckCueDatabase) {
+/** What a search asks of the database, so its tiers can be tested without a device. */
+interface SearchIndex {
+    suspend fun items(query: RoomRawQuery): List<Item>
+    suspend fun ids(query: RoomRawQuery): List<Long>
+    suspend fun byIds(ids: List<Long>): List<Item>
+    suspend fun size(): Int
+
+    /** True if some item matches the full-text [expression]. */
+    suspend fun present(expression: String): Boolean
+
+    /** Indexed words of these lengths, without sound keys or anything with a digit. */
+    suspend fun vocabulary(from: Int, to: Int): List<String>
+}
+
+private class DatabaseIndex(private val db: TuckCueDatabase) : SearchIndex {
+    override suspend fun items(query: RoomRawQuery) = db.items().search(query)
+    override suspend fun ids(query: RoomRawQuery) = db.items().ids(query)
+    override suspend fun byIds(ids: List<Long>) = ids.chunked(900).flatMap { db.items().byIds(it) }
+    override suspend fun size() = db.items().indexed()
+
+    override suspend fun present(expression: String): Boolean = db.useReaderConnection { connection ->
+        connection.usePrepared("SELECT 1 FROM search_doc WHERE search_doc MATCH ? LIMIT 1") {
+            it.bindText(1, expression)
+            it.step()
+        }
+    }
+
+    override suspend fun vocabulary(from: Int, to: Int): List<String> = db.useReaderConnection { connection ->
+        // Terms containing digits are codes and amounts, not spellings worth correcting towards.
+        // Sound keys are not words anyone typed.
+        val sql = "SELECT term FROM search_vocab WHERE length(term) BETWEEN ? AND ? AND term NOT GLOB '*[0-9]*' " +
+            "AND term NOT GLOB '${Multilingual.MARK}*'"
+        connection.usePrepared(sql) { statement ->
+            statement.bindLong(1, from.toLong())
+            statement.bindLong(2, to.toLong())
+            buildList { while (statement.step()) add(statement.getText(0)) }
+        }
+    }
+}
+
+class Search(private val index: SearchIndex) {
+    constructor(db: TuckCueDatabase) : this(DatabaseIndex(db))
+
     suspend fun run(
         input: String,
         limit: Int,
@@ -285,7 +327,7 @@ class Search(private val db: TuckCueDatabase) {
         literal: Boolean = false,
     ): Pair<SearchQuery, List<Item>> {
         fun sql(groups: List<List<String>>) = query.toSql(limit, groups, folderId, collectionId, extra = extra)
-        if (query.terms.isEmpty()) return query to db.items().search(sql(emptyList()))
+        if (query.terms.isEmpty()) return query to index.items(sql(emptyList()))
         var groups = if (literal) query.terms.map { Group(it, Multilingual.expand(it)) } else QueryPlan.of(query.terms)
         // A phrase nothing says is searched for word by word.
         if (!literal) {
@@ -297,7 +339,7 @@ class Search(private val db: TuckCueDatabase) {
         val found = LinkedHashMap<Long, Item>()
         val tiers = HashMap<Long, SearchQuery.Match>()
         suspend fun add(match: SearchQuery.Match, terms: List<List<String>>) {
-            db.items().search(sql(terms)).forEach { if (found.putIfAbsent(it.id, it) == null) tiers[it.id] = match }
+            index.items(sql(terms)).forEach { if (found.putIfAbsent(it.id, it) == null) tiers[it.id] = match }
         }
         suspend fun everyWord() {
             // Another order than best match has no tiers, so everything is asked for at once.
@@ -318,9 +360,9 @@ class Search(private val db: TuckCueDatabase) {
             }
         }
         if (found.isEmpty() && !literal && required.size > 1) {
-            val hits = required.map { db.items().ids(query.toSql(limit, listOf(it.all), folderId, collectionId, extra = extra, idsOnly = true)).toSet() }
-            val closest = Ranker.closest(hits, db.items().indexed()).take(limit)
-            val rows = db.items().byIds(closest).associateBy { it.id }
+            val hits = required.map { index.ids(query.toSql(limit, listOf(it.all), folderId, collectionId, extra = extra, idsOnly = true)).toSet() }
+            val closest = Ranker.closest(hits, index.size()).take(limit)
+            val rows = index.byIds(closest).associateBy { it.id }
             closest.forEach { id -> rows[id]?.let { found[id] = it; tiers[id] = SearchQuery.Match.CLOSEST } }
         }
         var results = found.values.toList()
@@ -338,12 +380,7 @@ class Search(private val db: TuckCueDatabase) {
     }
 
     /** True if some item says any of [terms]. */
-    private suspend fun present(terms: List<String>): Boolean = db.useReaderConnection { connection ->
-        connection.usePrepared("SELECT 1 FROM search_doc WHERE search_doc MATCH ? LIMIT 1") {
-            it.bindText(1, SearchQuery.matchExpression(listOf(terms)))
-            it.step()
-        }
-    }
+    private suspend fun present(terms: List<String>): Boolean = index.present(SearchQuery.matchExpression(listOf(terms)))
 
     private suspend fun corrections(typed: String): List<String> {
         // Terms in the index are lower case.
@@ -351,23 +388,9 @@ class Search(private val db: TuckCueDatabase) {
         val length = term.codePointCount(0, term.length)
         if (length < 3 || term.all { it.isDigit() }) return listOf(term)
         val max = if (length > 5) 2 else 1
-        val candidates = db.useReaderConnection { connection ->
-            // Terms containing digits are codes and amounts, not spellings worth correcting towards.
-            // Sound keys are not words anyone typed.
-            val sql = "SELECT term FROM search_vocab WHERE length(term) BETWEEN ? AND ? AND term NOT GLOB '*[0-9]*' " +
-                "AND term NOT GLOB '${Multilingual.MARK}*'"
-            connection.usePrepared(sql) { statement ->
-                statement.bindLong(1, (length - max).toLong())
-                statement.bindLong(2, (length + max).toLong())
-                val matches = mutableListOf<Pair<Int, String>>()
-                while (statement.step()) {
-                    val candidate = statement.getText(0)
-                    val distance = SearchQuery.editDistance(term, candidate, max)
-                    if (distance <= max) matches += distance to candidate
-                }
-                matches.sortedBy { it.first }.take(5).map { it.second }
-            }
-        }
+        val candidates = index.vocabulary(length - max, length + max)
+            .map { SearchQuery.editDistance(term, it, max) to it }.filter { it.first <= max }
+            .sortedBy { it.first }.take(5).map { it.second }
         return listOf(term) + candidates
     }
 }

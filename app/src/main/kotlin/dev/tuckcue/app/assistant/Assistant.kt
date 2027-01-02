@@ -145,54 +145,19 @@ class Assistant(
         return Answer(request, headline, hits, matched.size, summary, note, planned = planned)
     }
 
-    private suspend fun opening(item: Item): String? {
-        val text = textOf(item).trim().replace(Regex("\\s+"), " ")
-        if (text.length <= QUOTE) return text.ifEmpty { null }
-        val end = if (Character.isHighSurrogate(text[QUOTE - 1])) QUOTE - 1 else QUOTE
-        return text.substring(0, end) + "…"
-    }
-
-    /**
-     * The Library's search. Ordinary words that name a type, a date or a state become filters, each shown
-     * and removable; [removed] lists the ones taken away. If the words find items only as plain words, that
-     * is what they were.
-     */
     suspend fun library(
         text: String,
         limit: Int,
         folderId: Long? = null,
         collectionId: Long? = null,
         removed: List<String> = emptyList(),
-    ): LibraryResult {
-        val typed = SearchQuery.parse(text)
-        val search = Search(repository.db)
-        suspend fun plain() = search.run(typed, limit, folderId, collectionId).let { LibraryResult(it.first, it.second) }
-        val words = text.split(Regex("\\s+")).filter { it.isNotEmpty() && !SearchQuery.FILTER.matches(it) }
-        if (words.size < 2) return plain()
-        var request = Interpreter.interpret(words.joinToString(" "), LocalDate.now(zone()))
-        if (request.chips().all { it.type == Chip.Type.TERM }) return plain()
-        removed.forEach { label -> request.chips().find { it.label == label }?.let { request = request.without(it) } }
-        val money = request.minAmount != null || request.maxAmount != null
-        val query = typed.copy(
-            terms = request.terms,
-            matched = request.terms,
-            tags = typed.tags + request.tags,
-            currency = if (money) request.currency else typed.currency,
-            minAmount = request.minAmount ?: typed.minAmount,
-            maxAmount = request.maxAmount ?: typed.maxAmount,
-            savedFromDay = request.saved?.from ?: typed.savedFromDay,
-            savedToDay = request.saved?.to ?: typed.savedToDay,
-            sort = if (request.newest && typed.sort == SearchQuery.Sort.RELEVANCE) SearchQuery.Sort.NEWEST else typed.sort,
-        )
-        val (ran, found) = search.run(query, limit, folderId, collectionId, extra = conditions(request))
-        if (removed.isEmpty()) {
-            // A title like "The Day After Tomorrow" is not a date.
-            val literal = plain()
-            val phrase = words.joinToString(" ")
-            val titled = literal.items.any { it.title.contains(phrase, ignoreCase = true) }
-            if (titled || (found.isEmpty() && literal.items.isNotEmpty() && literal.query.match == SearchQuery.Match.ALL)) return literal
-        }
-        return LibraryResult(ran, found, request.chips())
+    ): LibraryResult = library(Search(repository.db), zone(), text, limit, folderId, collectionId, removed)
+
+    private suspend fun opening(item: Item): String? {
+        val text = textOf(item).trim().replace(Regex("\\s+"), " ")
+        if (text.length <= QUOTE) return text.ifEmpty { null }
+        val end = if (Character.isHighSurrogate(text[QUOTE - 1])) QUOTE - 1 else QUOTE
+        return text.substring(0, end) + "…"
     }
 
     /** One chosen item, summarised from its own sentences. */
@@ -244,12 +209,91 @@ class Assistant(
         )
         // A count is of the words asked for, not of narrower or nearly matching ones.
         return Search(repository.db).run(
-            query, LIMIT, collectionId = collection, extra = conditions(request), literal = request.intent == Intent.COUNT,
+            query, LIMIT, collectionId = collection, extra = conditions(request, zone()), literal = request.intent == Intent.COUNT,
         )
     }
 
+    private data class Dated(val day: Long, val why: String, val quote: String)
+
+    /** The date that makes [item] due in [range] (any date if null), with the words it came from. */
+    private suspend fun dated(item: Item, range: Days?): Dated? {
+        fun inside(day: Long) = range == null || (day >= (range.from ?: Long.MIN_VALUE + 1) && day <= (range.to ?: Long.MAX_VALUE))
+        item.dueDay?.takeIf(::inside)?.let { return Dated(it, "Due ${show(it)}", "") }
+        repository.reminders.forItem(item.id)
+            .filter { it.state == dev.tuckcue.app.storage.ReminderState.SCHEDULED || it.state == dev.tuckcue.app.storage.ReminderState.FIRED }
+            .map { Instant.ofEpochMilli(it.snoozedUntil ?: it.nextAt).atZone(zone()).toLocalDate().toEpochDay() to it.text }
+            .filter { inside(it.first) }.minByOrNull { it.first }?.let { return Dated(it.first, "Reminder ${show(it.first)}", it.second) }
+        if (range != null && (range.from == null || item.kind == Kind.TASK)) return null
+        repository.knowledge.entry(item.id)?.let { entry ->
+            val fields = EntryFields.read(entry.fields)
+            val label = when (entry.type) {
+                EntryType.EVENT -> "Event on "
+                EntryType.PROJECT -> "Target date "
+                EntryType.BILL -> "Bill due ".takeIf { fields["paidOn"].isNullOrBlank() && entry.status != EntryStatus.DONE }
+                else -> null
+            } ?: return@let
+            val day = EntryTypes.day(fields["date"].orEmpty())?.takeIf(::inside) ?: return@let
+            return Dated(day, label + show(day), "")
+        }
+        val facts = repository.items.facts(item.id).filter { it.state != FactState.DISMISSED }
+        val dates = facts.filter {
+            (it.type == FactType.DATE || it.type == FactType.ACTION) && it.value != dev.tuckcue.app.storage.NO_DAY && inside(it.value) &&
+                // A date on something already paid or cancelled is not a deadline.
+                !SETTLED.containsMatchIn(it.quote)
+        }
+        dates.minByOrNull { it.value }?.let { return Dated(it.value, "Dated ${show(it.value)}", it.quote) }
+        // "Has a deadline" also covers an action with no day.
+        val action = facts.find { range == null && it.type == FactType.ACTION && !SETTLED.containsMatchIn(it.quote) }
+        return action?.let { Dated(UNDATED, "Action with no clear date", it.quote) }
+    }
+
+    companion object {
+    /**
+     * The Library's search. Ordinary words that name a type, a date or a state become filters, each shown
+     * and removable; [removed] lists the ones taken away. If the words find items only as plain words, that
+     * is what they were.
+     */
+    suspend fun library(
+        search: Search,
+        zone: ZoneId,
+        text: String,
+        limit: Int,
+        folderId: Long? = null,
+        collectionId: Long? = null,
+        removed: List<String> = emptyList(),
+    ): LibraryResult {
+        val typed = SearchQuery.parse(text)
+        suspend fun plain() = search.run(typed, limit, folderId, collectionId).let { LibraryResult(it.first, it.second) }
+        val words = text.split(Regex("\\s+")).filter { it.isNotEmpty() && !SearchQuery.FILTER.matches(it) }
+        if (words.size < 2) return plain()
+        var request = Interpreter.interpret(words.joinToString(" "), LocalDate.now(zone))
+        if (request.chips().all { it.type == Chip.Type.TERM }) return plain()
+        removed.forEach { label -> request.chips().find { it.label == label }?.let { request = request.without(it) } }
+        val money = request.minAmount != null || request.maxAmount != null
+        val query = typed.copy(
+            terms = request.terms,
+            matched = request.terms,
+            tags = typed.tags + request.tags,
+            currency = if (money) request.currency else typed.currency,
+            minAmount = request.minAmount ?: typed.minAmount,
+            maxAmount = request.maxAmount ?: typed.maxAmount,
+            savedFromDay = request.saved?.from ?: typed.savedFromDay,
+            savedToDay = request.saved?.to ?: typed.savedToDay,
+            sort = if (request.newest && typed.sort == SearchQuery.Sort.RELEVANCE) SearchQuery.Sort.NEWEST else typed.sort,
+        )
+        val (ran, found) = search.run(query, limit, folderId, collectionId, extra = conditions(request, zone))
+        if (removed.isEmpty()) {
+            // A title like "The Day After Tomorrow" is not a date.
+            val literal = plain()
+            val phrase = words.joinToString(" ")
+            val titled = literal.items.any { it.title.contains(phrase, ignoreCase = true) }
+            if (titled || (found.isEmpty() && literal.items.isNotEmpty() && literal.query.match == SearchQuery.Match.ALL)) return literal
+        }
+        return LibraryResult(ran, found, request.chips())
+    }
+
     /** Filters the search box has no syntax for. Only names of TuckCue's own enums are written into the SQL. */
-    private fun conditions(request: Request): List<Pair<String, List<Any>>> = buildList {
+    private fun conditions(request: Request, zone: ZoneId): List<Pair<String, List<Any>>> = buildList {
         if (request.only.isNotEmpty()) add("items.id IN (${request.only.joinToString { "?" }})" to request.only)
         if (request.minRuntime != null || request.maxRuntime != null) {
             add(
@@ -260,7 +304,7 @@ class Assistant(
         }
         if (request.kinds.isNotEmpty()) add("items.kind IN (${request.kinds.joinToString { "'${it.name}'" }})" to emptyList())
         val taskOnly = request.kinds == setOf(Kind.TASK)
-        fun millis(day: Long) = LocalDate.ofEpochDay(day).atStartOfDay(zone()).toInstant().toEpochMilli()
+        fun millis(day: Long) = LocalDate.ofEpochDay(day).atStartOfDay(zone).toInstant().toEpochMilli()
         request.without.forEach { word ->
             // Whole words only, so leaving out "egg" does not leave out "eggplant".
             val forms = (Multilingual.expand(word) + "${word}s" + "${word}es")
@@ -343,41 +387,6 @@ class Assistant(
         else -> listOf(type.label.lowercase(), type.label.lowercase() + "s")
     }.map { java.text.Normalizer.normalize(it, java.text.Normalizer.Form.NFKC) + Multilingual.EXACT }
 
-    private data class Dated(val day: Long, val why: String, val quote: String)
-
-    /** The date that makes [item] due in [range] (any date if null), with the words it came from. */
-    private suspend fun dated(item: Item, range: Days?): Dated? {
-        fun inside(day: Long) = range == null || (day >= (range.from ?: Long.MIN_VALUE + 1) && day <= (range.to ?: Long.MAX_VALUE))
-        item.dueDay?.takeIf(::inside)?.let { return Dated(it, "Due ${show(it)}", "") }
-        repository.reminders.forItem(item.id)
-            .filter { it.state == dev.tuckcue.app.storage.ReminderState.SCHEDULED || it.state == dev.tuckcue.app.storage.ReminderState.FIRED }
-            .map { Instant.ofEpochMilli(it.snoozedUntil ?: it.nextAt).atZone(zone()).toLocalDate().toEpochDay() to it.text }
-            .filter { inside(it.first) }.minByOrNull { it.first }?.let { return Dated(it.first, "Reminder ${show(it.first)}", it.second) }
-        if (range != null && (range.from == null || item.kind == Kind.TASK)) return null
-        repository.knowledge.entry(item.id)?.let { entry ->
-            val fields = EntryFields.read(entry.fields)
-            val label = when (entry.type) {
-                EntryType.EVENT -> "Event on "
-                EntryType.PROJECT -> "Target date "
-                EntryType.BILL -> "Bill due ".takeIf { fields["paidOn"].isNullOrBlank() && entry.status != EntryStatus.DONE }
-                else -> null
-            } ?: return@let
-            val day = EntryTypes.day(fields["date"].orEmpty())?.takeIf(::inside) ?: return@let
-            return Dated(day, label + show(day), "")
-        }
-        val facts = repository.items.facts(item.id).filter { it.state != FactState.DISMISSED }
-        val dates = facts.filter {
-            (it.type == FactType.DATE || it.type == FactType.ACTION) && it.value != dev.tuckcue.app.storage.NO_DAY && inside(it.value) &&
-                // A date on something already paid or cancelled is not a deadline.
-                !SETTLED.containsMatchIn(it.quote)
-        }
-        dates.minByOrNull { it.value }?.let { return Dated(it.value, "Dated ${show(it.value)}", it.quote) }
-        // "Has a deadline" also covers an action with no day.
-        val action = facts.find { range == null && it.type == FactType.ACTION && !SETTLED.containsMatchIn(it.quote) }
-        return action?.let { Dated(UNDATED, "Action with no clear date", it.quote) }
-    }
-
-    companion object {
         const val LIMIT = 500
         const val SHOWN = 20
         const val SUMMARISED = 10
