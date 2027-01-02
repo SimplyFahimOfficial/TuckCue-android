@@ -36,8 +36,9 @@ data class BriefingCounts(val overdue: Int, val today: Int, val reminders: Int, 
 }
 
 /**
- * The optional daily briefing and, with resurfacing on, a weekly summary. An inexact alarm is enough,
- * and one is pending at a time for both; boot, clock and zone changes and app start schedule it again.
+ * The optional daily briefing and study review reminder and, with resurfacing on, a weekly summary. An
+ * inexact alarm is enough, and one is pending at a time for all; boot, clock and zone changes and app start
+ * schedule it again.
  * Quiet hours apply while resurfacing is on. Reminders have their own alarms and are never held back.
  */
 object Briefing {
@@ -47,10 +48,20 @@ object Briefing {
     /** The weekly summary and suggestions on their own, so they can be silenced without the daily counts. */
     private const val RESURFACING = "resurfacing"
     private const val NOTIFICATION = -1
+    private const val STUDY = "study"
+    private const val STUDY_NOTIFICATION = -2
 
     private fun prefs(context: Context) = context.getSharedPreferences("briefing", Context.MODE_PRIVATE)
 
     fun isOn(context: Context) = prefs(context).getBoolean("on", false)
+
+    fun studyOn(context: Context) = prefs(context).getBoolean("study", false)
+
+    fun setStudy(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean("study", on).remove("next").apply()
+        if (!on) context.getSystemService(NotificationManager::class.java).cancel(STUDY_NOTIFICATION)
+        schedule(context)
+    }
 
     private fun weeklyOn(context: Context) = ResurfacingPrefs(context).let { it.on && it.weekly }
 
@@ -74,7 +85,7 @@ object Briefing {
             context, 0, Intent(context, ReminderReceiver::class.java).setAction(ACTION),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val daily = isOn(context)
+        val daily = isOn(context) || studyOn(context)
         if (!daily && !weeklyOn(context)) return alarms.cancel(pending)
         val zone = ZoneId.systemDefault()
         val now = System.currentTimeMillis()
@@ -146,12 +157,14 @@ object Briefing {
         val resurfacing = ResurfacingPrefs(context)
         val daily = isOn(context)
         val quiet = resurfacing.on && Resurfacing.quiet(now.hour * 60 + now.minute, resurfacing.quietFrom, resurfacing.quietTo)
-        if ((!daily && !weeklyOn(context)) || quiet || prefs(context).getLong("last", Long.MIN_VALUE) == today.toEpochDay()) {
+        val study = studyOn(context)
+        if ((!daily && !study && !weeklyOn(context)) || quiet || prefs(context).getLong("last", Long.MIN_VALUE) == today.toEpochDay()) {
             return schedule(context)
         }
         val zone = ZoneId.systemDefault()
         val millis = System.currentTimeMillis()
         val weekly = weeklyOn(context) && Resurfacing.weeklyDue(today, prefs(context).getLong("lastWeekly", Long.MIN_VALUE))
+        if (study) remindStudy(context, db, today)
         if (!daily && !weekly) {
             // Marked as handled, or the alarm that just fired would be set again for now.
             prefs(context).edit().putLong("last", today.toEpochDay()).apply()
@@ -179,6 +192,37 @@ object Briefing {
             val title = if (weekly) R.string.weekly_title else R.string.briefing_title
             post(context, channel, title, lines.joinToString("\n"), if (named) picks else emptyList())
         }
+    }
+
+    /** How many cards are due, never what they ask, so the app lock has nothing to hide. */
+    private suspend fun remindStudy(context: Context, db: TuckCueDatabase, today: LocalDate) {
+        val due = db.useReaderConnection { connection ->
+            connection.usePrepared(
+                "SELECT count(*) FROM study_cards JOIN items ON items.id = itemId WHERE deletedAt IS NULL AND study_cards.dueDay <= ?",
+            ) {
+                it.bindLong(1, today.toEpochDay())
+                it.step()
+                it.getLong(0).toInt()
+            }
+        }
+        if (due == 0) return
+        val notifications = context.getSystemService(NotificationManager::class.java)
+        notifications.createNotificationChannel(
+            NotificationChannel(STUDY, context.getString(R.string.channel_study), NotificationManager.IMPORTANCE_DEFAULT),
+        )
+        val open = PendingIntent.getActivity(
+            context, 1,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(MainActivity.EXTRA_ROUTE, "study"),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        notifications.notify(
+            STUDY_NOTIFICATION,
+            Notification.Builder(context, STUDY).setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(context.getString(R.string.study_title))
+                .setContentText(context.resources.getQuantityString(R.plurals.cards_due, due, due))
+                .setContentIntent(open).setAutoCancel(true).build(),
+        )
     }
 
     private fun post(context: Context, channel: String, title: Int, text: String, named: List<Pick>) {

@@ -157,7 +157,7 @@ fun SettingsScreen(viewModel: MainViewModel, pickers: Pickers, activity: Activit
             SectionHeader("Reminders")
             ReminderPermissions()
             Text("Alerts need notification access. Some phones also restrict background apps.")
-            Text("Reminders, the daily briefing, and the weekly summary and suggestions can each be silenced on their own.")
+            Text("Reminders, the daily briefing, study review, and the weekly summary and suggestions can each be silenced on their own.")
             ActionRow("Notification settings") {
                 activity.startActivity(
                     Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName),
@@ -204,36 +204,34 @@ fun SettingsScreen(viewModel: MainViewModel, pickers: Pickers, activity: Activit
     }
 }
 
-/** Off until asked for. It counts what is due; with resurfacing on and app lock off it may also name one suggestion. */
+/** Both off until asked for. The briefing counts what is due; with resurfacing on and app lock off it may also name one suggestion. */
 @Composable
 private fun BriefingSetting() {
     val context = LocalContext.current
     var on by remember { mutableStateOf(Briefing.isOn(context)) }
+    var study by remember { mutableStateOf(Briefing.studyOn(context)) }
     var minute by remember { mutableIntStateOf(Briefing.minute(context)) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    Row(
-        Modifier.fillMaxWidth()
-            .toggleable(on, role = Role.Switch) {
-                on = it
-                Briefing.set(context, it)
-                if (it && Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            .padding(vertical = Space.s),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text("Daily briefing", style = MaterialTheme.typography.bodyLarge)
-            Text("A count of what is due. It may arrive a little late.", style = MaterialTheme.typography.bodySmall)
-        }
-        Switch(on, onCheckedChange = null)
+    fun ask(wanted: Boolean) {
+        if (wanted && Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
-    if (on) {
+    SwitchRow("Daily briefing", "A count of what is due. It may arrive a little late.", on) {
+        on = it
+        Briefing.set(context, it)
+        ask(it)
+    }
+    SwitchRow("Study review reminder", "At the briefing time, when cards are due. It says how many, never what they ask.", study) {
+        study = it
+        Briefing.setStudy(context, it)
+        ask(it)
+    }
+    if (on || study) {
         TextButton(onClick = {
             TimePickerDialog(
                 context,
                 { _, hour, chosen ->
                     minute = hour * 60 + chosen
-                    Briefing.set(context, true, minute)
+                    Briefing.set(context, on, minute)
                 },
                 minute / 60, minute % 60, android.text.format.DateFormat.is24HourFormat(context),
             ).show()

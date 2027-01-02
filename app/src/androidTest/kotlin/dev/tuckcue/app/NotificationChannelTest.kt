@@ -7,10 +7,12 @@ import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.tuckcue.app.assistant.ResurfacingPrefs
+import dev.tuckcue.app.planning.Organizer
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.tasks.Briefing
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -28,8 +30,49 @@ class NotificationChannelTest {
         app.lock.set(false)
         targetContext.getSharedPreferences("resurfacing", Context.MODE_PRIVATE).edit().clear().commit()
         Briefing.set(targetContext, false)
+        Briefing.setStudy(targetContext, false)
         targetContext.getSharedPreferences("briefing", Context.MODE_PRIVATE).edit().clear().commit()
         manager.cancel(-1)
+    }
+
+    @Test
+    fun theStudyReminderIsOffByDefaultOnItsOwnChannelAndNamesNothing(): Unit = runBlocking {
+        app.ready.await()
+        if (Build.VERSION.SDK_INT >= 33) {
+            InstrumentationRegistry.getInstrumentation().uiAutomation
+                .grantRuntimePermission(targetContext.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        reset()
+        fun studying() = manager.activeNotifications.find { it.id == -2 }?.notification
+        TestLibrary().use { library ->
+            try {
+                val item = library.repository.insert(Item(kind = Kind.NOTE, title = "Synthetic deck", createdAt = 1))
+                val day = LocalDate.of(2031, 3, 10)
+                Organizer(library.repository).addCard(item.id, "Synthetic question", "Synthetic answer", day.toEpochDay(), 1)
+                assertFalse(Briefing.studyOn(targetContext))
+                Briefing.deliver(targetContext, library.db, day.atTime(9, 0))
+                assertNull(studying())
+
+                Briefing.setStudy(targetContext, true)
+                Briefing.deliver(targetContext, library.db, day.atTime(9, 0))
+                eventually { studying() != null }
+                assertEquals("study", studying()!!.channelId)
+                assertEquals("1 study card is due.", studying()!!.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+                // It is the only thing asked for, so nothing else is posted.
+                assertNull(posted())
+
+                // Quiet hours hold it back.
+                manager.cancel(-2)
+                eventually { studying() == null }
+                ResurfacingPrefs(targetContext).on = true
+                Briefing.deliver(targetContext, library.db, day.plusDays(1).atTime(23, 0))
+                kotlinx.coroutines.delay(1_000)
+                assertNull(studying())
+            } finally {
+                manager.cancel(-2)
+                reset()
+            }
+        }
     }
 
     @Test

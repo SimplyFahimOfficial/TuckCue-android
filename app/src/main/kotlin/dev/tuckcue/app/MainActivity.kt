@@ -43,6 +43,7 @@ class MainActivity : ComponentActivity() {
             "task" -> viewModel.newTask()
             "record" -> viewModel.open(Route.RECORD)
             "ask" -> viewModel.tab(Route.ASSISTANT)
+            "study" -> viewModel.open(Route.STUDY)
         }
     }
 
