@@ -82,9 +82,9 @@ class DetailScreenTest {
         try {
             open(item.id)
             waitFor("Privacy")
-            assertFalse(shows("Stays on this phone"))
+            assertFalse(shows("Sent to AI only after you review"))
             compose.onNodeWithText("Privacy").performScrollTo().performClick()
-            waitFor("Stays on this phone")
+            waitFor("Sent to AI only after you review")
         } finally {
             runBlocking { app.repository.delete(item.id) }
         }
