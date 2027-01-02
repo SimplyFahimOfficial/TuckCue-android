@@ -119,6 +119,11 @@ data class PlanEntry(
     val done: Boolean = false,
 )
 
+/** The owner's own words for a word: searching for [word] also finds any of [others], which commas separate. */
+@Serializable
+@Entity(tableName = "aliases")
+data class SearchAlias(@PrimaryKey val word: String, val others: String)
+
 enum class SegmentKind { TRANSCRIPT, PAGE, FRAME, REGION, VISION }
 
 /** A located piece of an item's content: a transcript line, a document page, a video frame, an image region. */
@@ -279,6 +284,17 @@ interface KnowledgeDao {
     suspend fun moveWaiting(from: Long, to: Long)
 
     @Insert suspend fun insert(search: SavedSearch): Long
+
+    @Query("SELECT * FROM aliases ORDER BY word")
+    suspend fun aliases(): List<SearchAlias>
+
+    @Query("SELECT * FROM aliases ORDER BY word")
+    fun observeAliases(): Flow<List<SearchAlias>>
+
+    @Upsert suspend fun put(alias: SearchAlias)
+
+    @Query("DELETE FROM aliases WHERE word = :word")
+    suspend fun dropAlias(word: String)
 
     @Update suspend fun update(search: SavedSearch)
 

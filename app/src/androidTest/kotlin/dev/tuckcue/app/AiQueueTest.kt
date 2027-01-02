@@ -91,6 +91,25 @@ class AiQueueTest {
     }
 
     @Test
+    fun aReplacedResultIsKeptUntilTheWordsItWasMadeFromChange(): Unit = runBlocking {
+        fixture.cloud()
+        val saved = item("Synthetic words to summarise")
+        assertNull(approve(saved))
+        transport.replies.add(reply(summary = "First summary."))
+        online.run()
+        assertEquals(0, repository.online.history(saved.id).size)
+        assertNull(ai.approve(saved.id, "Synthetic words", false))
+        transport.replies.add(reply(summary = "Second summary."))
+        online.run()
+        val earlier = repository.online.history(saved.id).single()
+        assertEquals(ProviderId.GROQ.name, earlier.provider)
+        assertTrue("First summary." in earlier.json)
+        assertTrue("Second summary." in fixture.result(saved.id)!!.json)
+        repository.edit(saved.id, fixture.time) { it.copy(body = "Other words") }
+        assertEquals(0, repository.online.history(saved.id).size)
+    }
+
+    @Test
     fun privateContentGoesOnlyAsAReviewedExcerptWithoutIdentifiers(): Unit = runBlocking {
         fixture.cloud()
         val saved = item(

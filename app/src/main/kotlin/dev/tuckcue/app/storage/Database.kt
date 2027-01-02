@@ -541,7 +541,7 @@ interface ReminderDao {
         "SELECT (SELECT count(*) FROM items) + (SELECT count(*) FROM facts) + " +
             "(SELECT count(*) FROM attachments) + (SELECT count(*) FROM memberships) + " +
             // Card and plan edits reach the index; a plan line without an item is searched where it is.
-            "(SELECT count(*) FROM search_doc) + (SELECT count(*) FROM plan_entries)",
+            "(SELECT count(*) FROM search_doc) + (SELECT count(*) FROM plan_entries) + (SELECT count(*) FROM aliases)",
     )
     fun observeSearchable(): Flow<Long>
 
@@ -688,9 +688,9 @@ interface LibraryDao {
         Folder::class, ItemCollection::class, Membership::class, Attachment::class, EditDraft::class,
         Source::class, AiJob::class, AiResult::class, Usage::class, ImportBatch::class, ImportEntry::class,
         Entry::class, Relation::class, SavedSearch::class, StudyCard::class, PlanEntry::class, ContentSegment::class,
-        MediaJob::class, ChatTurn::class, Resurfaced::class,
+        MediaJob::class, ChatTurn::class, Resurfaced::class, PastResult::class, SearchAlias::class,
     ],
-    version = 8,
+    version = 9,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
         AutoMigration(from = 2, to = 3),
@@ -699,6 +699,7 @@ interface LibraryDao {
         AutoMigration(from = 5, to = 6, spec = RequestIds::class),
         AutoMigration(from = 6, to = 7),
         AutoMigration(from = 7, to = 8),
+        AutoMigration(from = 8, to = 9),
     ],
 )
 abstract class TuckCueDatabase : RoomDatabase() {

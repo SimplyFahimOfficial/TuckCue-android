@@ -200,6 +200,7 @@ class Repository(
             // Search finds AI results through these columns, so they move with the result.
             kept = kept.copy(summary = row.summary, tags = row.tags, aiRevision = kept.revision)
         }
+        online.moveHistory(row.id, twin.id)
         library.moveMemberships(row.id, twin.id)
         if (kept.folderId == null) kept = kept.copy(folderId = row.folderId)
         val decided = items.decisions(row.id)
@@ -251,6 +252,7 @@ class Repository(
     /** For content that changed without a new revision: a waiting text request and what it said about the item. */
     internal suspend fun dropStaleAnalysis(itemId: Long) {
         online.dropJob(itemId)
+        online.dropOwnHistory(itemId)
         if (online.result(itemId)?.auto != false) return
         online.dropResult(itemId)
         items.get(itemId)?.let { items.update(it.copy(summary = "", tags = "", aiRevision = 0)) }
@@ -473,6 +475,7 @@ class Repository(
         // Any other may quote what was just changed, so it goes.
         val keepAi = old.body != edited.body && online.result(id)?.auto == true
         if (old.body != edited.body && !keepAi) online.dropResult(id)
+        if (old.body != edited.body) online.dropOwnHistory(id)
         var changed = sourceChanged(old, edited)
         if (keepAi) changed = changed.copy(summary = old.summary, tags = old.tags, aiRevision = old.aiRevision)
         items.update(changed)
@@ -758,6 +761,7 @@ class Repository(
             // A result may quote the removed file, so it goes with it.
             val hadResult = online.result(row.itemId)?.takeUnless { it.auto } != null
             if (hadResult) online.dropResult(row.itemId)
+            online.dropOwnHistory(row.itemId)
             items.get(row.itemId)?.let {
                 val item = if (hadResult) it.copy(summary = "", tags = "", aiRevision = 0).also { cleared -> items.update(cleared) } else it
                 derive(item)

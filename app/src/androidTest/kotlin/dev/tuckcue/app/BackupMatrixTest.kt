@@ -414,6 +414,6 @@ class BackupMatrixTest {
                 assertEquals(if (version >= 5) 1 else 0, clean.repository.knowledge.cards(restored.id).size)
             }
         }
-        TestLibrary().use { assertTrue("version 7" in assertRefused(it, oldArchive(7, emptyList()).inputStream()).message!!) }
+        TestLibrary().use { assertTrue("version 8" in assertRefused(it, oldArchive(8, emptyList()).inputStream()).message!!) }
     }
 }

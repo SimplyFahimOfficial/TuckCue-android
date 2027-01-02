@@ -18,6 +18,7 @@ import dev.tuckcue.app.storage.AiResult
 import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
+import dev.tuckcue.app.storage.PastResult
 import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.storage.Repository
 import dev.tuckcue.app.storage.Tags
@@ -387,6 +388,7 @@ class AiQueue(
             settings.model(provider) != job.model || !credentials.has(provider) || settings.mode != NetworkMode.CLOUD ||
             (job.auto && settings.consent != provider)
         if (stale) return@withWriteTransaction
+        online.result(job.itemId)?.let { online.insert(PastResult(0, it.itemId, it.provider, it.model, it.auto, it.createdAt, it.json)) }
         online.put(
             AiResult(
                 job.itemId, job.revision, job.provider, job.model, ResponseValidator.SCHEMA_VERSION, job.payloadHash,

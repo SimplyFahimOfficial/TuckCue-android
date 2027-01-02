@@ -227,7 +227,7 @@ fun AiSection(viewModel: MainViewModel, online: OnlineViewModel, item: Item, rea
     var removing by rememberSaveable(item.id) { mutableStateOf(false) }
     if (removing) {
         ConfirmDialog(
-            "Remove AI results?", "The AI summary and details are removed. The item itself stays.", "Remove",
+            "Remove AI results?", "The AI summary and details are removed. The item and any earlier results stay.", "Remove",
             onDismiss = { removing = false },
         ) { online.act { ai.removeResult(item.id); null } }
     }
@@ -278,6 +278,41 @@ fun AiSection(viewModel: MainViewModel, online: OnlineViewModel, item: Item, rea
         )
         if (mode == NetworkMode.CLOUD) {
             OutlinedButton(onClick = { viewModel.open(Route.analyse(item.id)) }) { Text("Analyse with AI…") }
+        }
+    }
+    PastResults(online, item.id)
+}
+
+/** Replies that a newer one replaced, each with who made it and when, until the owner deletes it. */
+@Composable
+private fun PastResults(online: OnlineViewModel, itemId: Long) {
+    val past by remember(itemId) { online.history(itemId) }.collectAsStateWithLifecycle(emptyList())
+    var open by rememberSaveable(itemId) { mutableStateOf(false) }
+    var deleting by rememberSaveable(itemId) { mutableStateOf<Long?>(null) }
+    if (past.isEmpty()) return
+    deleting?.let { id ->
+        ConfirmDialog("Delete this earlier result?", "It cannot be brought back.", "Delete", onDismiss = { deleting = null }) {
+            online.deletePast(id)
+        }
+    }
+    TextButton(onClick = { open = !open }) { Text(if (open) "Hide earlier results" else "Earlier results (${past.size})") }
+    if (!open) return
+    past.forEach { result ->
+        val provider = ProviderId.entries.find { it.name == result.provider }?.label ?: result.provider
+        val extraction = remember(result.json) { online.extraction(result.json) }
+        Panel(onClick = null) {
+            Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                Text(
+                    "$provider · ${result.model.substringAfterLast('/')} · ${format(result.createdAt)}",
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                Text(
+                    extraction?.let { listOfNotNull(it.shortSummary, it.detailedSummary).joinToString("\n\n") }.orEmpty()
+                        .ifEmpty { "No summary in this result." },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                TextButton(onClick = { deleting = result.id }) { Text("Delete") }
+            }
         }
     }
 }

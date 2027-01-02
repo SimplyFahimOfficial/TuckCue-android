@@ -102,6 +102,24 @@ data class AiResult(
     val createdAt: Long,
 )
 
+/** An earlier reply for an item, kept when a newer one replaced it until the owner deletes it. */
+@Serializable
+@Entity(
+    tableName = "ai_history",
+    foreignKeys = [ForeignKey(Item::class, ["id"], ["itemId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index("itemId")],
+)
+data class PastResult(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val itemId: Long,
+    val provider: String,
+    val model: String,
+    /** Made from the public page alone, so a change to the owner's words does not remove it. */
+    val auto: Boolean,
+    val createdAt: Long,
+    val json: String,
+)
+
 /** What TuckCue itself sent. The provider's own counters are not visible to it. */
 @Entity(tableName = "usage", primaryKeys = ["day", "provider"])
 data class Usage(
@@ -244,6 +262,24 @@ interface OnlineDao {
 
     @Query("DELETE FROM ai_results WHERE itemId = :itemId")
     suspend fun dropResult(itemId: Long)
+
+    @Insert suspend fun insert(past: PastResult)
+
+    @Query("SELECT * FROM ai_history WHERE itemId = :itemId ORDER BY createdAt DESC, id DESC")
+    suspend fun history(itemId: Long): List<PastResult>
+
+    @Query("SELECT * FROM ai_history WHERE itemId = :itemId ORDER BY createdAt DESC, id DESC")
+    fun observeHistory(itemId: Long): Flow<List<PastResult>>
+
+    @Query("DELETE FROM ai_history WHERE id = :id")
+    suspend fun dropPast(id: Long)
+
+    /** Those that may quote the owner's own words or files. */
+    @Query("DELETE FROM ai_history WHERE itemId = :itemId AND auto = 0")
+    suspend fun dropOwnHistory(itemId: Long)
+
+    @Query("UPDATE ai_history SET itemId = :to WHERE itemId = :from")
+    suspend fun moveHistory(from: Long, to: Long)
 
     @Query("SELECT * FROM usage WHERE day = :day AND provider = :provider")
     suspend fun usage(day: Long, provider: String): Usage?

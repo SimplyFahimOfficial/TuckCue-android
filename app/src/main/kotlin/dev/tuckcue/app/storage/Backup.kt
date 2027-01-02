@@ -70,6 +70,8 @@ private data class KnowledgeRecord(
     val turn: ChatTurn? = null,
     /** Item id, when it was shown and whether it was dismissed. */
     val resurfaced: Triple<Long, Long, Boolean>? = null,
+    val past: PastResult? = null,
+    val alias: SearchAlias? = null,
 )
 
 /** What an export could not include, so it is never reported as complete when it is not. */
@@ -78,7 +80,7 @@ data class ExportReport(val unreadableFiles: Int, val addedSinceStart: Int, val 
 /**
  * Portable archive: header, then a Tink streaming-AEAD ciphertext of a ZIP holding the version, one
  * entry per item followed by its file and cover, retrieved pages, AI results, what the owner built on top
- * (details, links and blockers, saved searches, cards, plans, transcripts and assistant history) and the reminders.
+ * (details, links and blockers, saved searches, search aliases, cards, plans, transcripts, earlier AI results and assistant history) and the reminders.
  * Items are streamed one at a time, so the archive size is not bounded by memory. Provider keys, queued
  * requests, imports and preview pictures are never included. The key comes from the passphrase (PBKDF2-HMAC-SHA256),
  * never from the phone's Keystore. The header is authenticated.
@@ -257,9 +259,11 @@ class Backup(
             knowledge.entry(id)?.let { write(KnowledgeRecord(entry = it)) }
             knowledge.cards(id).forEach { write(KnowledgeRecord(card = it)) }
             knowledge.segments(id).forEach { write(KnowledgeRecord(segment = it)) }
+            repository.online.history(id).forEach { write(KnowledgeRecord(past = it)) }
         }
         knowledge.relations().filter { it.fromId in included && it.toId in included }.forEach { write(KnowledgeRecord(relation = it)) }
         knowledge.savedSearches().forEach { write(KnowledgeRecord(search = it)) }
+        knowledge.aliases().forEach { write(KnowledgeRecord(alias = it)) }
         knowledge.planEntries().filter { it.itemId == null || it.itemId in included }.forEach { write(KnowledgeRecord(plan = it)) }
         knowledge.turns().forEach { write(KnowledgeRecord(turn = it)) }
         knowledge.resurfaced().filter { it.itemId in included }
@@ -283,6 +287,7 @@ class Backup(
         val cards = knowledge.cardUuids().toHashSet()
         val plans = knowledge.planEntries().map { it.uuid }.toHashSet()
         val turns = knowledge.turns().map { it.createdAt to it.question }.toHashSet()
+        val aliases = knowledge.aliases().mapTo(HashSet()) { it.word }
         val touched = HashSet<Long>()
         for (record in records) {
             record.entry?.let { entry ->
@@ -319,6 +324,9 @@ class Backup(
                 knowledge.insert(relation.copy(id = 0, fromId = from, toId = to))
             }
             record.search?.let { if (searches.add(it.uuid)) knowledge.insert(it.copy(id = 0)) }
+            record.past?.let { past -> added[past.itemId]?.let { repository.online.insert(past.copy(id = 0, itemId = it)) } }
+            // The words already on this phone are kept as they are.
+            record.alias?.let { if (aliases.add(it.word)) knowledge.put(it) }
             record.plan?.let { plan ->
                 val item = plan.itemId?.let { all[it] }
                 if ((plan.itemId == null || item != null) && plans.add(plan.uuid)) {
@@ -646,8 +654,8 @@ class Backup(
         // 3 added the owner's corrections, and tags, favourites and repeating tasks on items. 4 added
         // retrieved pages and AI results. 5 added structured details, links, saved searches, study
         // cards, plans, transcripts and assistant history. 6 added start days, custom fields, covers,
-        // blockers and the order within collections.
-        private const val VERSION = 6
+        // blockers and the order within collections. 7 added earlier AI results and search aliases.
+        private const val VERSION = 7
         private const val COVER = "cover/item/"
         private const val COLLECTION_COVER = "cover/collection/"
         private const val KNOWLEDGE = "knowledge/"

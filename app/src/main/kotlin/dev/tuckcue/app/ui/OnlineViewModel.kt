@@ -23,6 +23,7 @@ import dev.tuckcue.app.storage.AiResult
 import dev.tuckcue.app.storage.BatchProgress
 import dev.tuckcue.app.storage.Failure
 import dev.tuckcue.app.storage.Item
+import dev.tuckcue.app.storage.PastResult
 import dev.tuckcue.app.storage.PendingRequest
 import dev.tuckcue.app.storage.Source
 import dev.tuckcue.app.storage.Tags
@@ -65,6 +66,13 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
 
     fun result(id: Long): Flow<AiResult?> = whenReady { app.repository.online.observeResult(id) }
 
+    fun history(id: Long): Flow<List<PastResult>> = whenReady { app.repository.online.observeHistory(id) }
+
+    fun deletePast(id: Long) = act {
+        app.repository.online.dropPast(id)
+        null
+    }
+
     fun job(id: Long): Flow<AiJob?> = whenReady { app.repository.online.observeJob(id) }
 
     fun usage(provider: ProviderId): Flow<Usage?> =
@@ -74,8 +82,9 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
 
     val pending: Flow<List<PendingRequest>> = whenReady { app.repository.online.observePending() }
 
-    fun extraction(result: AiResult): AiExtraction? =
-        runCatching { Json.decodeFromString(AiExtraction.serializer(), result.json) }.getOrNull()
+    fun extraction(result: AiResult): AiExtraction? = extraction(result.json)
+
+    fun extraction(json: String): AiExtraction? = runCatching { Json.decodeFromString(AiExtraction.serializer(), json) }.getOrNull()
 
     /** Outlives the screen, so leaving does not abandon it. A returned string is shown to the owner. */
     fun act(block: suspend Online.() -> String?) {
