@@ -186,6 +186,9 @@ private suspend fun readValues(knowledge: KnowledgeViewModel, itemId: Long): Map
                 "$price $currency".trim() to mapOf("price" to price, "currency" to currency)
             },
             "address" to facts.filter { it.type == FactType.ADDRESS }.map { it.text to mapOf("address" to it.text) },
+            "latitude" to listOfNotNull(
+                items.get(itemId)?.let { Places.fromLink("${it.sourceUrl.orEmpty()}\n${it.body}\n${it.extractedText}") },
+            ).map { (lat, lon) -> "$lat, $lon" to mapOf("latitude" to lat, "longitude" to lon) },
             "date" to facts.filter { it.type == FactType.DATE }.map {
                 val date = LocalDate.ofEpochDay(it.value).toString()
                 date to mapOf("date" to date)
@@ -314,7 +317,8 @@ private fun CatalogDialog(
                         Panel(onClick = null) {
                             Column(Modifier.padding(Space.m)) {
                                 Text(candidate.title, style = MaterialTheme.typography.titleSmall)
-                                val facts = listOf(candidate.creator, candidate.year, candidate.about).filter { it.isNotEmpty() }
+                                val runtime = candidate.runtime.takeIf { it.isNotEmpty() }?.let { "$it min" }.orEmpty()
+                                val facts = listOf(candidate.creator, candidate.year, runtime, candidate.about).filter { it.isNotEmpty() }
                                 if (facts.isNotEmpty()) Text(facts.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                                 Text("${catalog.label}, ${LocalDate.now()}", style = MaterialTheme.typography.labelSmall)
                                 TextButton(onClick = { use(candidate) }) { Text("Fill empty details") }
