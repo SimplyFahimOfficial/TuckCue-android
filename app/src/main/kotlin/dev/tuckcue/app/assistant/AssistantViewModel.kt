@@ -5,7 +5,9 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.tuckcue.app.App
+import androidx.room3.withWriteTransaction
 import dev.tuckcue.app.analysis.AnalysisWorker
+import dev.tuckcue.app.extract.LocalFacts
 import dev.tuckcue.app.planning.Organizer
 import dev.tuckcue.app.network.NetworkMode
 import dev.tuckcue.app.storage.ChatTurn
@@ -121,8 +123,12 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         val current = state.value
         val answer = current.answer ?: return
         work {
-            val cited = current.cloud?.cited?.map { it.itemId }.orEmpty().ifEmpty { answer.hits.map { it.item.id } }
-            val note = Organizer(app.repository).noteFrom(current.question, noteText(answer, current.cloud), cited, System.currentTimeMillis())
+            val cited = current.cloud?.cited?.map { it.itemId } ?: answer.hits.map { it.item.id }
+            // Marked in the same transaction, so analysis never sees the quotations as the owner's own words.
+            val note = app.repository.db.withWriteTransaction {
+                val saved = Organizer(app.repository).noteFrom(current.question, noteText(answer, current.cloud), cited, System.currentTimeMillis())
+                saved.copy(meta = LocalFacts.SAVED_ANSWER).also { app.repository.update(it) }
+            }
             AnalysisWorker.enqueue(app, note.id)
             withContext(Dispatchers.Main) { open(note.id) }
         }
@@ -266,18 +272,26 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         private const val SOURCES_SHOWN = 5
         private const val MAX_SCOPE = 200
 
-        /** The answer with the words it rests on, so the note stands by itself. */
+        /**
+         * The answer with the words it rests on, so the note stands by itself. A cloud answer keeps only the
+         * sources it cites.
+         */
         fun noteText(answer: Answer, cloud: CloudAnswer?): String = buildString {
             appendLine(answer.headline)
             answer.note?.let { appendLine(it) }
-            cloud?.let { appendLine("\nFrom ${it.origin}. Check it against the sources.\n${it.text}") }
-            answer.summary.filter { it.sentences.isNotEmpty() }.forEach { part ->
+            cloud?.let {
+                appendLine("\nFrom ${it.origin}. Check it against the sources.\n${it.text}")
+                if (!it.enough) appendLine("The provider said the excerpts do not fully answer this.")
+            }
+            val cited = cloud?.cited?.mapTo(HashSet()) { it.itemId }
+            val hits = answer.hits.filter { cited == null || it.item.id in cited }
+            answer.summary.filter { it.sentences.isNotEmpty() && (cited == null || it.item.id in cited) }.forEach { part ->
                 appendLine("\n${part.item.title}")
                 part.sentences.forEach { appendLine("• $it") }
             }
             answer.planned.forEach { appendLine("• $it") }
-            if (answer.hits.isNotEmpty()) appendLine("\nSources")
-            answer.hits.forEach { hit ->
+            if (hits.isNotEmpty()) appendLine("\nSources")
+            hits.forEach { hit ->
                 appendLine("• ${hit.item.title}")
                 hit.quote?.let { appendLine("  “${it.trim()}”") }
             }

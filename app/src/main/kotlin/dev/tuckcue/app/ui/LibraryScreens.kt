@@ -45,6 +45,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -280,6 +282,9 @@ private fun InterpretedFilters(viewModel: MainViewModel, state: ListState) {
                 )
             }
         }
+    }
+    state.notes?.let {
+        Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall)
     }
     state.planned.forEach { Text("From your plans: $it", style = MaterialTheme.typography.bodyMedium) }
 }

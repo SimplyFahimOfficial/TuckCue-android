@@ -22,6 +22,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /** How a finished file copy was recorded: as the item itself, or folded into an identical one. */
 data class Completed(val item: Item, val duplicate: Boolean)
@@ -843,28 +845,32 @@ class Repository(
     /** Where each result matched, for showing under it. A title-only match has none. */
     suspend fun snippets(query: SearchQuery, results: List<Item>): Map<Long, Snippet> {
         if (query.matched.isEmpty()) return emptyMap()
+        val finder = Snippet.Finder(query.matched)
         return results.mapNotNull { item ->
+            // A newer search cancels this one between items.
+            currentCoroutineContext().ensureActive()
             val page = if (item.linkState == null) null else online.source(item.id)
             val own = listOf(item.body, item.extractedText, item.sourceUrl.orEmpty(), item.summary, page?.description.orEmpty(), page?.article.orEmpty()) +
                 EntryFields.read(item.custom).map { "${it.key}: ${it.value}" }
-            val segments = knowledge.segments(item.id)
-            val snippet = Snippet.of(listOf(item.body), query.matched)
+            // An AI's reading of a picture is never quoted as the item's own words, as in [Assistant.textOf].
+            val segments = knowledge.segments(item.id).filter { it.kind != SegmentKind.VISION || it.edited }
+            val snippet = finder.snippet(listOf(item.body))
                 // Before the extracted text, which repeats transcripts and pages without saying where they are.
-                ?: segments.firstNotNullOfOrNull { placedSnippet(it, query.matched) }
-                ?: Snippet.of(own, query.matched)
-                ?: Snippet.of(library.attachments(item.id).map { it.extractedText.orEmpty() }, query.matched)
-                ?: Snippet.of(segments.map { it.text }, query.matched)
-                ?: Snippet.of(studyAndPlanText(item.id), query.matched)
+                ?: segments.firstNotNullOfOrNull { placedSnippet(it, finder) }
+                ?: finder.snippet(own)
+                ?: finder.snippet(library.attachments(item.id).map { it.extractedText.orEmpty() })
+                ?: finder.snippet(segments.map { it.text })
+                ?: finder.snippet(studyAndPlanText(item.id))
             snippet?.let { item.id to it }
         }.toMap()
     }
 
     /** A match inside a page or a recording, led by "Page N" or its time. */
-    private fun placedSnippet(segment: ContentSegment, terms: List<String>): Snippet? {
+    private fun placedSnippet(segment: ContentSegment, finder: Snippet.Finder): Snippet? {
         val place = segment.page?.let { "Page $it" }
             ?: segment.startMs?.let { "${it / 60_000}:${"%02d".format(it / 1000 % 60)}" }
             ?: return null
-        val found = Snippet.of(listOf(segment.text), terms) ?: return null
+        val found = finder.snippet(listOf(segment.text)) ?: return null
         val lead = "$place · "
         return Snippet(lead + found.text, found.highlights.map { it.first + lead.length..it.last + lead.length })
     }

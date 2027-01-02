@@ -94,6 +94,8 @@ data class ListState(
     val snippets: Map<Long, Snippet> = emptyMap(),
     /** The list was cut off at its current length. */
     val more: Boolean = false,
+    /** Why some results are weaker than asked for, or what a filter could not judge. */
+    val notes: String? = null,
 )
 
 private const val PAGE = 60
@@ -445,21 +447,18 @@ class MainViewModel @JvmOverloads constructor(
         }
         // The one-row page only reports that something changed, so the search runs again.
         return combine(app.repository.reminders.observeSearchable(), removedFilters, ::Pair).mapLatest { (_, removed) ->
-            val (query, results, chips) = Assistant(app.repository).library(text, limit, folderId, collectionId, removed)
+            val (query, results, chips, note) = Assistant(app.repository).library(text, limit, folderId, collectionId, removed)
             val snippets = app.repository.snippets(query, results)
             found = snippets
-            val about = listOfNotNull(
-                "No item has every word; these are the closest.".takeIf { query.match == SearchQuery.Match.CLOSEST },
-                query.describe().ifEmpty { null },
-            ).joinToString(" ")
+            val notes = listOfNotNull(query.caveat(), note).joinToString(" ").ifEmpty { null }
             val planned = if (folderId == null && collectionId == null && chips.isEmpty()) {
                 app.repository.planMatches(query.terms)
             } else {
                 emptyList()
             }
             ListState(
-                results, about, searching = true, loading = false, snippets = snippets, more = results.size >= limit,
-                chips = chips, planned = planned,
+                results, query.describe(), searching = true, loading = false, snippets = snippets, more = results.size >= limit,
+                chips = chips, planned = planned, notes = notes,
             )
         }
     }

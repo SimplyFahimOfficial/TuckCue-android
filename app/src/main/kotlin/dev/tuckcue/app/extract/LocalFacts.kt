@@ -12,6 +12,9 @@ import java.time.ZoneId
 
 /** Everything read out of an item: its own text, the text of its file, and of its added files. */
 object LocalFacts {
+    /** [Item.meta] of a saved answer. Its words are quotations, so no facts are read from them. */
+    const val SAVED_ANSWER = "Saved answer"
+
     /** Below this the text of a picture is shown as uncertain. */
     const val HARD_TO_READ = "The text was hard to read. Check dates and amounts against the original."
 
@@ -27,7 +30,7 @@ object LocalFacts {
     )
 
     fun of(item: Item, extractedText: String = item.extractedText, hardToRead: Boolean = item.analysisNote == HARD_TO_READ): List<Fact> =
-        read(item, own(item), low = false, actionsFrom = Markdown.openText(own(item)), owners = true) +
+        if (item.meta == SAVED_ANSWER) emptyList() else read(item, own(item), low = false, actionsFrom = Markdown.openText(own(item)), owners = true) +
             read(item, extractedText, low = hardToRead, actionsFrom = extractedText, owners = false)
 
     fun ofAttachments(item: Item, attachments: List<Attachment>): List<Fact> = attachments.flatMap {
