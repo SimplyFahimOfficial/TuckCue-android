@@ -60,6 +60,10 @@ object EntryTypes {
     fun label(type: EntryType, fields: Map<String, String>): String =
         fields[CATEGORY]?.takeIf { type == EntryType.CUSTOM && it.isNotBlank() } ?: type.label
 
+    /** Owner-named categories in alphabetical order; names that differ only in case are one shelf. */
+    fun <T> shelves(rows: List<T>, name: (T) -> String): List<Pair<String, List<T>>> =
+        rows.groupBy { name(it).lowercase() }.toSortedMap().values.map { name(it.first()) to it }
+
     /** Why [value] cannot be saved for [key], or null. Blank is always allowed. */
     fun problem(key: String, value: String, fields: Map<String, String>): String? {
         val text = value.trim()

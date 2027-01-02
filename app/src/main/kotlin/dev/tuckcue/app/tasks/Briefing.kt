@@ -213,7 +213,8 @@ object Briefing {
         val open = PendingIntent.getActivity(
             context, 1,
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(MainActivity.EXTRA_ROUTE, "study"),
+                // Extras do not tell two PendingIntents apart, and reminder 1 uses this request code too.
+                .setData(Uri.parse("tuckcue://study")).putExtra(MainActivity.EXTRA_ROUTE, "study"),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         notifications.notify(

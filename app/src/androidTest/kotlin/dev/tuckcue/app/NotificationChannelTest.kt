@@ -2,7 +2,9 @@ package dev.tuckcue.app
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -14,6 +16,7 @@ import dev.tuckcue.app.tasks.Briefing
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -57,6 +60,12 @@ class NotificationChannelTest {
                 Briefing.deliver(targetContext, library.db, day.atTime(9, 0))
                 eventually { studying() != null }
                 assertEquals("study", studying()!!.channelId)
+                // The alert of reminder 1 has the same request code and screen; they must stay two intents.
+                val reminderOne = PendingIntent.getActivity(
+                    targetContext, 1, Intent(targetContext, MainActivity::class.java),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                assertNotEquals(reminderOne, studying()!!.contentIntent)
                 assertEquals("1 study card is due.", studying()!!.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
                 // It is the only thing asked for, so nothing else is posted.
                 assertNull(posted())

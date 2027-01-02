@@ -194,4 +194,11 @@ class PlanningUnitsTest {
         assertEquals(listOf("meals", "Trip"), Organizer.planOrder(listOf(entry("Trip", 0), entry("meals", 3))))
         assertEquals(listOf("Trip", "Meals"), Organizer.planOrder(listOf(entry("Meals", 100_000), entry("Trip", 2))))
     }
+
+    @Test
+    fun categoriesDifferingOnlyInCaseShareAShelfAndLoseNothing() {
+        val shelves = EntryTypes.shelves(listOf("Plants" to 1, "Bikes" to 2, "plants" to 3)) { it.first }
+        assertEquals(listOf("Bikes", "Plants"), shelves.map { it.first })
+        assertEquals(listOf(1, 3), shelves.last().second.map { it.second })
+    }
 }

@@ -442,7 +442,8 @@ class ShareActivity : ComponentActivity() {
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.End)) {
                     if (state.done && state.results.any { !it.duplicate }) {
-                        TextButton(onClick = { viewModel.setNote(""); viewModel.undo(); finish() }) { Text("Undo") }
+                        // Not during a retry, which would save its file after the others were removed.
+                        TextButton(enabled = !state.retrying, onClick = { viewModel.setNote(""); viewModel.undo(); finish() }) { Text("Undo") }
                     }
                     if (state.opened || state.done) {
                         Button(onClick = { finish() }) { Text(if (state.done) "Done" else "Hide") }
