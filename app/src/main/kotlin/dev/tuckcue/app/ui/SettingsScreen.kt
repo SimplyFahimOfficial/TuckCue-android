@@ -170,7 +170,7 @@ fun SettingsScreen(viewModel: MainViewModel, pickers: Pickers, activity: Activit
             SectionHeader("Library care")
             ActionRow("Import links or bookmarks") { viewModel.open(Route.IMPORT) }
             ActionRow("Find duplicates") { viewModel.open(Route.DUPLICATES) }
-            SearchWords(viewModel)
+            ActionRow("Your search words") { viewModel.open(Route.SEARCH_WORDS) }
             ActionRow("Rebuild search index", onClick = viewModel::rebuildIndex)
         }
         item {

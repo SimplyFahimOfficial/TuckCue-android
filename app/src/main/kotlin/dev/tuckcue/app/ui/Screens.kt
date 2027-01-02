@@ -413,6 +413,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.Destination(
         Route.TRASH -> TrashScreen(viewModel)
         Route.ABOUT -> AboutScreen(viewModel)
         Route.DUPLICATES -> DuplicatesScreen(viewModel)
+        Route.SEARCH_WORDS -> SearchWordsScreen(viewModel)
         Route.INTELLIGENCE -> IntelligenceScreen(viewModel, online)
         Route.IMPORT -> ImportScreen(viewModel, online, pickers)
         Route.RECORD -> RecordScreen(viewModel)

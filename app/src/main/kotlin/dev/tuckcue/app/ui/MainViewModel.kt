@@ -182,6 +182,7 @@ object Route {
     const val TRASH = "trash"
     const val ABOUT = "about"
     const val DUPLICATES = "duplicates"
+    const val SEARCH_WORDS = "words"
     const val ITEM = "item/"
     const val EDIT = "edit/"
     const val FOLDER = "folder/"
