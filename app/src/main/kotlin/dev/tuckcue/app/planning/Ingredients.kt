@@ -107,6 +107,28 @@ object Ingredients {
         "सवा" to 0.25, "साढ़े" to 0.5, "पौने" to -0.25, "সোয়া" to 0.25, "সাড়ে" to 0.5, "পৌনে" to -0.25,
     ).associate { nfc(it.first) to it.second }
 
+    private val CONNECTORS =
+        words(listOf("से लेकर", "से", "या फिर", "या", "अथवा", "और", "থেকে", "বা", "অথবা", "কিংবা", "আর").map(::nfc))
+
+    /** A number word, with a Bengali counting suffix if it has one. */
+    private val NUMBERED = "(?:${
+        words(
+            NUMBER_WORDS.keys + SHIFTS.keys + listOf(
+                "छह", "छः", "सात", "आठ", "नौ", "दस", "बारह", "पंद्रह", "बीस", "पच्चीस", "तीस", "चालीस", "पचास", "साठ",
+                "सत्तर", "अस्सी", "नब्बे", "सौ", "हज़ार", "हजार", "लाख", "चौथाई", "तिहाई",
+                "ছয়", "সাত", "আট", "নয়", "দশ", "বারো", "পনেরো", "কুড়ি", "বিশ", "পঁচিশ", "তিরিশ", "ত্রিশ", "চল্লিশ",
+                "পঞ্চাশ", "ষাট", "সত্তর", "আশি", "নব্বই", "শো", "হাজার", "লাখ", "চতুর্থাংশ",
+            ).map(::nfc),
+        )
+    })(?:টা|টে|টি|টো)?(?![\\p{L}\\p{M}])"
+
+    // A number word after the amount, as in "चार पाँच" or "एक से दो": the first number alone would be wrong.
+    private val MORE_SPOKEN = Regex("^ ?(?:(?:$CONNECTORS) )?$NUMBERED")
+
+    // After a measure a number word may be part of a name ("পাঁচ ফোড়ন"), unless joined on or measured itself.
+    private val SECOND_SPOKEN =
+        Regex("^(?:(?:$CONNECTORS) $NUMBERED|$NUMBERED ?(?:सौ|শো|${words(UNITS.keys)})(?![\\p{L}\\p{M}]))")
+
     private val SPOKEN = Regex(
         "^(?:(${words(SHIFTS.keys)}) )?(${words(NUMBER_WORDS.keys)}|\\d{1,4}(?:\\.\\d{1,2})?)(?: ?(${words(listOf("सौ", "শো"))}))?(?= |$)",
     )
@@ -158,7 +180,11 @@ object Ingredients {
         val from = value(low.groupValues)?.takeIf { it > 0 } ?: return null
         val rest = text.substring(low.range.last + 1)
         val to = TO.find(rest) ?: return null
-        val high = parse(rest.substring(to.value.length)) ?: return null
+        val upper = rest.substring(to.value.length)
+        // "दो से तीन सौ" is two to three hundred, not two to 300.
+        fun hundreds(part: String) = SPOKEN.find(part)?.groups?.get(3) != null
+        if (hundreds(upper) && !hundreds(clean(line))) return null
+        val high = parse(upper) ?: return null
         return high.quantity?.takeIf { it > from }?.let { from to high }
     }
 
@@ -171,9 +197,11 @@ object Ingredients {
         val number = NUMBER.find(text) ?: return asWritten
         val quantity = value(number.groupValues)?.takeIf { it > 0 } ?: return asWritten
         var rest = text.substring(number.range.last + 1)
-        if (MORE.containsMatchIn(rest)) return asWritten
+        if (MORE.containsMatchIn(rest) || MORE_SPOKEN.containsMatchIn(rest)) return asWritten
         val word = UNIT.find(rest)
         var unit = word?.let { UNITS[it.groupValues[1].lowercase()] }.orEmpty()
+        // After "सौ" only a measure is sure: "दो सौ पच्चीस" goes on being a number.
+        if (unit.isEmpty() && SPOKEN.find(written)?.groups?.get(3) != null) return asWritten
         // "2nd", "2%" or "1/2-inch" are not amounts of anything.
         if (unit.isEmpty() && rest.isNotEmpty() && rest[0] != ' ' && rest[0] != '(') return asWritten
         // "2 cans 400 g" counts cans, so one weight there is only their size, unless it is joined on as something else.
@@ -183,7 +211,7 @@ object Ingredients {
         if (weights.isNotEmpty() && !size) return asWritten
         if (unit.isNotEmpty()) {
             var after = rest.substring(word!!.range.last + 1).trim()
-            if (MORE.containsMatchIn(after) || after.startsWith("/")) return asWritten
+            if (MORE.containsMatchIn(after) || SECOND_SPOKEN.containsMatchIn(after) || after.startsWith("/")) return asWritten
             // "1 cup (240 ml) milk" says the amount twice; "1 tin (400 g)" gives a size, which stays.
             if (measured(unit)) EQUIVALENT.find(after)?.takeIf { it.range.first == 0 }?.let { after = after.substring(it.value.length).trim() }
             // "6 cloves" alone is the spice; "200 g" of nothing is kept as written.
