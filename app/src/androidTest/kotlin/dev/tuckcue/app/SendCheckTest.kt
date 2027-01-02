@@ -312,6 +312,7 @@ class SendCheckTest {
         val other = note()
         approveText(item)
         val request = job(item.id)!!.requestId
+        val added = repository.attach(item.id, repository.attachments.write("synthetic".byteInputStream()), "a.txt", "text/plain")!!
         val changes: Map<String, suspend () -> Unit> = linkedMapOf(
             "cancel" to { online.ai.cancel(item.id, request) },
             "clear text queue" to { online.ai.clear() },
@@ -321,6 +322,7 @@ class SendCheckTest {
             "drop retrieval" to { online.retriever.drop(Source(item.id, LinkState.AWAITING, url = url), "") },
             "move to a folder" to { repository.modify(item.id) { it.copy(folderId = null) }; Unit },
             "folder changed" to { repository.dropChangedJobs() },
+            "remove a file" to { repository.detach(added.id) },
             "merge" to { assertTrue(repository.merge(item.id, other.id, time)) },
             "trash" to { repository.trash(item.id, time) },
             "delete" to { repository.delete(item.id) },

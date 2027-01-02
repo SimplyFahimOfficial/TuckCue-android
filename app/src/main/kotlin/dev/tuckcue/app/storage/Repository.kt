@@ -753,8 +753,9 @@ class Repository(
     }
 
     suspend fun detach(attachmentId: Long) {
-        val unused = db.withWriteTransaction {
-            val row = library.attachment(attachmentId) ?: return@withWriteTransaction null
+        // A request approved with this file must not leave after it is removed.
+        val unused = withdrawing {
+            val row = library.attachment(attachmentId) ?: return@withdrawing null
             library.deleteAttachment(attachmentId)
             dropRequests(row.itemId)
             knowledge.dropSegmentsOfFile(row.itemId, attachmentId)
