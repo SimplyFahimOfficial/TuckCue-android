@@ -171,6 +171,8 @@ data class BatchProgress(
     val saved: Int,
     val duplicates: Int,
     val failed: Int,
+    /** Entries that are shared files, not links. Only their rows can be opened; there is no address to retry. */
+    val files: Int,
     /** Saved links still waiting for their page. */
     val retrieving: Int,
     /** Saved links whose page could not be had. */
@@ -316,7 +318,7 @@ interface OnlineDao {
     @Query("UPDATE import_entries SET state = 'SKIPPED', note = 'Cancelled.' WHERE batchId = :batchId AND state = 'PENDING'")
     suspend fun skipPending(batchId: Long)
 
-    @Query("UPDATE import_entries SET state = 'PENDING', note = '' WHERE batchId = :batchId AND state = 'FAILED'")
+    @Query("UPDATE import_entries SET state = 'PENDING', note = '' WHERE batchId = :batchId AND state = 'FAILED' AND url != ''")
     suspend fun retryFailed(batchId: Long)
 
     /** Marks running imports with nothing left to save as done. */
@@ -330,7 +332,7 @@ interface OnlineDao {
         "SELECT b.id, b.name, b.state, count(e.id) AS total, " +
             "coalesce(sum(e.state = 'PENDING'), 0) AS pending, coalesce(sum(e.state = 'SAVED'), 0) AS saved, " +
             "coalesce(sum(e.state = 'DUPLICATE'), 0) AS duplicates, coalesce(sum(e.state = 'FAILED'), 0) AS failed, " +
-            "coalesce(sum(s.pending), 0) AS retrieving, " +
+            "coalesce(sum(e.url = ''), 0) AS files, coalesce(sum(s.pending), 0) AS retrieving, " +
             "coalesce(sum(NOT s.pending AND s.state IN ('FAILED', 'AUTH_REQUIRED', 'UNSUPPORTED')), 0) AS unretrieved " +
             // A duplicate points at an item this import did not fetch, so only its own saves are counted.
             "FROM import_batches b LEFT JOIN import_entries e ON e.batchId = b.id " +

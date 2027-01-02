@@ -37,6 +37,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tuckcue.app.storage.BatchProgress
 import dev.tuckcue.app.storage.BatchState
+import dev.tuckcue.app.storage.EntryState
+import dev.tuckcue.app.storage.ImportEntry
 import dev.tuckcue.app.storage.Failure
 import androidx.compose.material3.AlertDialog
 import androidx.compose.foundation.lazy.LazyColumn
@@ -54,6 +56,7 @@ fun ImportScreen(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pic
     var pasted by online.pasted
     var excluded by online.excluded
     var report by remember { mutableStateOf<List<Failure>?>(null) }
+    var files by remember { mutableStateOf<List<ImportEntry>?>(null) }
     val table by online.table.collectAsStateWithLifecycle()
     fun show(problems: List<RowProblem>) {
         report = problems.map { Failure("Row ${it.row}" + if (it.value.isEmpty()) "" else ": ${it.value}", it.reason) }
@@ -138,7 +141,25 @@ fun ImportScreen(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pic
         }
         if (batches.isNotEmpty()) item { SectionHeader("Imports") }
         items(batches, key = { "batch${it.id}" }) { batch ->
-            Batch(online, batch) { online.showReport(batch.id) { report = it } }
+            Batch(online, batch, onFiles = { online.showFiles(batch.id) { files = it } }) {
+                online.showReport(batch.id) { report = it }
+            }
+        }
+    }
+    files?.let { entries ->
+        ChoiceDialog("Shared together", onDismiss = { files = null }) {
+            entries.forEach { entry ->
+                ActionRow(
+                    entry.title + " · " + when (entry.state) {
+                        EntryState.FAILED -> "not saved: ${entry.note}"
+                        EntryState.DUPLICATE -> "already saved"
+                        else -> "saved"
+                    },
+                ) {
+                    files = null
+                    entry.itemId?.let { viewModel.open(Route.item(it)) }
+                }
+            }
         }
     }
     report?.let { failures ->
@@ -232,7 +253,7 @@ private fun ColumnPicker(field: String, columns: List<String>, chosen: Int, opti
 }
 
 @Composable
-private fun Batch(online: OnlineViewModel, batch: BatchProgress, onReport: () -> Unit) {
+private fun Batch(online: OnlineViewModel, batch: BatchProgress, onFiles: () -> Unit, onReport: () -> Unit) {
     Panel(onClick = null) {
         Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
             Text(batch.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -262,7 +283,8 @@ private fun Batch(online: OnlineViewModel, batch: BatchProgress, onReport: () ->
                     TextButton(onClick = { online.act { imports.pause(batch.id); null } }) { Text("Pause") }
                 }
                 if (active) TextButton(onClick = { online.act { imports.cancel(batch.id); "Import cancelled. Saved links stay." } }) { Text("Cancel import") }
-                if (batch.failed + batch.unretrieved > 0) {
+                if (batch.files > 0) TextButton(onClick = onFiles) { Text("Files") }
+                if (batch.files == 0 && batch.failed + batch.unretrieved > 0) {
                     TextButton(onClick = { online.act { imports.retry(batch.id); startImport(); kick(); null } }) { Text("Retry failed") }
                     TextButton(onClick = onReport) { Text("Report") }
                 }

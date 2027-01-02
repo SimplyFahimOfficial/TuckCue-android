@@ -22,6 +22,7 @@ import dev.tuckcue.app.storage.AiJob
 import dev.tuckcue.app.storage.AiResult
 import dev.tuckcue.app.storage.BatchProgress
 import dev.tuckcue.app.storage.Failure
+import dev.tuckcue.app.storage.ImportEntry
 import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.PastResult
 import dev.tuckcue.app.storage.PendingRequest
@@ -162,6 +163,13 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     }
     var importName = "Pasted links"
         private set
+
+    fun showFiles(batch: Long, show: (List<ImportEntry>) -> Unit) {
+        viewModelScope.launch {
+            app.ready.await()
+            show(app.repository.online.entries(batch))
+        }
+    }
 
     fun showReport(batch: Long, show: (List<Failure>) -> Unit) {
         viewModelScope.launch {

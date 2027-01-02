@@ -9,9 +9,14 @@ import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
+import androidx.room3.withWriteTransaction
 import dev.tuckcue.app.extract.MediaTemp
 import dev.tuckcue.app.analysis.AnalysisPipeline
 import dev.tuckcue.app.storage.AnalysisStatus
+import dev.tuckcue.app.storage.BatchState
+import dev.tuckcue.app.storage.EntryState
+import dev.tuckcue.app.storage.ImportBatch
+import dev.tuckcue.app.storage.ImportEntry
 import dev.tuckcue.app.storage.CaptureStatus
 import dev.tuckcue.app.storage.FileTooLargeException
 import dev.tuckcue.app.storage.Item
@@ -40,6 +45,8 @@ import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
+import java.text.DateFormat
+import java.util.Date
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.SynchronousQueue
@@ -437,6 +444,43 @@ class Importer(
         }
         analyze(itemId)
         problems
+    }
+
+    /** Records which files arrived together, with how each one went, under Imports. Returns the record's id. */
+    suspend fun group(results: List<Saved>): Long = repository.db.withWriteTransaction {
+        val time = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(now()))
+        val batch = repository.online.insert(ImportBatch(name = "Shared files, $time", state = BatchState.DONE, createdAt = now()))
+        repository.online.insert(results.map { entry(batch, it) })
+        batch
+    }
+
+    private fun entry(batch: Long, saved: Saved): ImportEntry {
+        val failed = saved.item.captureStatus != CaptureStatus.SAVED
+        return ImportEntry(
+            batchId = batch, url = "", title = saved.item.title, folder = "", tags = "",
+            state = when {
+                failed -> EntryState.FAILED
+                saved.duplicate -> EntryState.DUPLICATE
+                else -> EntryState.SAVED
+            },
+            note = if (failed) saved.item.analysisNote else "", itemId = saved.item.id,
+        )
+    }
+
+    /**
+     * Tries one failed file of a share again, while its grant is still alive. The new row is there before
+     * the failed one goes, so nothing is lost if this is interrupted.
+     */
+    suspend fun retry(uri: Uri, mime: String?, caption: String?, failed: Saved, batch: Long?): Saved {
+        val saved = importUris(listOf(uri), mime, caption).single()
+        repository.db.withWriteTransaction {
+            if (batch != null) {
+                repository.online.entries(batch).find { it.itemId == failed.item.id }
+                    ?.let { repository.online.update(entry(batch, saved).copy(id = it.id)) }
+            }
+        }
+        repository.delete(failed.item.id)
+        return saved
     }
 
     private fun deleted(row: Item) =
