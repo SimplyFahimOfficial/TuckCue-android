@@ -48,6 +48,7 @@ import dev.tuckcue.app.storage.Item
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Privacy
 import dev.tuckcue.app.storage.Recurrence
+import dev.tuckcue.app.storage.SearchAlias
 import dev.tuckcue.app.storage.Reminder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -560,6 +561,14 @@ class MainViewModel @JvmOverloads constructor(
             id to state?.copy(facts = facts.filter { it.state != FactState.DISMISSED })
         }
     }
+
+    // ---- The owner's own search words
+
+    val aliases: StateFlow<List<SearchAlias>> = library(emptyList()) { app.repository.knowledge.observeAliases() }
+
+    fun saveAlias(alias: SearchAlias) = run { app.repository.knowledge.put(alias) }
+
+    fun removeAlias(word: String) = run { app.repository.knowledge.dropAlias(word) }
 
     // ---- What was read, and what to do about it
 

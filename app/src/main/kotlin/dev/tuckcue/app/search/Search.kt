@@ -7,6 +7,7 @@ import dev.tuckcue.app.extract.LocalAnalyzer
 import dev.tuckcue.app.storage.EntryStatus
 import dev.tuckcue.app.storage.EntryType
 import dev.tuckcue.app.storage.Item
+import dev.tuckcue.app.storage.SearchAlias
 import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.TuckCueDatabase
 import java.math.BigDecimal
@@ -312,6 +313,9 @@ interface SearchIndex {
 
     /** Indexed words of these lengths, without sound keys or anything with a digit. */
     suspend fun vocabulary(from: Int, to: Int): List<String>
+
+    /** The owner's own words for words. */
+    suspend fun aliases(): List<SearchAlias> = emptyList()
 }
 
 private class DatabaseIndex(private val db: TuckCueDatabase) : SearchIndex {
@@ -319,6 +323,7 @@ private class DatabaseIndex(private val db: TuckCueDatabase) : SearchIndex {
     override suspend fun ids(query: RoomRawQuery) = db.items().ids(query)
     override suspend fun byIds(ids: List<Long>) = ids.chunked(900).flatMap { db.items().byIds(it) }
     override suspend fun size() = db.items().indexed()
+    override suspend fun aliases() = db.knowledge().aliases()
 
     override suspend fun present(expression: String): Boolean = db.useReaderConnection { connection ->
         connection.usePrepared("SELECT 1 FROM search_doc WHERE search_doc MATCH ? LIMIT 1") {
@@ -382,6 +387,7 @@ class Search(private val index: SearchIndex) {
             groups = groups.flatMap { group ->
                 if (!group.literal && ' ' in group.typed && !present(group.all)) group.typed.split(' ').map(QueryPlan::word) else listOf(group)
             }
+            groups = QueryPlan.aliased(groups, index.aliases())
         }
         val main = if (literal) groups else QueryPlan.required(groups)
         val tiers = LinkedHashMap<Long, SearchQuery.Match>()

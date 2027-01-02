@@ -855,7 +855,7 @@ class Repository(
     /** Plan lines that link no item and say every word of [terms]. */
     suspend fun planMatches(terms: List<String>): List<String> {
         if (terms.isEmpty()) return emptyList()
-        val groups = QueryPlan.required(QueryPlan.of(terms))
+        val groups = QueryPlan.aliased(QueryPlan.required(QueryPlan.of(terms)), knowledge.aliases())
         return knowledge.planEntries().filter { it.itemId == null }.map { "${it.plan}: ${it.note}" }
             .filter { Ranker.titleHits(it, groups) == groups.size }.take(PLAN_MATCHES)
     }

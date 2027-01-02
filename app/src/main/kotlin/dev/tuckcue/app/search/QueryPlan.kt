@@ -1,6 +1,8 @@
 package dev.tuckcue.app.search
 
 import dev.tuckcue.app.assistant.Interpreter
+import dev.tuckcue.app.extract.LocalAnalyzer
+import dev.tuckcue.app.storage.SearchAlias
 import kotlin.math.ln
 
 /**
@@ -58,6 +60,28 @@ object QueryPlan {
         }
         // A query made only of such words still searches for them.
         return groups.ifEmpty { empty.map(::word) }.distinctBy { it.typed.lowercase() }
+    }
+
+    private val NOT_WORD = Regex("[^\\p{L}\\p{M}\\p{N}]+")
+    private const val MAX_OWN = 12
+
+    /** What the owner typed as a [SearchAlias]; null unless [word] is one word and [others] names something else. */
+    fun alias(word: String, others: String): SearchAlias? {
+        val key = Lexicon.fold(word.trim())
+        if (key.isEmpty() || NOT_WORD.containsMatchIn(key)) return null
+        val rest = others.split(',').map { it.trim().replace(Regex("\\s+"), " ").take(60) }
+            .filter { other -> other.any(Char::isLetterOrDigit) && Lexicon.fold(other) != key }.distinct().take(MAX_OWN)
+        return if (rest.isEmpty()) null else SearchAlias(key, rest.joinToString(", "))
+    }
+
+    /** [groups] also finding, as whole words, what the owner says a typed word stands for. Quoted words stay as typed. */
+    fun aliased(groups: List<Group>, aliases: List<SearchAlias>): List<Group> {
+        val own = aliases.associate { it.word to it.others }
+        return groups.map { group ->
+            val others = own[Lexicon.fold(group.typed)]?.takeUnless { group.literal } ?: return@map group
+            val terms = others.split(',').map { LocalAnalyzer.normalize(it.trim()).lowercase() + Multilingual.EXACT }
+            group.copy(direct = (group.direct + terms).distinct())
+        }
     }
 
     /** The groups an item must match; all of them if every one is light. */
