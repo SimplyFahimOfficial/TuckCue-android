@@ -131,7 +131,10 @@ object Documents {
             // Slide numbers and dates are fields the program fills in, not words of the owner's.
             document.getElementsByTag("a:fld").remove()
             return document.getElementsByTag("a:p")
-                .map { p -> p.getElementsByTag("a:t").joinToString("") { it.wholeText() }.trim() }
+                .map { p ->
+                    p.allElements.filter { it.tagName() == "a:t" || it.tagName() == "a:br" }
+                        .joinToString("") { if (it.tagName() == "a:br") "\n" else it.wholeText() }.trim()
+                }
                 .filter { it.isNotEmpty() }.joinToString("\n")
         }
         val out = StringBuilder()
@@ -150,22 +153,39 @@ object Documents {
         bounded(if (words) out.toString() else "", cut || slides.any { it !in parts })
     }
 
+    private val SUBTITLE_TYPES = setOf("application/x-subrip", "application/srt", "text/srt", "text/vtt")
+
+    fun isSubtitles(mime: String?, name: String) =
+        mime?.lowercase() in SUBTITLE_TYPES || name.substringAfterLast('.', "").lowercase() in setOf("srt", "vtt")
+
     /** SubRip and WebVTT: each caption on a line, led by the time it appears. */
     fun subtitles(text: String): String {
-        val time = Regex("(?:(\\d+):)?(\\d{1,2}):(\\d{2})[.,]\\d{1,3}\\s*-->")
+        val clock = "(?:(\\d+):)?(\\d{1,2}):(\\d{2})[.,](\\d{1,3})"
+        val time = Regex("$clock\\s*-->(?:\\s*$clock)?")
+        /** The time in the four groups from [first], in milliseconds. */
+        fun MatchResult.at(first: Int): Long? {
+            val (hours, minutes, seconds, fraction) = groupValues.subList(first, first + 4)
+            if (minutes.isEmpty()) return null
+            return ((hours.toLongOrNull() ?: 0) * 3600 + minutes.toInt() * 60 + seconds.toInt()) * 1000 + fraction.padEnd(3, '0').toInt()
+        }
         val out = mutableListOf<String>()
         var previous = ""
+        var previousEnd = 0L
         for (block in text.removePrefix("\uFEFF").replace("\r", "").split(Regex("\n[ \t]*\n"))) {
             val lines = block.split('\n')
             val at = lines.indexOfFirst { time.containsMatchIn(it) }
             if (at < 0) continue
-            val (hours, minutes, seconds) = time.find(lines[at])!!.destructured
+            val cue = time.find(lines[at])!!
+            val start = cue.at(1)!!
             val said = lines.drop(at + 1).joinToString(" ") { it.replace(Regex("<[^>]*>|\\{\\\\[^}]*\\}"), "").trim() }
                 .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ").trim()
-            // Rolling captions repeat the line before.
-            if (said.isEmpty() || said == previous) continue
+            if (said.isEmpty()) continue
+            // Rolling captions repeat the line before while it is still up; said again later, it is a new line.
+            val repeat = said == previous && start <= previousEnd
             previous = said
-            val total = (hours.toIntOrNull() ?: 0) * 3600 + minutes.toInt() * 60 + seconds.toInt()
+            previousEnd = cue.at(5) ?: start
+            if (repeat) continue
+            val total = start / 1000
             out += "%d:%02d %s".format(Locale.ROOT, total / 60, total % 60, said)
         }
         return out.joinToString("\n")

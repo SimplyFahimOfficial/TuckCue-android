@@ -28,12 +28,18 @@ object LocalFacts {
 
     fun of(item: Item, extractedText: String = item.extractedText, hardToRead: Boolean = item.analysisNote == HARD_TO_READ): List<Fact> =
         read(item, own(item), low = false, actionsFrom = Markdown.openText(own(item)), owners = true) +
-            read(item, extractedText, low = hardToRead, actionsFrom = extractedText, owners = false)
+            spoken(extractedText, item.mime, item.title).let { read(item, it, low = hardToRead, actionsFrom = it, owners = false) }
 
     fun ofAttachments(item: Item, attachments: List<Attachment>): List<Fact> = attachments.flatMap {
-        val text = it.extractedText.orEmpty()
+        val text = spoken(it.extractedText.orEmpty(), it.mime, it.name)
         read(item, text, low = it.note == HARD_TO_READ, actionsFrom = text, owners = false)
     }
+
+    private val CUE = Regex("(?m)^\\d+:\\d{2} ")
+
+    /** A subtitle line leads with when it is shown, which is neither a time of day nor part of a task. */
+    private fun spoken(text: String, mime: String?, name: String) =
+        if (Documents.isSubtitles(mime, name)) text.replace(CUE, "") else text
 
     fun key(type: FactType, text: String, quote: String) =
         "$type|${LocalAnalyzer.normalize(text).lowercase()}|${LocalAnalyzer.normalize(quote).lowercase()}"
