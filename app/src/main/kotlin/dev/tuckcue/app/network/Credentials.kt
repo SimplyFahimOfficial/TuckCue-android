@@ -28,12 +28,14 @@ class Credentials(private val vault: Vault) {
         }
         // Header values: anything else could break the request or smuggle in another header.
         if (secret.length !in 20..256 || !secret.all { it in '!'..'~' }) return "That does not look like an API key."
+        SendCheck.changed()
         vault.store(name(provider), "${if (provider == ProviderId.CLOUDFLARE) account else ""}\n$secret".toByteArray())
         SendCheck.changed()
         return null
     }
 
     fun remove(provider: ProviderId) {
+        SendCheck.changed()
         vault.delete(name(provider))
         SendCheck.changed()
     }

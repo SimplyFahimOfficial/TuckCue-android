@@ -1,5 +1,7 @@
 package dev.tuckcue.app.ui
 
+import dev.tuckcue.app.tasks.changedTasks
+import android.webkit.MimeTypeMap
 import androidx.compose.runtime.produceState
 import dev.tuckcue.app.storage.NO_DAY
 import dev.tuckcue.app.storage.FactState
@@ -173,7 +175,8 @@ private fun NoteTable(table: Markdown.Block.Table) {
 }
 
 private fun privacyMeaning(privacy: Privacy) = when (privacy) {
-    Privacy.PRIVATE -> "Stays on this phone. Only a redacted excerpt that you read and approve can be sent."
+    Privacy.PRIVATE -> "Sent to AI only after you review it and tick to confirm: text as a redacted excerpt, " +
+        "a recording or picture whole, with nothing removed."
     Privacy.PREVIEW -> "You review the text before each AI request."
     Privacy.PUBLIC -> "May be analysed automatically if you allow that in Intelligence settings."
 }
@@ -209,6 +212,8 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
     val trashed = item.deletedAt != null
 
     var tagging by rememberSaveable { mutableStateOf(false) }
+    // Stored file and the name offered for it.
+    var copying by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
     val haptics = LocalHapticFeedback.current
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
@@ -283,7 +288,9 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
                         },
                         leadingIcon = { Icon(painterResource(R.drawable.ic_collection), null, Modifier.size(AssistChipDefaults.IconSize)) },
                     )
-                    Tags.list(item.userTags).forEach { AssistChip(onClick = { tagging = true }, label = { Text("#$it") }) }
+                    Tags.list(item.userTags).forEach {
+                        AssistChip(onClick = { viewModel.tab(Route.LIBRARY); viewModel.search("tag:$it") }, label = { Text("#$it") })
+                    }
                     AssistChip(onClick = { tagging = true }, label = { Text(if (item.userTags.isEmpty()) "Add tags" else "Edit tags") })
                     AssistChip(
                         onClick = { pickers.attach(item.id) },
@@ -327,6 +334,9 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
             // A cover takes the top, so the saved picture itself follows.
             if (item.cover != null || item.kind != Kind.IMAGE) {
                 item.attachment?.let { Preview(it, item.mime, item.kind, item.sizeBytes, item.title) }
+            }
+            item.attachment?.let { stored ->
+                TextButton(onClick = { copying = stored to copyName(item.title, item.mime) }) { Text("Save a copy") }
             }
             if (item.body.isNotEmpty()) NoteBody(item.body, if (trashed) null else { line -> viewModel.toggleCheck(item.id, line) })
             val written = remember(item.body) { SharedText.urls(item.body).size }
@@ -373,6 +383,10 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
                                     TextButton(onClick = { viewModel.retryAnalysis(item.id) }) { Text("Read this item's files again") }
                                 }
                                 Preview(file.file, file.mime, Kind.FILE, file.sizeBytes, file.name)
+                                TextButton(
+                                    onClick = { copying = file.file to copyName(file.name, file.mime) },
+                                    modifier = Modifier.semantics { contentDescription = "Save a copy of ${file.name}" },
+                                ) { Text("Save a copy") }
                                 if (!trashed) {
                                     TextButton(
                                         onClick = { removing = file.id },
@@ -430,6 +444,14 @@ private fun Detail(viewModel: MainViewModel, online: OnlineViewModel, state: Det
         }
     }
 
+    copying?.let { (stored, name) ->
+        ConfirmDialog(
+            "Save an unencrypted copy?",
+            "The copy is written where you choose, outside TuckCue's encryption and app lock. Anyone who can open it there can read it.",
+            "Choose where",
+            onDismiss = { copying = null },
+        ) { pickers.saveCopy(stored, name) }
+    }
     if (tagging) {
         TextDialog("Tags, separated by spaces", Tags.list(item.userTags).joinToString(" "), onDismiss = { tagging = false }) {
             viewModel.setTags(item.id, it)
@@ -518,6 +540,7 @@ private data class PendingReminder(
     val interval: Int,
     /** The suggestion it came from, if any. */
     val fact: Long?,
+    val fixed: java.time.ZoneId?,
 ) : java.io.Serializable
 
 @Composable
@@ -526,8 +549,10 @@ private fun Reminders(viewModel: MainViewModel, state: DetailState) {
     var pending by rememberSaveable { mutableStateOf<PendingReminder?>(null) }
     var recurrence by rememberSaveable { mutableStateOf(Recurrence.NONE) }
     var interval by rememberSaveable { mutableIntStateOf(1) }
+    var keepZone by rememberSaveable { mutableStateOf(false) }
+    val here = java.time.ZoneId.systemDefault()
     fun schedule(it: PendingReminder) {
-        viewModel.remind(it.itemId, it.text, it.at, it.recurrence, it.interval, it.fact)
+        viewModel.remind(it.itemId, it.text, it.at, it.recurrence, it.interval, it.fact, it.fixed)
     }
     // Asked only when the first reminder is confirmed. A denial still keeps the reminder listed.
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -536,7 +561,7 @@ private fun Reminders(viewModel: MainViewModel, state: DetailState) {
     }
 
     fun confirm(text: String, at: LocalDateTime, fact: Long? = null) {
-        val wanted = PendingReminder(state.item.id, text, at, recurrence, interval, fact)
+        val wanted = PendingReminder(state.item.id, text, at, recurrence, interval, fact, here.takeIf { keepZone })
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -547,7 +572,24 @@ private fun Reminders(viewModel: MainViewModel, state: DetailState) {
         }
     }
 
-    val suggested = state.facts.filter { it.type == FactType.ACTION && it.state == FactState.FOUND }.take(10)
+    val made by remember(state.item.uuid) { viewModel.tasksFrom(state.item.uuid) }.collectAsStateWithLifecycle(emptyList())
+    val changed = changedTasks(made, state.facts)
+    changed.forEach { (task, fact) ->
+        Panel(onClick = null) {
+            Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                fun due(day: Long?) = day?.takeIf { it != NO_DAY }?.let { " · due ${formatDay(it)}" }.orEmpty()
+                Text("This note changed after a task was made from it.", style = MaterialTheme.typography.titleSmall)
+                Text("Task: ${task.title}${due(task.dueDay)}")
+                Text("Note now: ${fact.text}${due(fact.value)}")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    OutlinedButton(onClick = { viewModel.updateTask(task.id, fact) }) { Text("Update task") }
+                    TextButton(onClick = { viewModel.keepTask(fact) }) { Text("Keep task as it is") }
+                }
+            }
+        }
+    }
+    val offered = changed.mapTo(HashSet()) { it.second.id }
+    val suggested = state.facts.filter { it.type == FactType.ACTION && it.state == FactState.FOUND && it.id !in offered }.take(10)
     val set = state.reminders.size
     Section(
         "Reminders",
@@ -563,7 +605,8 @@ private fun Reminders(viewModel: MainViewModel, state: DetailState) {
                     Text(
                         "${format(reminder.snoozedUntil ?: reminder.nextAt)} · " +
                             (if (reminder.interval > 1) "every ${reminder.interval}, " else "") +
-                            "${reminder.recurrence.name.lowercase()} · ${reminder.state.name.lowercase()}",
+                            "${reminder.recurrence.name.lowercase()} · ${reminder.state.name.lowercase()}" +
+                            reminder.zone?.let { " · $it time" }.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
                     )
                     FlowRow {
@@ -593,6 +636,8 @@ private fun Reminders(viewModel: MainViewModel, state: DetailState) {
                     modifier = Modifier.semantics { contentDescription = "More: lengthen the reminder repeat interval" },
                 ) { Text("More") }
             }
+            // For a flight or a call: the alert stays at that moment when the phone changes zone.
+            CheckChip(selected = keepZone, onClick = { keepZone = !keepZone }, label = "Keep ${here.id} time")
         }
         suggested.forEach { suggestion ->
             val due = suggestion.value.takeIf { it != NO_DAY }?.let(LocalDate::ofEpochDay)
@@ -628,6 +673,14 @@ private fun Reminders(viewModel: MainViewModel, state: DetailState) {
 private fun SourceLink(viewModel: MainViewModel, uuid: String) {
     val source by produceState<Long?>(null, uuid) { value = viewModel.sourceId(uuid) }
     source?.let { id -> TextButton(onClick = { viewModel.open(Route.item(id)) }) { Text("Open the source item") } }
+}
+
+/** The title as a file name, with the ending its type calls for if it has none. */
+private fun copyName(title: String, mime: String?): String {
+    val types = MimeTypeMap.getSingleton()
+    val ending = types.getExtensionFromMimeType(mime)
+    val named = types.getMimeTypeFromExtension(title.substringAfterLast('.', "").lowercase()) != null
+    return if (named || ending == null) title else "$title.$ending"
 }
 
 /** Both pickers must be completed; nothing is scheduled from a suggestion alone. */

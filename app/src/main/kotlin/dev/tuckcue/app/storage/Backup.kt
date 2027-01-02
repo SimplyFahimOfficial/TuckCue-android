@@ -116,8 +116,14 @@ class Backup(
                 ZipOutputStream(aead.newEncryptingStream(output, header)).use { zip ->
                     zip.entry(MANIFEST, Json.encodeToString(Int.serializer(), VERSION), "")
                     val library = Json.decodeFromString(LibraryRecord.serializer(), records.record())
+                    // Covers are held from the moment they are read: one replaced during the export is deleted.
+                    val collectionCovers = mutableMapOf<Long, ByteArray>()
                     val collections = library.collections.map { collection ->
-                        if (collection.cover == null || readable(collection.cover)) return@map collection
+                        if (collection.cover == null) return@map collection
+                        bytes(collection.cover)?.let {
+                            collectionCovers[collection.id] = it
+                            return@map collection
+                        }
                         if (repository.library.collection(collection.id)?.cover != null) unreadable++
                         collection.copy(cover = null)
                     }
@@ -126,7 +132,7 @@ class Backup(
                         Json.encodeToString(LibraryRecord.serializer(), library.copy(collections = collections)),
                         "There are too many folders and collections to back up.",
                     )
-                    collections.forEach { collection -> collection.cover?.let { zip.file("$COLLECTION_COVER${collection.id}", it) } }
+                    collections.forEach { collection -> collectionCovers[collection.id]?.let { zip.bytes("$COLLECTION_COVER${collection.id}", it) } }
                     repeat(count) {
                         var item = Json.decodeFromString(Item.serializer(), records.record())
                         val added = Json.decodeFromString(ListSerializer(Attachment.serializer()), records.record())
@@ -141,7 +147,8 @@ class Backup(
                                 analysisNote = "The file could not be read when this backup was made.",
                             )
                         }
-                        if (item.cover != null && !readable(item.cover!!)) {
+                        val cover = item.cover?.let(::bytes)
+                        if (item.cover != null && cover == null) {
                             if (repository.items.get(item.id)?.cover != null) unreadable++
                             item = item.copy(cover = null)
                         }
@@ -151,7 +158,7 @@ class Backup(
                             "“${item.title.take(60)}” has too much text to back up. Shorten it, then export again.",
                         )
                         item.attachment?.let { zip.file(FILES + it, it) }
-                        item.cover?.let { zip.file("$COVER${item.id}", it) }
+                        cover?.let { zip.bytes("$COVER${item.id}", it) }
                         for (file in added) {
                             if (!readable(file.file)) {
                                 // Removed since the snapshot is not a loss; anything else is.
@@ -292,7 +299,14 @@ class Backup(
                     touched += item
                 }
             }
-            record.card?.let { card -> all[card.itemId]?.let { if (cards.add(card.uuid)) knowledge.insert(card.copy(id = 0, itemId = it)) } }
+            record.card?.let { card ->
+                all[card.itemId]?.let {
+                    if (cards.add(card.uuid)) {
+                        knowledge.insert(card.copy(id = 0, itemId = it))
+                        touched += it
+                    }
+                }
+            }
             record.relation?.let { relation ->
                 val from = all[relation.fromId]
                 val to = all[relation.toId]
@@ -307,7 +321,10 @@ class Backup(
             record.search?.let { if (searches.add(it.uuid)) knowledge.insert(it.copy(id = 0)) }
             record.plan?.let { plan ->
                 val item = plan.itemId?.let { all[it] }
-                if ((plan.itemId == null || item != null) && plans.add(plan.uuid)) knowledge.insert(plan.copy(id = 0, itemId = item))
+                if ((plan.itemId == null || item != null) && plans.add(plan.uuid)) {
+                    knowledge.insert(plan.copy(id = 0, itemId = item))
+                    item?.let(touched::add)
+                }
             }
             record.turn?.let { if (turns.add(it.createdAt to it.question)) knowledge.insert(it.copy(id = 0)) }
             record.resurfaced?.let { (id, at, dismissed) -> added[id]?.let { knowledge.put(Resurfaced(it, at, dismissed)) } }
@@ -322,6 +339,12 @@ class Backup(
     }
 
     private fun DataInputStream.record(): String = ByteArray(readInt()).also(::readFully).decodeToString()
+
+    private fun bytes(name: String): ByteArray? = try {
+        repository.attachments.read(name).use { it.readBytes() }
+    } catch (_: Exception) {
+        null
+    }
 
     private fun readable(name: String): Boolean = try {
         repository.attachments.read(name).use { input ->
@@ -566,6 +589,12 @@ class Backup(
     private fun ZipOutputStream.file(entry: String, stored: String) {
         putNextEntry(ZipEntry(entry))
         repository.attachments.read(stored).use { it.copyTo(this) }
+        closeEntry()
+    }
+
+    private fun ZipOutputStream.bytes(entry: String, data: ByteArray) {
+        putNextEntry(ZipEntry(entry))
+        write(data)
         closeEntry()
     }
 

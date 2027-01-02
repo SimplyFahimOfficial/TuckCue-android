@@ -38,7 +38,7 @@ sealed interface Fetch {
 }
 
 fun interface Fetcher {
-    /** [manual] is the owner asking for this link, which allows a signed or private-looking one. */
+    /** [manual] is the owner asking for this link, which allows it, not its redirects, to be signed or private-looking. */
     suspend fun fetch(url: String, accept: Accept, manual: Boolean, allowed: suspend () -> Boolean): Fetch
 }
 
@@ -102,10 +102,12 @@ class SourceClient(
             Accept.JSON -> Purpose.METADATA
             Accept.IMAGE -> Purpose.IMAGE
         }
-        repeat(MAX_REDIRECTS + 1) {
+        repeat(MAX_REDIRECTS + 1) { hop ->
             rules.unsafe(target)?.let { return Fetch.Refused(it) }
-            if (!manual && UrlRules.sensitive(target)) {
-                return Fetch.Refused("This looks like a signed or private link. Use Retrieve on the item if you want it fetched.")
+            // The owner asked for the link they saved, not for wherever the site sends it.
+            if (UrlRules.sensitive(target)) {
+                if (hop > 0) return Fetch.Refused("The site redirected to a signed or private link at ${target.host}, so it was not fetched.")
+                if (!manual) return Fetch.Refused("This looks like a signed or private link. Use Retrieve on the item if you want it fetched.")
             }
             val open = gate(purpose)
             if (open != Gate.OPEN) return Fetch.Closed(open)

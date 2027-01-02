@@ -1,5 +1,11 @@
 package dev.tuckcue.app.ui
 
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.geometry.Offset
+import android.view.accessibility.AccessibilityManager
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.ActivityNotFoundException
@@ -83,6 +89,8 @@ class Pickers(
     val photo: () -> Unit,
     /** An unencrypted copy of the chosen items only. */
     val exportSelected: (List<Long>) -> Unit,
+    /** An unencrypted copy of one stored file, under [name]. */
+    val saveCopy: (stored: String, name: String) -> Unit,
 )
 
 private data class Tab(val route: String, val label: String, val icon: Int)
@@ -115,6 +123,10 @@ fun TuckCueScreen(viewModel: MainViewModel) {
     var exportIds by rememberSaveable { mutableStateOf(longArrayOf()) }
     val createSelected = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {
         if (it != null && exportIds.isNotEmpty()) viewModel.exportReadable(it, exportIds.toSet())
+    }
+    var copying by rememberSaveable { mutableStateOf("") }
+    val createCopy = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
+        if (it != null) viewModel.saveCopy(copying, it)
     }
     val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { restoreFrom = it }
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) {
@@ -149,6 +161,10 @@ fun TuckCueScreen(viewModel: MainViewModel) {
         exportSelected = {
             exportIds = it.toLongArray()
             createSelected.launch("tuckcue-selected-${LocalDate.now()}.zip")
+        },
+        saveCopy = { stored, name ->
+            copying = stored
+            createCopy.launch(name)
         },
         importFile = {
             pickImport.launch(
@@ -283,11 +299,31 @@ private fun Shell(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pi
                     }
                 }
             }
+            // A long scroll down puts the tabs away and any scroll up brings them back. A screen reader keeps them.
+            var barHidden by remember(route) { mutableStateOf(false) }
+            val longScroll = with(LocalDensity.current) { 240.dp.toPx() }
+            val accessibility = activity.getSystemService(AccessibilityManager::class.java)
+            val tabScroll = remember(route, longScroll) {
+                object : NestedScrollConnection {
+                    var down = 0f
+
+                    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                        if (consumed.y < 0) {
+                            down -= consumed.y
+                            if (down > longScroll && !accessibility.isTouchExplorationEnabled) barHidden = true
+                        } else if (consumed.y > 0) {
+                            down = 0f
+                            barHidden = false
+                        }
+                        return Offset.Zero
+                    }
+                }
+            }
             Scaffold(
-                Modifier.weight(1f),
+                Modifier.weight(1f).nestedScroll(tabScroll),
                 snackbarHost = { SnackbarHost(snackbar) },
                 bottomBar = {
-                    if (!wide && onTab) {
+                    if (!wide && onTab && !barHidden) {
                         NavigationBar {
                             tabs.forEach {
                                 NavigationBarItem(
@@ -301,11 +337,22 @@ private fun Shell(viewModel: MainViewModel, online: OnlineViewModel, pickers: Pi
                     }
                 },
                 floatingActionButton = {
-                    if (route == Route.HOME || route == Route.LIBRARY) CreateMenu(viewModel, pickers)
+                    if (tabs.any { it.route == route }) CreateMenu(viewModel, pickers)
                 },
             ) { padding ->
                 val modifier = Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding()
                 val holder = rememberSaveableStateHolder()
+                // A screen that left the stack starts fresh when opened again, once it has animated out.
+                // Tabs keep their place.
+                val held = rememberSaveable { ArrayList<String>() }
+                LaunchedEffect(stack, transition.currentState, transition.targetState) {
+                    stack.filterNot { it in held }.forEach { held.add(it) }
+                    if (transition.currentState != route || transition.targetState != route) return@LaunchedEffect
+                    held.filter { screen -> screen !in stack && tabs.none { it.route == screen } }.forEach {
+                        holder.removeState(it)
+                        held.remove(it)
+                    }
+                }
                 if (error != null) {
                     Text(error!!, modifier.padding(Space.m), color = MaterialTheme.colorScheme.error)
                 } else {

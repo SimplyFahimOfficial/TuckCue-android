@@ -53,13 +53,19 @@ class Repository(
         SendCheck.changed()
     }
 
+    /**
+     * A write that can withdraw an approval. The send check is told after it has committed, so a check
+     * that started first cannot miss it.
+     */
+    suspend fun <T> withdrawing(write: suspend () -> T): T = db.withWriteTransaction { write() }.also { SendCheck.changed() }
+
     /** [effectivePrivacy], counting a choice made but not yet written. For anything about to leave the phone. */
     suspend fun privacyToSend(item: Item): Privacy = minOf(effectivePrivacy(item), wantedPrivacy[item.id] ?: Privacy.PUBLIC)
 
     /** Writes the latest choice, however late this runs. False if the item no longer exists. */
     suspend fun writePrivacy(id: Long): Boolean = privacyWrites.withLock {
         val wanted = wantedPrivacy[id] ?: return@withLock true
-        db.withWriteTransaction {
+        withdrawing {
             // A request approved under the old setting is not sent under the new one.
             if (items.get(id)?.privacy != wanted) dropRequests(id)
             modify(id) { it.copy(privacy = wanted) } != null
@@ -67,8 +73,7 @@ class Repository(
     }
 
     /** After folders or collections change, cancels requests whose item is no longer as private as when approved. */
-    suspend fun dropChangedJobs() = db.withWriteTransaction {
-        SendCheck.changed()
+    suspend fun dropChangedJobs() = withdrawing {
         for (job in online.jobs()) {
             val item = items.get(job.itemId)
             if (item == null || effectivePrivacy(item) != job.privacy) online.dropJob(job.itemId)
@@ -91,8 +96,8 @@ class Repository(
 
     /** Removes the downloaded page, leaving the saved link, notes and AI results as they are. */
     suspend fun dropSource(itemId: Long) {
-        val image = db.withWriteTransaction {
-            val source = online.source(itemId) ?: return@withWriteTransaction null
+        val image = withdrawing {
+            val source = online.source(itemId) ?: return@withdrawing null
             online.dropSource(itemId)
             // An approved request may hold the removed text.
             dropRequests(itemId)
@@ -119,8 +124,8 @@ class Repository(
      * or the finished result. The duplicate check happens inside it: the saved twin cannot be edited
      * or deleted between the check and the merge. Returns null if the row was deleted.
      */
-    suspend fun completeCopy(rowId: Long, file: StoredFile, now: Long): Completed? = db.withWriteTransaction {
-        val row = items.get(rowId) ?: return@withWriteTransaction null
+    suspend fun completeCopy(rowId: Long, file: StoredFile, now: Long): Completed? = withdrawing {
+        val row = items.get(rowId) ?: return@withdrawing null
         // A row trashed while copying stays in the trash; merging it would act on the saved twin.
         val twin = if (row.deletedAt == null) items.bySha(file.sha256, rowId) else null
         if (twin == null) {
@@ -245,7 +250,6 @@ class Repository(
 
     /** For content that changed without a new revision: a waiting text request and what it said about the item. */
     internal suspend fun dropStaleAnalysis(itemId: Long) {
-        SendCheck.changed()
         online.dropJob(itemId)
         if (online.result(itemId)?.auto != false) return
         online.dropResult(itemId)
@@ -253,7 +257,6 @@ class Repository(
     }
 
     private suspend fun dropRequests(itemId: Long) {
-        SendCheck.changed()
         online.dropJob(itemId)
         knowledge.dropMediaJob(itemId)
     }
@@ -293,7 +296,7 @@ class Repository(
     /** Returns the files the dropped rows held. */
     private suspend fun mergeRows(ids: List<Long>, now: Long, preview: Boolean): List<String> {
         fun refuse(reason: String): Nothing = throw MergeRefused(reason)
-        return db.withWriteTransaction {
+        return withdrawing {
             val rows = ids.distinct().mapNotNull { items.get(it) }
                 .filter { it.captureStatus == CaptureStatus.SAVED && it.deletedAt == null }
             if (rows.size < 2 || rows.size != ids.size) refuse("One of them is gone, in the trash or not fully saved.")
@@ -440,7 +443,7 @@ class Repository(
     }
 
     /** Applies [change] to the current row. Returns null if the item was deleted meanwhile. */
-    suspend fun modify(id: Long, change: (Item) -> Item): Item? = db.withWriteTransaction {
+    suspend fun modify(id: Long, change: (Item) -> Item): Item? = withdrawing {
         items.get(id)?.let(change)?.also {
             items.update(it)
             reindex(it)
@@ -453,8 +456,8 @@ class Repository(
      * Resetting the status stops a discarded run from being mistaken for one that crashed. A failed
      * capture keeps its reason: editing a note does not bring the file back.
      */
-    suspend fun edit(id: Long, now: Long, change: (Item) -> Item): Item? = db.withWriteTransaction {
-        val old = items.get(id) ?: return@withWriteTransaction null
+    suspend fun edit(id: Long, now: Long, change: (Item) -> Item): Item? = withdrawing {
+        val old = items.get(id) ?: return@withdrawing null
         var edited = change(old).copy(revision = old.revision + 1, updatedAt = now)
         if (old.captureStatus == CaptureStatus.SAVED) {
             // The file was read already and has not changed, so editing the words reads nothing again.
@@ -577,9 +580,8 @@ class Repository(
     /** [eligible] is checked in the transaction that deletes, so nothing can change in between. */
     private suspend fun deleteIf(id: Long, eligible: (Item) -> Boolean): Boolean {
         // Read inside the transaction so a file attached a moment ago is not left behind.
-        val files = db.withWriteTransaction {
-            val item = items.get(id)?.takeIf(eligible) ?: return@withWriteTransaction null
-            SendCheck.changed()
+        val files = withdrawing {
+            val item = items.get(id)?.takeIf(eligible) ?: return@withdrawing null
             val files = listOfNotNull(item.attachment, item.cover, online.source(id)?.imageFile) + library.attachments(id).map { it.file }
             library.dropDraft(id)
             online.dropEntries(id)
@@ -595,7 +597,7 @@ class Repository(
 
     /** Recoverable deletion. Failed captures too: their notes, reminders and added files are real. */
     suspend fun trash(id: Long, now: Long) {
-        db.withWriteTransaction {
+        withdrawing {
             dropRequests(id)
             modify(id) { it.copy(deletedAt = now) }
         }
@@ -786,10 +788,10 @@ class Repository(
      * A file picked again for a failed capture: what the owner added to the failed row moves to the
      * new item, and the failed row goes.
      */
-    suspend fun replaceFailed(failedId: Long, newId: Long, now: Long): Unit = db.withWriteTransaction {
-        val failed = items.get(failedId) ?: return@withWriteTransaction
-        val new = items.get(newId) ?: return@withWriteTransaction
-        val file = new.attachment ?: return@withWriteTransaction
+    suspend fun replaceFailed(failedId: Long, newId: Long, now: Long): Unit = withdrawing {
+        val failed = items.get(failedId) ?: return@withdrawing
+        val new = items.get(newId) ?: return@withdrawing
+        val file = new.attachment ?: return@withdrawing
         if (failed.captureStatus == CaptureStatus.FAILED) {
             fold(failed, new, StoredFile(file, new.sizeBytes, new.sha256.orEmpty()), now)
         }
@@ -805,15 +807,15 @@ class Repository(
         data class Conflict(val current: Item) : Commit
     }
 
-    suspend fun commit(draft: EditDraft, now: Long): Commit = db.withWriteTransaction {
-        val current = items.get(draft.itemId) ?: return@withWriteTransaction Commit.Gone
+    suspend fun commit(draft: EditDraft, now: Long): Commit = withdrawing {
+        val current = items.get(draft.itemId) ?: return@withdrawing Commit.Gone
         val title = Merge.field(draft.baseTitle, draft.title, current.title)
         val body = Merge.field(draft.baseBody, draft.body, current.body)
         // An automatic title is not the owner's work, so a typed one simply replaces it.
         val resolvedTitle = title ?: draft.title.takeUnless { current.titleEdited }
-        if (resolvedTitle == null || body == null) return@withWriteTransaction Commit.Conflict(current)
+        if (resolvedTitle == null || body == null) return@withdrawing Commit.Conflict(current)
         library.dropDraft(draft.itemId)
-        if (resolvedTitle == current.title && body == current.body) return@withWriteTransaction Commit.Unchanged
+        if (resolvedTitle == current.title && body == current.body) return@withdrawing Commit.Unchanged
         edit(draft.itemId, now) {
             it.copy(title = resolvedTitle, titleEdited = it.titleEdited || resolvedTitle != it.title, body = body)
         }
@@ -833,6 +835,13 @@ class Repository(
         } else {
             Assistant(this).library(text, limit, folderId, collectionId).let { it.query to it.items }
         }
+
+    /** [results] as list rows, in the same order, so they show the same picture and marks as the lists do. */
+    suspend fun listed(results: List<Item>): List<ListEntry> {
+        // SQLite on the oldest supported phones takes at most 999 values in one query.
+        val rows = results.map { it.id }.chunked(900).flatMap { items.entries(it) }.associateBy { it.id }
+        return results.mapNotNull { rows[it.id] }
+    }
 
     /** Plan lines that link no item and say every word of [terms]. */
     suspend fun planMatches(terms: List<String>): List<String> {

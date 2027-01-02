@@ -141,7 +141,7 @@ class SharePrivacyTest {
             .putExtra(Intent.EXTRA_TEXT, url)
         ActivityScenario.launch<ShareActivity>(intent).use {
             compose.waitUntil(30_000) { compose.onAllNodesWithText("Done").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("Private: never send to AI").performClick()
+            compose.onNodeWithText("Private: sent to AI only if you review and tick it").performClick()
             compose.onNodeWithText("Done").performClick()
             eventually { app.repository.items.all().any { it.body == url && it.privacy == Privacy.PRIVATE } }
         }

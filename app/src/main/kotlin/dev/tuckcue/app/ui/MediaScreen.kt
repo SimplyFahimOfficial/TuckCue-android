@@ -1,5 +1,7 @@
 package dev.tuckcue.app.ui
 
+import dev.tuckcue.app.storage.candidateOf
+import dev.tuckcue.app.storage.EntryType
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -215,6 +217,19 @@ private fun LazyListScope.segmentList(
 }
 
 @Composable
+private fun UseReading(itemId: Long, type: EntryType, name: String) {
+    val knowledge = knowledgeViewModel()
+    var asking by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { asking = true }) { Text("Use this") }
+    if (asking) {
+        ConfirmDialog(
+            "Use this reading?", "The type becomes ${type.label} and the title “$name”. The reading may be wrong.", "Use this",
+            onDismiss = { asking = false },
+        ) { knowledge.useReading(itemId, type, name) }
+    }
+}
+
+@Composable
 private fun SegmentRow(segment: ContentSegment, playback: Playback?, showArea: ((String) -> Unit)?, onEdit: (Long) -> Unit) {
     val media = mediaViewModel()
     Column(Modifier.fillMaxWidth()) {
@@ -238,6 +253,7 @@ private fun SegmentRow(segment: ContentSegment, playback: Playback?, showArea: (
         }
         Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(tap).padding(vertical = Space.xs)) {
             Text(segment.text, style = MaterialTheme.typography.bodyLarge)
+            if (segment.kind == SegmentKind.VISION) candidateOf(segment.text)?.let { (type, name) -> UseReading(segment.itemId, type, name) }
             Text(
                 marks.joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,

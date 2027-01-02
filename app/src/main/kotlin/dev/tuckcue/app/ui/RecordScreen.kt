@@ -53,7 +53,12 @@ fun RecordScreen(viewModel: MainViewModel) {
         if (!activity.isChangingConfigurations) media.stopRecording(keep = true)
     }
     DisposableEffect(Unit) {
-        onDispose { if (!activity.isChangingConfigurations) media.stopRecording(keep = true) }
+        onDispose {
+            if (!activity.isChangingConfigurations) {
+                media.stopRecording(keep = true)
+                media.leftRecording()
+            }
+        }
     }
     val view = LocalView.current
     DisposableEffect(since != null) {

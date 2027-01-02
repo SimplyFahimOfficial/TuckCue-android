@@ -1,5 +1,21 @@
 package dev.tuckcue.app
 
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.CoroutineScope
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
+import dev.tuckcue.app.network.SendCheck
+import dev.tuckcue.app.network.Gate
+import dev.tuckcue.app.analysis.AiQueue
+import dev.tuckcue.app.storage.Repository
+import dev.tuckcue.app.storage.Usage
+import dev.tuckcue.app.storage.OnlineDao
+import dev.tuckcue.app.storage.LinkState
+import dev.tuckcue.app.storage.Source
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
+import androidx.room3.withWriteTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.tuckcue.app.analysis.Part
 import dev.tuckcue.app.analysis.ProviderId
@@ -262,5 +278,89 @@ class SendCheckTest {
         val left = listOf("backup123.tcbk", "snapshot456.bin").map { File(targetContext.cacheDir, it).apply { writeText("x") } }
         MediaTemp.sweep(targetContext, System.currentTimeMillis() + 60_000)
         assertTrue(left.none(File::exists))
+    }
+
+    /**
+     * Starts [change] while another write holds the database, so it commits only after the check has
+     * begun. The check must then run again, or the change went unseen.
+     */
+    private suspend fun OnlineFixture.seenAcrossCommit(change: suspend () -> Unit): Boolean = coroutineScope {
+        val held = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        launch {
+            library.db.withWriteTransaction {
+                held.complete(Unit)
+                release.await()
+            }
+        }
+        held.await()
+        val writing = launch(start = CoroutineStart.UNDISPATCHED) { change() }
+        var checks = 0
+        SendCheck { checks++; true }.send { begin ->
+            if (checks == 1) {
+                release.complete(Unit)
+                writing.join()
+            }
+            if (begin()) Unit else null
+        }
+        checks == 2
+    }
+
+    @Test
+    fun aWriteThatCommitsDuringTheCheckIsSeen() = test {
+        val item = note()
+        val other = note()
+        approveText(item)
+        val request = job(item.id)!!.requestId
+        val changes: Map<String, suspend () -> Unit> = linkedMapOf(
+            "cancel" to { online.ai.cancel(item.id, request) },
+            "clear text queue" to { online.ai.clear() },
+            "cancel media" to { online.media.cancel(item.id, "none") },
+            "clear media queue" to { online.media.clear() },
+            "pause media" to { online.media.pause(item.id, "none") },
+            "drop retrieval" to { online.retriever.drop(Source(item.id, LinkState.AWAITING, url = url), "") },
+            "move to a folder" to { repository.modify(item.id) { it.copy(folderId = null) }; Unit },
+            "folder changed" to { repository.dropChangedJobs() },
+            "merge" to { assertTrue(repository.merge(item.id, other.id, time)) },
+            "trash" to { repository.trash(item.id, time) },
+            "delete" to { repository.delete(item.id) },
+        )
+        val unseen = changes.filterNot { seenAcrossCommit(it.value) }.keys
+        assertEquals(emptySet<String>(), unseen)
+    }
+
+    /** The run is cancelled after the reservation commits and before the queue hears that it did. */
+    @Test
+    fun aReservationInterruptedAsItIsMadeIsGivenBack() = test {
+        val item = note()
+        approveText(item)
+        var run: Job? = null
+        var canceller: Job? = null
+        val dao = object : OnlineDao by repository.online {
+            override suspend fun put(usage: Usage) {
+                repository.online.put(usage)
+                // Waits for the write lock, so it acts only once the reservation is committed.
+                if (canceller == null) canceller = CoroutineScope(Dispatchers.Default).launch {
+                    library.db.withWriteTransaction { run!!.cancel() }
+                }
+            }
+        }
+        val resuming = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                Dispatchers.Default.dispatch(context) {
+                    // Bounded: a step taken inside the reservation must not wait for its own commit.
+                    canceller?.let { runBlocking { withTimeoutOrNull(2_000) { it.join() } } }
+                    block.run()
+                }
+            }
+        }
+        val watched = Repository(library.db, repository.attachments, dao)
+        val queue = AiQueue(watched, settings, credentials, { Gate.OPEN }, { _, _, _ -> error("not sent") }, { time })
+        coroutineScope {
+            run = launch(resuming, CoroutineStart.LAZY) { queue.run() }
+            run!!.start()
+        }
+        assertTrue(run!!.isCancelled)
+        assertEquals(nothing, used())
     }
 }

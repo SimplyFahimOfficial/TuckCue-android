@@ -15,6 +15,7 @@ import dev.tuckcue.app.App
 import dev.tuckcue.app.MainActivity
 import dev.tuckcue.app.R
 import dev.tuckcue.app.security.AppLock
+import dev.tuckcue.app.storage.Kind
 import dev.tuckcue.app.storage.Recurrence
 import dev.tuckcue.app.storage.Reminder
 import dev.tuckcue.app.storage.ReminderDao
@@ -104,12 +105,15 @@ class ReminderScheduler(
     fun notificationsEnabled() = notificationsEnabled(context)
 
     /** Returns the stored reminder, or null when the time is already past. */
-    suspend fun create(itemId: Long, text: String, start: LocalDateTime, recurrence: Recurrence, interval: Int = 1): Reminder? = mutex.withLock {
+    /** With [fixed], the reminder keeps to that time zone instead of following the phone's. */
+    suspend fun create(
+        itemId: Long, text: String, start: LocalDateTime, recurrence: Recurrence, interval: Int = 1, fixed: ZoneId? = null,
+    ): Reminder? = mutex.withLock {
         val draft = Reminder(
             itemId = itemId, text = text.take(200), startLocal = start.toString(), recurrence = recurrence,
             // Once and weekdays have no "every N".
             interval = if (recurrence == Recurrence.NONE || recurrence == Recurrence.WEEKDAYS) 1 else interval.coerceIn(1, 999),
-            nextAt = 0,
+            nextAt = 0, zone = fixed?.id,
         )
         val at = Schedule.instant(draft, 0, zone())
         if (at <= now()) return null
@@ -128,15 +132,31 @@ class ReminderScheduler(
     private suspend fun delivered(id: Long, delivery: Long): Reminder? =
         dao.get(id)?.takeIf { it.deliveredAt == delivery && it.state != ReminderState.CANCELLED && !quiet(it.itemId) }
 
-    /** Done on a recurring reminder dismisses this alert and keeps the series. */
-    suspend fun done(id: Long, delivery: Long) = mutex.withLock {
-        val reminder = delivered(id, delivery) ?: return@withLock
+    /**
+     * Done on a recurring reminder dismisses this alert and keeps the series. Returns the item of a
+     * one-off reminder that was finished, whose task, if it is one, is then complete.
+     */
+    suspend fun done(id: Long, delivery: Long): Long? = mutex.withLock {
+        val reminder = delivered(id, delivery) ?: return@withLock null
         notifications.cancel(id.toInt())
         if (reminder.recurrence == Recurrence.NONE) {
             disarm(id)
             save(reminder.copy(state = ReminderState.DONE, snoozedUntil = null, deliveredAt = null))
+            reminder.itemId
         } else {
             save(reminder.copy(deliveredAt = null))
+            null
+        }
+    }
+
+    /** Completes a task and quiets its alerts. A repeating task moves to its next day and keeps its reminders. */
+    suspend fun complete(repository: Repository, itemId: Long, now: Long) {
+        val item = repository.items.get(itemId)?.takeIf { it.kind == Kind.TASK } ?: return
+        if (item.recurrence != Recurrence.NONE) {
+            repository.setDone(itemId, true, now)
+            dismiss(itemId)
+        } else {
+            deleteItem(itemId) { repository.setDone(itemId, true, now) != null }
         }
     }
 
@@ -398,6 +418,7 @@ class ReminderReceiver : BroadcastReceiver() {
                 when (intent.action) {
                     ReminderScheduler.ACTION_FIRE -> app.reminders.onAlarm(id, at)
                     ReminderScheduler.ACTION_DONE -> app.reminders.done(id, at)
+                        ?.let { app.reminders.complete(app.repository, it, System.currentTimeMillis()) }
                     ReminderScheduler.ACTION_SNOOZE -> app.reminders.snooze(id, at)
                     Briefing.ACTION -> Briefing.deliver(context, app.repository.db)
                     Briefing.ACTION_DISMISS -> Briefing.dismiss(context, app.repository.db, id)

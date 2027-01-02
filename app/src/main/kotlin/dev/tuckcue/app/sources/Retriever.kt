@@ -100,13 +100,13 @@ class Retriever(
     }
 
     /** Takes everything out of the queue, as when networking is turned off. Content already held stays. */
-    suspend fun stopAll() = repository.db.withWriteTransaction {
+    suspend fun stopAll() = repository.withdrawing {
         online.pendingSources().forEach { drop(it, "Not fetched.") }
     }
 
     suspend fun drop(source: Source, note: String) {
-        SendCheck.changed()
         repository.putSource(source.dropped(note))
+        SendCheck.changed()
     }
 
     /**
@@ -324,8 +324,7 @@ class Retriever(
     /** The sheet is gone. The short wait lets a choice just made on it be written first. */
     suspend fun release(itemIds: List<Long>) = reschedule(itemIds) { maxOf(it.createdAt + GRACE, now() + SETTLE) }
 
-    private suspend fun reschedule(itemIds: List<Long>, at: (Item) -> Long) = repository.db.withWriteTransaction {
-        SendCheck.changed()
+    private suspend fun reschedule(itemIds: List<Long>, at: (Item) -> Long) = repository.withdrawing {
         for (id in itemIds) {
             val source = online.source(id)?.takeIf { it.pending && it.auto } ?: continue
             val item = repository.items.get(id) ?: continue

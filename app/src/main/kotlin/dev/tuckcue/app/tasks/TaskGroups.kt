@@ -1,5 +1,9 @@
 package dev.tuckcue.app.tasks
 
+import dev.tuckcue.app.storage.Item
+import dev.tuckcue.app.storage.FactType
+import dev.tuckcue.app.storage.FactState
+import dev.tuckcue.app.storage.Fact
 import dev.tuckcue.app.storage.Listed
 
 /** How the task list is divided. Due dates are whole days, so this needs no time zone beyond "today". */
@@ -24,5 +28,25 @@ object TaskGroups {
     fun <T : Listed> group(tasks: List<T>, today: Long): List<Pair<Group, List<T>>> {
         val byGroup = tasks.groupBy { of(it, today) }
         return Group.entries.mapNotNull { group -> byGroup[group]?.let { group to it } }
+    }
+}
+
+private val WORD_BREAK = Regex("[^\\p{L}\\p{M}\\p{N}]+")
+
+private fun words(text: String) = text.lowercase().split(WORD_BREAK).filterTo(HashSet()) { it.isNotEmpty() }
+
+/**
+ * Open tasks made from a note whose wording the note no longer has, each with the new suggestion that
+ * shares the most words with it, at least half of the task's.
+ */
+fun changedTasks(tasks: List<Item>, facts: List<Fact>): List<Pair<Item, Fact>> {
+    val actions = facts.filter { it.type == FactType.ACTION }
+    val open = actions.filterTo(ArrayList()) { it.state == FactState.FOUND }
+    return tasks.filter { task -> actions.none { it.text.trim() == task.body } }.mapNotNull { task ->
+        val old = words(task.body)
+        val best = open.maxByOrNull { words(it.text).count(old::contains) } ?: return@mapNotNull null
+        if (words(best.text).count(old::contains) * 2 < old.size) return@mapNotNull null
+        open.remove(best)
+        task to best
     }
 }

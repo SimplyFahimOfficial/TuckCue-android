@@ -354,4 +354,31 @@ class ReminderTest {
         // Deleting again is harmless.
         app.reminders.deleteItem(item.id) { app.repository.delete(item.id); true }
     }
+
+    @Test
+    fun doneOnAOneOffReminderCompletesItsTask(): Unit = runBlocking {
+        val (item, reminder) = delivered(Recurrence.NONE)
+        button(reminder.id, "Done").send()
+        eventually { app.repository.items.get(item.id)!!.completedAt != null }
+        app.repository.delete(item.id)
+    }
+
+    @Test
+    fun doneOnARepeatingReminderLeavesItsTaskOpen(): Unit = runBlocking {
+        val (item, reminder) = delivered(Recurrence.DAILY)
+        button(reminder.id, "Done").send()
+        eventually { stored(reminder.id).deliveredAt == null }
+        Thread.sleep(1_000)
+        assertNull(app.repository.items.get(item.id)!!.completedAt)
+        finish(item, reminder)
+    }
+
+    @Test
+    fun aReminderAskedToKeepItsZoneStoresIt(): Unit = runBlocking {
+        val item = newItem()
+        val zone = ZoneId.of("Pacific/Auckland")
+        val reminder = app.reminders.create(item.id, "Synthetic alert", soon(100_000), Recurrence.NONE, fixed = zone)!!
+        assertEquals("Pacific/Auckland", stored(reminder.id).zone)
+        finish(item, reminder)
+    }
 }

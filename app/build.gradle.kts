@@ -14,8 +14,8 @@ android {
         applicationId = "dev.tuckcue.app"
         minSdk = 28
         targetSdk = 37
-        versionCode = 5
-        versionName = "0.5.0"
+        versionCode = 6
+        versionName = "0.6.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // These only make sense when a script has prepared the device for them.
         testInstrumentationRunnerArguments["notAnnotation"] = "dev.tuckcue.app.ScriptOnly"

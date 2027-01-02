@@ -16,7 +16,7 @@ suspend fun Repository.transcript(itemId: Long, attachmentId: Long): String = kn
  * Makes the transcript the file's extracted text, so search, local facts and the reviewed text analysis
  * work on it. [note] says what is missing from a partial one.
  */
-suspend fun Repository.syncTranscript(itemId: Long, attachmentId: Long, note: String = "") = db.withWriteTransaction {
+suspend fun Repository.syncTranscript(itemId: Long, attachmentId: Long, note: String = "") = withdrawing {
     val text = transcript(itemId, attachmentId)
     val status = if (note.isEmpty()) AnalysisStatus.LOCAL_COMPLETE else AnalysisStatus.PARTIAL
     val before = if (attachmentId != 0L) library.attachment(attachmentId)?.extractedText else items.get(itemId)?.extractedText
@@ -61,17 +61,31 @@ suspend fun Repository.putReading(segment: ContentSegment): Boolean = db.withWri
     true
 }
 
+private val CANDIDATE = Regex("Possible (film|product|place|recipe): (.+?)(?: \\(confidence \\d+%\\))?")
+
+/** What an AI reading of a picture suggests it is, and its name, from a line written for that suggestion. */
+fun candidateOf(line: String): Pair<EntryType, String>? {
+    val (type, name) = CANDIDATE.matchEntire(line)?.destructured ?: return null
+    val entry = when (type) {
+        "film" -> EntryType.MOVIE
+        "product" -> EntryType.PRODUCT
+        "place" -> EntryType.PLACE
+        else -> EntryType.RECIPE
+    }
+    return entry to name
+}
+
 /** The owner's correction. It is kept when the file is read again. */
-suspend fun Repository.editSegment(id: Long, text: String) = db.withWriteTransaction {
-    val segment = knowledge.segment(id) ?: return@withWriteTransaction
+suspend fun Repository.editSegment(id: Long, text: String) = withdrawing {
+    val segment = knowledge.segment(id) ?: return@withdrawing
     val corrected = text.trim().take(20_000)
-    if (corrected.isEmpty() || corrected == segment.text) return@withWriteTransaction
+    if (corrected.isEmpty() || corrected == segment.text) return@withdrawing
     knowledge.update(segment.copy(text = corrected, edited = true, uncertain = false))
     changed(segment)
 }
 
-suspend fun Repository.deleteSegment(id: Long) = db.withWriteTransaction {
-    val segment = knowledge.segment(id) ?: return@withWriteTransaction
+suspend fun Repository.deleteSegment(id: Long) = withdrawing {
+    val segment = knowledge.segment(id) ?: return@withdrawing
     knowledge.dropSegment(id)
     changed(segment)
 }

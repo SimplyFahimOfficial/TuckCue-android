@@ -521,7 +521,7 @@ fun NameDialog(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Checkbox(private, null)
-                        Text("Private: never send anything in it to AI", Modifier.padding(start = Space.s))
+                        Text("Private: nothing in it goes to AI unless you review and tick it", Modifier.padding(start = Space.s))
                     }
                 }
             }

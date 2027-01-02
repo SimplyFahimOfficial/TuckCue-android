@@ -400,7 +400,7 @@ class ShareActivity : ComponentActivity() {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Private: never send to AI")
+                        Text("Private: sent to AI only if you review and tick it", Modifier.weight(1f).padding(end = Space.s))
                         Switch(checked = checked, onCheckedChange = null, enabled = canChange)
                     }
                 }

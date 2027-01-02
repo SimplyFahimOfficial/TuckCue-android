@@ -471,6 +471,12 @@ interface ItemDao {
     @Query("UPDATE items SET folderId = :to WHERE folderId = :from")
     suspend fun refile(from: Long, to: Long?)
 
+    @Query("SELECT $ENTRY FROM items WHERE id IN (:ids)")
+    suspend fun entries(ids: List<Long>): List<ListEntry>
+
+    @Query("SELECT * FROM items WHERE sourceUuid = :uuid AND kind = 'TASK' AND completedAt IS NULL AND deletedAt IS NULL ORDER BY id")
+    fun observeTasksFrom(uuid: String): Flow<List<Item>>
+
     @RawQuery
     suspend fun search(query: RoomRawQuery): List<Item>
 
